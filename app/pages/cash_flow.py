@@ -33,9 +33,9 @@ def render_cash_flow():
                 ui.label("请先在凭证中标记现金流分类").classes("text-sm mt-2").style("color:var(--c-text-muted)")
         return
 
-    with ui.row().classes("w-full gap-3"):
+    with ui.element("div").classes("panel-split-2-1"):
         # 左侧：现金流量表主体（2/3）
-        with ui.column().classes("w-2/3 gap-2"):
+        with ui.column().classes("gap-3"):
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                     SectionHeader(
@@ -100,7 +100,7 @@ def render_cash_flow():
                         )
 
         # 右侧：现金流分类管理（1/3）
-        with ui.column().classes("w-1/3 gap-2"):
+        with ui.column().classes("gap-3"):
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                     SectionHeader("现金流分类", icon="label", action=lambda: _do_init_categories(lid), action_icon="play_arrow", action_color="blue")

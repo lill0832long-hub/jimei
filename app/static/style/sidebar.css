@@ -1,6 +1,6 @@
 /* ============================================================
-   Sidebar — AI财务系统「量子」主题侧边栏
-   深蓝黑底 + 紫色强调 + 发光效果
+   Sidebar — AI 财务系统「瑞士私行 · 拉丝铂银 × 瓷白胶囊 × 正红珠宝线」
+   纯文字无图标 · 思源宋体真粗体 700 · 微软雅黑加粗分组眉标
    ============================================================ */
 
 /* ── 容器 ── */
@@ -12,10 +12,11 @@
 }
 
 .sidebar-nav {
+    position: relative;
     width: var(--sidebar-width);
     min-width: var(--sidebar-width);
     background: var(--gradient-sidebar) !important;
-    padding: 0 0 8px 0;
+    padding: 8px 0 8px 0;
     overflow-y: auto;
     overflow-x: hidden;
     display: flex;
@@ -23,196 +24,237 @@
     transition: width var(--transition-slow), min-width var(--transition-slow);
     flex-shrink: 0;
     border-right: 1px solid var(--sidebar-divider);
+    box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.65);
 }
 .sidebar-nav.sidebar-collapsed {
     width: var(--sidebar-width-collapsed) !important;
     min-width: var(--sidebar-width-collapsed) !important;
 }
 
-/* ── Logo 区域 ── */
-.sidebar-logo {
-    height: var(--sidebar-logo-h);
-    display: flex;
-    align-items: center;
-    padding: 0 16px;
-    gap: 12px;
-    flex-shrink: 0;
-    border-bottom: 1px solid var(--sidebar-divider);
-    margin-bottom: 8px;
-    background: rgba(0,0,0,0.2);
+/* ── 滑动瓷白高光胶囊指示器（左侧 3px 瑞士正红珠宝竖条） ── */
+.sidebar-active-capsule {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 0;
+    height: var(--sidebar-item-h);
+    border-radius: 9px;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0;
+    background: linear-gradient(135deg, #FFFFFF 0%, #FAFBFD 100%);
+    border: 1px solid rgba(200, 16, 46, 0.22);
+    box-shadow:
+        0 2px 10px rgba(15, 23, 42, 0.075),
+        0 1px 2px rgba(200, 16, 46, 0.08),
+        inset 0 1px 0 #FFFFFF;
+    will-change: transform, height, opacity;
+    transition:
+        transform 0.38s cubic-bezier(0.34, 1.48, 0.64, 1),
+        height 0.24s ease,
+        opacity 0.2s ease;
 }
-.sidebar-logo-icon {
-    font-size: 28px;
-    color: var(--sidebar-logo-icon);
-    flex-shrink: 0;
-    filter: drop-shadow(0 2px 8px rgba(167,139,250,0.4));
+/* 胶囊左侧正红珠宝竖条 */
+.sidebar-active-capsule::before {
+    content: '';
+    position: absolute;
+    left: -1px;
+    top: 7px;
+    bottom: 7px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: linear-gradient(180deg, #DC143C 0%, #C8102E 60%, #9E0A22 100%);
+    box-shadow: 0 0 8px rgba(200, 16, 46, 0.42);
 }
-.sidebar-logo-text {
-    font-size: 20px;
-    font-weight: 700;
-    color: var(--sidebar-logo-text);
-    white-space: nowrap;
-    letter-spacing: 0.5px;
-    transition: opacity var(--transition-fast);
-    text-shadow: 0 1px 3px rgba(0,0,0,0.3);
+/* 胶囊顶部微弱瓷釉高光 */
+.sidebar-active-capsule::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 14px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.95), transparent);
+}
+.sidebar-active-capsule.is-visible {
+    opacity: 1;
+}
+.sidebar-active-capsule.is-stretching {
+    transition:
+        transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.15s ease;
+}
+.sidebar-nav.sidebar-collapsed .sidebar-active-capsule {
+    left: 8px;
+    right: 8px;
 }
 
-/* ── 分组标题（一级菜单） ── */
-.sidebar-group-header {
-    height: var(--sidebar-group-h);
-    padding: 0 16px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
+/* ── 统一两端对齐文字轨道（所有 1 级 / 2 级菜单左右严格齐边、长度完全一致） ── */
+.sidebar-nav .sidebar-text-justified {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    width: 80px !important;
+    min-width: 80px !important;
+    max-width: 80px !important;
+    flex: 0 0 80px !important;
+    letter-spacing: 0 !important;
+    white-space: nowrap !important;
+    box-sizing: border-box !important;
+}
+.sidebar-nav .sidebar-char-unit {
+    display: inline-block !important;
+    font-family: inherit !important;
+    font-size: inherit !important;
+    font-weight: inherit !important;
+    color: inherit !important;
+    line-height: 1 !important;
+    letter-spacing: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+}
+
+/* ── 1 级菜单（分组标题：微软雅黑 16px 加粗，比 2 级大 1 号，与 2 级共享同一左右对齐轴线） ── */
+.sidebar-nav .sidebar-group-header,
+.sidebar-nav .sidebar-group-header.text-primary {
+    position: relative;
+    z-index: 1;
+    height: 34px !important;
+    min-height: 34px !important;
+    max-height: 34px !important;
+    padding: 0 12px 0 26px !important;
+    display: flex !important;
+    align-items: center !important;
     cursor: pointer;
     user-select: none;
-    border-radius: 0;
-    margin: 8px 8px 4px 8px;
-    width: calc(100% - 16px);
-    background: transparent;
-    border: none;
-    border-radius: 6px;
-    transition: all 0.2s ease;
-    color: rgba(167,139,250,0.5);
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 2px;
+    margin: 6px 8px 2px 8px !important;
+    width: calc(100% - 16px) !important;
+    box-sizing: border-box !important;
+    background: transparent !important;
+    border: none !important;
+    border-radius: 8px !important;
+    transition: color 0.18s ease, background 0.18s ease;
+    color: #141B26 !important;
+    font-family: var(--font-display) !important;
+    font-size: 16px !important;
+    font-weight: 700 !important;
     line-height: 1;
 }
-.sidebar-group-header:hover {
-    color: rgba(167,139,250,0.8);
-    background: rgba(124,58,237,0.06);
+.sidebar-group-header .q-btn__content,
+.sidebar-menu-item .q-btn__content {
+    justify-content: flex-start !important;
+    align-items: center !important;
+    width: 100% !important;
+    flex-wrap: nowrap !important;
+    padding: 0 !important;
 }
-.sidebar-group-header--expanded {
-    color: rgba(167,139,250,0.65);
+.sidebar-nav .sidebar-group-header:hover {
+    color: #C8102E !important;
+    background: rgba(255, 255, 255, 0.48) !important;
 }
-.sidebar-group-icon {
-    font-size: 21px;
-    flex-shrink: 0;
-    width: 20px;
-    min-width: 20px;
-    text-align: center;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+.sidebar-nav .sidebar-group-header--expanded {
+    color: #141B26 !important;
 }
-.sidebar-group-label {
-    font-size: 20px;
-    font-weight: 700;
-    color: inherit;
-    white-space: nowrap;
-    letter-spacing: 2px;
-    text-transform: uppercase;
+.sidebar-nav .sidebar-group-label {
+    font-family: var(--font-display) !important;
+    font-size: 16px !important;
+    font-weight: 700 !important;
+    color: inherit !important;
+    line-height: 1 !important;
     transition: color var(--transition-fast);
-    line-height: 1;
-    flex: 0 0 auto;
-}
-.sidebar-group-arrow {
-    font-size: 21px;
-    color: var(--sidebar-text-muted);
-    flex-shrink: 0;
-    margin-left: auto;
-    transition: transform var(--transition-fast);
-}
-.sidebar-group-header--expanded .sidebar-group-arrow {
-    transform: rotate(0deg);
 }
 
+/* 瑞士留白节律：以呼吸空白替代硬线条，仅底部工具区保留精钢银细线 */
 .sidebar-group-divider {
     display: block;
+    height: 0;
+    background: transparent;
+    margin: 10px 14px 2px 14px;
+}
+.sidebar-group-divider.sidebar-bottom-divider {
     height: 1px;
-    background: linear-gradient(90deg, transparent, var(--sidebar-divider), transparent);
-    margin: 6px 16px;
+    background: linear-gradient(90deg, transparent, #CBD3DF, transparent);
+    margin: 10px 16px 8px 16px;
 }
 
-/* ── 二级菜单项 ── */
-.sidebar-menu-item {
+/* ── 2 级菜单项（思源宋体 14px 真粗体 700，与 1 级左右齐边等宽） ── */
+.sidebar-nav .sidebar-menu-item,
+.sidebar-nav .sidebar-menu-item.text-primary {
+    position: relative;
+    z-index: 1;
     display: flex !important;
     align-items: center !important;
     width: calc(100% - 16px) !important;
     height: var(--sidebar-item-h) !important;
     min-height: var(--sidebar-item-h) !important;
     max-height: var(--sidebar-item-h) !important;
-    font-size: 18px;
-    border-radius: 8px;
-    color: var(--sidebar-text-primary);
-    border-left: 2px solid transparent;
+    font-family: var(--font-serif-menu) !important;
+    font-size: 14px !important;
+    font-weight: 700 !important;
+    border-radius: 9px !important;
+    color: #374151 !important;
+    border: none !important;
     transition: background var(--transition-fast), color var(--transition-fast),
-                border-color var(--transition-fast), padding var(--transition-fast),
-                transform 0.2s ease, box-shadow 0.2s ease;
-    margin: 2px 8px;
-    padding: 0 !important;
-    gap: 0 !important;
-    font-weight: 500;
+                transform 0.18s ease;
+    margin: 1px 8px !important;
+    padding: 0 12px 0 26px !important;
     box-sizing: border-box !important;
-    position: relative;
     overflow: hidden;
+    background: transparent !important;
 }
-.sidebar-menu-item:hover {
-    background: var(--sidebar-bg-hover);
-    color: rgba(232,228,240,0.95);
-    border-left-color: rgba(167,139,250,0.3);
-    transform: translateX(3px);
-    box-shadow: 0 2px 12px rgba(124,58,237,0.1);
+.sidebar-nav .sidebar-menu-item .q-btn__content {
+    font-family: var(--font-serif-menu) !important;
+    font-weight: 700 !important;
+}
+.sidebar-nav .sidebar-menu-item:hover {
+    background: rgba(255, 255, 255, 0.65) !important;
+    color: #121721 !important;
+    transform: translateX(2px);
 }
 .sidebar-menu-item > * {
     box-sizing: border-box;
 }
 
-/* ── 图标槽位 ── */
-.sidebar-menu-icon {
-    font-size: 21px;
-    opacity: 0.45;
-    flex-shrink: 0 !important;
-    width: 36px !important;
-    min-width: 36px !important;
-    max-width: 36px !important;
-    height: 100%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    transition: opacity var(--transition-fast), color var(--transition-fast), transform 0.2s ease;
-    box-sizing: border-box;
+/* ── 2 级文字标签（思源宋体 14px 真粗体 + 与 1 级同宽 80px 两端对齐） ── */
+.sidebar-nav .sidebar-menu-label {
+    font-family: var(--font-serif-menu) !important;
+    font-size: 14px !important;
+    font-weight: 700 !important;
+    line-height: 1 !important;
+    color: inherit !important;
+    transition: color var(--transition-fast);
 }
-.sidebar-menu-item:hover .sidebar-menu-icon {
-    opacity: 0.8 !important;
-    transform: scale(1.1);
+.sidebar-nav .sidebar-menu-label--collapsed {
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    flex: 1 !important;
+    justify-content: center !important;
+    text-align: center !important;
 }
 
-/* ── 文字标签 ── */
-.sidebar-menu-label {
-    font-size: 18px;
-    white-space: nowrap;
-    font-weight: 500;
-    letter-spacing: 0;
-    line-height: 1;
-    flex: 1;
-    display: flex;
-    align-items: center;
-    padding-right: 12px;
-    transition: font-weight var(--transition-fast);
+/* ── 选中态（瓷白胶囊托起 + 瑞士正红焦点文字） ── */
+.sidebar-nav .sidebar-menu-active,
+.sidebar-nav .sidebar-menu-active.text-primary {
+    background: #FFFFFF !important;
+    color: #B50D28 !important;
+    border-left-color: #C8102E !important;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
 }
-
-/* ── 选中态（紫色发光） ── */
-.sidebar-menu-active {
-    background: var(--sidebar-bg-active) !important;
-    color: var(--sidebar-accent-light) !important;
-    border-left-color: var(--sidebar-accent) !important;
-    box-shadow: inset 0 0 24px var(--sidebar-accent-glow),
-                0 0 16px rgba(124,58,237,0.1);
+.sidebar-nav.has-capsule .sidebar-menu-active,
+.sidebar-nav.has-capsule .sidebar-menu-active.text-primary {
+    background: transparent !important;
+    border-left-color: transparent !important;
+    box-shadow: none !important;
+    color: #B50D28 !important;
 }
-.sidebar-menu-active:hover {
-    background: rgba(124,58,237,0.2) !important;
-    color: #C4B5FD !important;
-}
-.sidebar-menu-active .sidebar-menu-icon {
-    opacity: 1 !important;
-    color: var(--sidebar-accent) !important;
-    filter: drop-shadow(0 0 6px rgba(167,139,250,0.5));
+.sidebar-nav.has-capsule .sidebar-menu-active:hover {
+    background: transparent !important;
+    transform: none;
 }
 .sidebar-menu-active .sidebar-menu-label {
-    font-weight: 600 !important;
+    font-weight: 700 !important;
+    color: #B50D28 !important;
 }
 
 /* ── 底部固定区域 ── */
@@ -226,47 +268,42 @@
     border-top: 1px solid var(--sidebar-divider);
     margin-top: 4px;
 }
-.sidebar-collapse-btn {
-    font-size: 18px;
-    color: var(--sidebar-text-muted);
-    min-height: 36px;
+.sidebar-nav .sidebar-collapse-btn,
+.sidebar-nav .sidebar-collapse-btn.text-primary {
+    font-family: var(--font-serif-menu) !important;
+    font-size: 12.5px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.08em;
+    color: #5B6678 !important;
+    min-height: 34px;
     width: 100%;
     border-radius: 8px;
     transition: color var(--transition-fast), background var(--transition-fast);
 }
-.sidebar-collapse-btn:hover {
-    color: rgba(167,139,250,0.8) !important;
-    background: var(--sidebar-bg-hover) !important;
+.sidebar-nav .sidebar-collapse-btn:hover {
+    color: #C8102E !important;
+    background: rgba(255, 255, 255, 0.65) !important;
 }
 
 /* ── 折叠态 ── */
-.sidebar-nav.sidebar-collapsed .sidebar-logo-text,
 .sidebar-nav.sidebar-collapsed .sidebar-group-label,
-.sidebar-nav.sidebar-collapsed .sidebar-menu-label,
-.sidebar-nav.sidebar-collapsed .sidebar-group-arrow,
 .sidebar-nav.sidebar-collapsed .sidebar-group-header {
     display: none;
-}
-.sidebar-nav.sidebar-collapsed .sidebar-logo {
-    justify-content: center;
-    padding: 0;
 }
 .sidebar-nav.sidebar-collapsed .sidebar-menu-item {
     justify-content: center !important;
     width: 44px !important;
     margin: 2px auto !important;
+    padding: 0 !important;
     border-left: none !important;
 }
-.sidebar-nav.sidebar-collapsed .sidebar-menu-icon {
-    width: auto !important;
-    min-width: auto !important;
-    margin: 0 !important;
+.sidebar-nav.sidebar-collapsed .sidebar-menu-item .q-btn__content,
+.sidebar-nav.sidebar-collapsed .sidebar-menu-label {
+    justify-content: center !important;
+    text-align: center !important;
 }
 
 /* ── 折叠态 Tooltip ── */
-.sidebar-nav.sidebar-collapsed .sidebar-menu-item {
-    position: relative;
-}
 .sidebar-nav.sidebar-collapsed .sidebar-menu-item::before {
     content: attr(data-label);
     position: absolute;
@@ -274,21 +311,19 @@
     top: 50%;
     transform: translateY(-50%);
     margin-left: 10px;
-    padding: 6px 12px;
-    background: rgba(13,17,23,0.95);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    color: var(--c-text-primary);
-    font-size: 18px;
+    padding: 5px 10px;
+    background: #1A202C;
+    color: #F8FAFC;
+    font-size: 12.5px;
     font-weight: 500;
     border-radius: 8px;
-    border: 1px solid var(--c-border);
+    border: 1px solid rgba(255, 255, 255, 0.14);
     white-space: nowrap;
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--transition-fast), transform var(--transition-fast);
     z-index: 9999;
-    box-shadow: 0 4px 16px rgba(0,0,0,0.4), 0 0 8px rgba(124,58,237,0.1);
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
 }
 .sidebar-nav.sidebar-collapsed .sidebar-menu-item:hover::before {
     opacity: 1;
@@ -303,27 +338,26 @@
     background: transparent !important;
 }
 .sidebar-nav::-webkit-scrollbar-thumb {
-    background: rgba(124,58,237,0.2) !important;
+    background: rgba(100, 116, 139, 0.22) !important;
     border-radius: 3px !important;
 }
 .sidebar-nav::-webkit-scrollbar-thumb:hover {
-    background: rgba(124,58,237,0.4) !important;
+    background: rgba(200, 16, 46, 0.36) !important;
 }
 
-/* ── 菜单级联入场动画 ── */
+/* ── 菜单轻量入场 ── */
 @keyframes sidebarItemFadeIn {
-    from { opacity: 0; transform: translateX(-12px); }
+    from { opacity: 0; transform: translateX(-8px); }
     to   { opacity: 1; transform: translateX(0); }
 }
-
 .sidebar-menu-item {
-    animation: sidebarItemFadeIn 0.3s ease forwards;
+    animation: sidebarItemFadeIn 0.24s ease backwards;
 }
-.sidebar-menu-item:nth-child(1) { animation-delay: 0.02s; }
-.sidebar-menu-item:nth-child(2) { animation-delay: 0.04s; }
-.sidebar-menu-item:nth-child(3) { animation-delay: 0.06s; }
-.sidebar-menu-item:nth-child(4) { animation-delay: 0.08s; }
-.sidebar-menu-item:nth-child(5) { animation-delay: 0.10s; }
-.sidebar-menu-item:nth-child(6) { animation-delay: 0.12s; }
-.sidebar-menu-item:nth-child(7) { animation-delay: 0.14s; }
-.sidebar-menu-item:nth-child(8) { animation-delay: 0.16s; }
+
+@media (prefers-reduced-motion: reduce) {
+    .sidebar-active-capsule,
+    .sidebar-menu-item {
+        transition: none !important;
+        animation: none !important;
+    }
+}

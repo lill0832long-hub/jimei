@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="nivo-crimson" x1="3" y1="3" x2="37" y2="37" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D91436"/>
+      <stop offset="100%" stop-color="#960920"/>
+    </linearGradient>
+    <linearGradient id="nivo-sheen" x1="4" y1="3" x2="28" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2.5" y="2.5" width="35" height="35" rx="10" fill="url(#nivo-crimson)"/>
+  <rect x="3.5" y="3.5" width="33" height="33" rx="9" fill="url(#nivo-sheen)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="0.9"/>
+  <path d="M9.5 20H14.5M25.5 20H30.5" stroke="#FFFFFF" stroke-opacity="0.46" stroke-width="1.4" stroke-linecap="round"/>
+  <path d="M12.5 28V12L27.5 28V12" stroke="#FFFFFF" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12.5" cy="12" r="1.85" fill="#FFFFFF"/>
+  <circle cx="27.5" cy="28" r="1.85" fill="#FFFFFF"/>
+</svg>

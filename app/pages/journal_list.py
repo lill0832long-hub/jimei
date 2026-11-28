@@ -24,9 +24,9 @@ def render_journal():
     user = state.current_user
     can_create = user and user.get("role") in ("admin", "accountant")
 
-    with ui.row().classes("w-full gap-3"):
-        # ── 左侧：凭证列表（2/3）──
-        with ui.column().classes("w-2/3 gap-2"):
+    with ui.row(wrap=False).classes("w-full gap-4 items-start journal-split-row"):
+        # ── 左侧：凭证列表（约 62% 宽度，右侧留足空间不裁切分录表）──
+        with ui.column().classes("flex-[1.65] min-w-0 gap-2"):
             with ui.card().classes("w-full"):
                 # 标题行
                 with ui.card_section().classes("py-2.5 px-3"):
@@ -47,7 +47,7 @@ def render_journal():
                     s = v.get("status", "draft")
                     status_counts[s] = status_counts.get(s, 0) + 1
 
-                with ui.card_section().classes("py-1.5 px-3 border-t border-grey-1"):
+                with ui.card_section().classes("py-1.5 px-3").style("border-top: 1px solid var(--c-border-light);"):
                     with ui.row().classes("items-center gap-1.5"):
                         ALL_STATUS = [
                             ("all", "全部"), ("draft", "草稿"),
@@ -103,8 +103,8 @@ def render_journal():
                 """)
                 tbl.on("show", lambda e: show_voucher_detail(e.args))
 
-        # ── 右侧：凭证详情（1/3）──
-        with ui.column().classes("w-1/3 gap-2"):
+        # ── 右侧：凭证详情（1/3，点击凭证平滑原位展开）──
+        with ui.column().classes("flex-1 min-w-0 gap-2 voucher-detail-panel"):
             if state.selected_voucher_no:
                 from app.pages.journal_detail import render_voucher_detail
                 render_voucher_detail(state.selected_voucher_no)

@@ -1,0 +1,89 @@
+"""工资服务层。金额统一以分存储。"""
+import re
+
+from app.repository.payroll_repository import PayrollRepository
+from app.services._utils import run_async, to_dict
+
+
+_payroll_repo = PayrollRepository()
+
+
+class PayrollService:
+    @staticmethod
+    def _validate_period(period: str) -> str:
+        value = str(period or "").strip()
+        if not re.fullmatch(r"\d{6}", value) or not 1 <= int(value[-2:]) <= 12:
+            raise ValueError("工资期间必须使用 YYYYMM 格式")
+        return value
+
+    @staticmethod
+    def get_employees(ledger_id, active_only=True):
+        return to_dict(run_async(_payroll_repo.get_employees(ledger_id, active_only=active_only)))
+
+    @staticmethod
+    def create_employee(ledger_id, employee_no, name, department="未分配部门"):
+        employee_no = str(employee_no or "").strip()
+        name = str(name or "").strip()
+        if not employee_no or not name:
+            raise ValueError("员工编号和姓名不能为空")
+        return to_dict(run_async(_payroll_repo.create_employee(
+            ledger_id,
+            employee_no=employee_no,
+            name=name,
+            department=str(department or "未分配部门").strip(),
+        )))
+
+    @staticmethod
+    def save_record(
+        ledger_id,
+        employee_id,
+        period,
+        gross_salary,
+        employee_deductions=0,
+        employer_contributions=0,
+        individual_income_tax=0,
+    ):
+        period = PayrollService._validate_period(period)
+        gross_salary = int(gross_salary or 0)
+        employee_deductions = int(employee_deductions or 0)
+        employer_contributions = int(employer_contributions or 0)
+        individual_income_tax = int(individual_income_tax or 0)
+        for amount in (
+            gross_salary,
+            employee_deductions,
+            employer_contributions,
+            individual_income_tax,
+        ):
+            if amount < 0:
+                raise ValueError("工资金额不能为负数")
+        net_salary = gross_salary - employee_deductions - individual_income_tax
+        if net_salary < 0:
+            raise ValueError("实发工资不能为负数")
+        employee_cost = gross_salary + employer_contributions
+        return to_dict(run_async(_payroll_repo.save_record(
+            ledger_id,
+            employee_id,
+            period,
+            gross_salary=gross_salary,
+            employee_deductions=employee_deductions,
+            employer_contributions=employer_contributions,
+            individual_income_tax=individual_income_tax,
+            net_salary=net_salary,
+            employee_cost=employee_cost,
+        )))
+
+    @staticmethod
+    def get_department_summary(ledger_id, start_period, end_period):
+        start_period = PayrollService._validate_period(start_period)
+        end_period = PayrollService._validate_period(end_period)
+        if start_period > end_period:
+            raise ValueError("开始期间不能晚于结束期间")
+        return run_async(_payroll_repo.get_department_summary(
+            ledger_id,
+            start_period,
+            end_period,
+        ))
+
+    @staticmethod
+    def get_periods(ledger_id):
+        return run_async(_payroll_repo.get_periods(ledger_id))

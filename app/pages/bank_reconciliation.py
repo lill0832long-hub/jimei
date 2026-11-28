@@ -22,15 +22,19 @@ def render_bank_reconciliation():
 
     # 内部函数
     def _do_import_csv(bank_id):
-        def _on_upload(e):
+        async def _on_upload(e):
             import csv, io
             try:
-                text = e.content.read().decode("utf-8")
+                if hasattr(e, "file") and e.file is not None:
+                    raw_bytes = await e.file.read()
+                else:
+                    raw_bytes = e.content.read()
+                text = raw_bytes.decode("utf-8-sig")
                 reader = csv.DictReader(io.StringIO(text))
                 def _parse_amount(val):
-                    """安全解析金额，非数字返回0"""
+                    """安全解析金额，元转分，非数字返回0"""
                     try:
-                        return int(float(val or 0) * 100)
+                        return int(round(float(val or 0) * 100))
                     except (ValueError, TypeError):
                         return 0
 
@@ -45,7 +49,7 @@ def render_bank_reconciliation():
                         "reference_no": r.get("参考号", r.get("reference_no", "")),
                     })
                 if rows:
-                    count = AccountService.import_bank_statement(bank_id, rows)
+                    count = AccountService.import_bank_statement(lid, bank_id, rows)
                     show_toast(f"✅ 成功导入 {count} 条银行对账单", "success")
                     refresh_main()
                 else:
@@ -56,7 +60,7 @@ def render_bank_reconciliation():
 
     def _do_auto_match(bank_id):
         try:
-            matched = AccountService.auto_match(bank_id)
+            matched = AccountService.auto_match(lid, bank_id)
             show_toast(f"✅ 自动匹配完成，匹配 {matched} 笔", "success")
             refresh_main()
         except Exception as e:
@@ -64,7 +68,7 @@ def render_bank_reconciliation():
 
     def _do_match(stmt_id, bank_id):
         try:
-            AccountService.match_statement(stmt_id, None)
+            AccountService.match_statement(lid, stmt_id, None)
             show_toast("✅ 已匹配", "success")
             refresh_main()
         except Exception as e:
@@ -72,7 +76,7 @@ def render_bank_reconciliation():
 
     def _do_unmatch(stmt_id):
         try:
-            AccountService.unmatch_statement(stmt_id)
+            AccountService.unmatch_statement(lid, stmt_id)
             show_toast("✅ 已取消匹配", "success")
             refresh_main()
         except Exception as e:
@@ -87,22 +91,38 @@ def render_bank_reconciliation():
             with ui.row().classes("gap-3 items-center justify-end"):
                 if bank_accounts:
                     ba_opts = {ba["id"]: f"{ba.get('bank_name','')} - {ba.get('account_no','')}" for ba in bank_accounts}
-                    ba_select = ui.select(options=ba_opts, value=bank_accounts[0]["id"],
-                                         label="银行账户").props("outlined dense").classes("w-64")
+                    saved_ba_id = getattr(state, "_br_bank_account_id", None)
+                    if saved_ba_id not in ba_opts:
+                        saved_ba_id = bank_accounts[0]["id"]
+                        state._br_bank_account_id = saved_ba_id
+
+                    def _on_ba_change(val):
+                        if val and val != getattr(state, "_br_bank_account_id", None):
+                            state._br_bank_account_id = val
+                            refresh_main()
+
+                    ba_select = ui.select(
+                        options=ba_opts, value=saved_ba_id, label="银行账户",
+                        on_change=lambda e: _on_ba_change(e.value),
+                    ).props("outlined dense").classes("w-64")
                 else:
                     ba_select = None
                     ui.label("请先添加银行账户").classes("text-sm text-grey-5")
                 ui.separator().props("vertical")
-                br_year_sel = ui.select(options=list(range(2020, 2031)), value=state.selected_year, label="年度").props("dense outlined").classes("w-28")
-                br_month_sel = ui.select(options=list(range(1, 13)), value=state.selected_month, label="月份").props("dense outlined").classes("w-24")
-
                 def _on_br_period():
-                    state.selected_year = br_year_sel.value
-                    state.selected_month = br_month_sel.value
+                    state.selected_year = int(br_year_sel.value)
+                    state.selected_month = int(br_month_sel.value)
+                    state._dashboard_cache = None
                     refresh_main()
 
-                br_year_sel.on("update:value", lambda e: _on_br_period())
-                br_month_sel.on("update:value", lambda e: _on_br_period())
+                br_year_sel = ui.select(
+                    options=list(range(2020, 2031)), value=state.selected_year, label="年度",
+                    on_change=lambda e: _on_br_period()
+                ).props("dense outlined").style("min-width: 112px;")
+                br_month_sel = ui.select(
+                    options=list(range(1, 13)), value=state.selected_month, label="月份",
+                    on_change=lambda e: _on_br_period()
+                ).props("dense outlined").style("min-width: 92px;")
 
     if not bank_accounts:
         EmptyState(
@@ -117,14 +137,13 @@ def render_bank_reconciliation():
         return
 
     # 获取对账数据
-    period_str = f"{state.selected_year}-{state.selected_month:02d}"
     try:
-        recon_data = AccountService.get_bank_reconciliation(selected_ba_id, period_str)
+        recon_data = AccountService.get_bank_reconciliation(lid, selected_ba_id, state.selected_year, state.selected_month)
     except Exception:
         recon_data = None
 
     try:
-        stmt_list = AccountService.get_bank_statements(selected_ba_id)
+        stmt_list = AccountService.get_bank_statements(lid, selected_ba_id)
     except Exception:
         stmt_list = []
 
@@ -133,9 +152,9 @@ def render_bank_reconciliation():
     except Exception:
         unmatched = []
 
-    with ui.row().classes("w-full gap-3"):
+    with ui.element("div").classes("panel-grid-2 mt-2"):
         # 左侧：导入 + 对账单列表
-        with ui.column().classes("w-1/2 gap-2"):
+        with ui.column().classes("gap-3"):
             # CSV 导入
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
@@ -178,14 +197,16 @@ def render_bank_reconciliation():
                     ]
                     stmt_rows = []
                     for s in stmt_list[:50]:
-                        amount = (s.get("debit", 0) or 0) - (s.get("credit", 0) or 0)
+                        amount_fen = (s.get("debit", 0) or 0) - (s.get("credit", 0) or 0)
+                        matched_flag = bool(s.get("is_matched"))
                         stmt_rows.append({
                             "id": s["id"],
                             "date": s.get("transaction_date", "") or s.get("statement_date", ""),
-                            "summary": s.get("summary", "")[:30],
-                            "amount": amount,
-                            "is_matched": "已匹配" if s.get("is_matched") else "未匹配",
-                            "matched_color": "green" if s.get("is_matched") else "orange",
+                            "summary": (s.get("summary", "") or "")[:30],
+                            "amount": format_amount(amount_fen / 100.0),
+                            "matched_bool": matched_flag,
+                            "is_matched": "已匹配" if matched_flag else "未匹配",
+                            "matched_color": "teal-8" if matched_flag else "amber-9",
                         })
                     stmt_tbl = ui.table(columns=stmt_cols, rows=stmt_rows, row_key="id",
                                         pagination={"rowsPerPage": 15}).classes("w-full text-sm")
@@ -196,9 +217,9 @@ def render_bank_reconciliation():
                     """)
                     stmt_tbl.add_slot("body-cell-action", r"""
                         <q-td key="action" :props="props">
-                            <q-btn v-if="!props.row.is_matched" flat dense no-caps color="green" label="匹配"
+                            <q-btn v-if="!props.row.matched_bool" flat dense no-caps color="positive" label="匹配"
                                    @click="$parent.$emit('stmt_match', props.row.id)" size="sm" />
-                            <q-btn v-else flat dense no-caps color="orange" label="取消"
+                            <q-btn v-else flat dense no-caps color="warning" label="取消"
                                    @click="$parent.$emit('stmt_unmatch', props.row.id)" size="sm" />
                         </q-td>
                     """)
@@ -213,7 +234,7 @@ def render_bank_reconciliation():
                         )
 
         # 右侧：余额调节表 + 未达账项
-        with ui.column().classes("w-1/2 gap-2"):
+        with ui.column().classes("gap-3"):
             # 余额调节表
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
@@ -230,14 +251,14 @@ def render_bank_reconciliation():
                     if recon_data:
                         recon_rows = [
                             {"item": "银行对账单余额", "amount": f"¥{(recon_data.get('bank_balance',0) or 0)/100:,.2f}"},
-                            {"item": "加：企业已收银行未收", "amount": f"¥{(recon_data.get('bank_recv_not_book',0) or 0)/100:,.2f}"},
-                            {"item": "减：企业已付银行未付", "amount": f"¥{(recon_data.get('bank_pay_not_book',0) or 0)/100:,.2f}"},
+                            {"item": "加：企业已收银行未收", "amount": f"¥{(recon_data.get('ent_recv_not_bank',0) or 0)/100:,.2f}"},
+                            {"item": "减：企业已付银行未付", "amount": f"¥{(recon_data.get('ent_pay_not_bank',0) or 0)/100:,.2f}"},
                             {"item": "调整后银行余额", "amount": f"¥{(recon_data.get('adjusted_bank_balance',0) or 0)/100:,.2f}"},
                             {"item": "— — — — — — — —", "amount": ""},
                             {"item": "企业账面余额", "amount": f"¥{(recon_data.get('book_balance',0) or 0)/100:,.2f}"},
-                            {"item": "加：银行已收企业未收", "amount": "¥0.00"},
-                            {"item": "减：银行已付企业未付", "amount": "¥0.00"},
-                            {"item": "调整后企业余额", "amount": f"¥{(recon_data.get('book_balance',0) or 0)/100:,.2f}"},
+                            {"item": "加：银行已收企业未收", "amount": f"¥{(recon_data.get('bank_recv_not_book',0) or 0)/100:,.2f}"},
+                            {"item": "减：银行已付企业未付", "amount": f"¥{(recon_data.get('bank_pay_not_book',0) or 0)/100:,.2f}"},
+                            {"item": "调整后企业余额", "amount": f"¥{(recon_data.get('adjusted_book_balance', recon_data.get('book_balance',0)) or 0)/100:,.2f}"},
                         ]
                     else:
                         recon_rows = [

@@ -1,54 +1,168 @@
 """图表分析 — 三Tab + KPI + 响应式ECharts（升级版）"""
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
+from app.components.ui_components import SectionHeader, EmptyState, format_money_html
 from app.components.state import state
 from app.components.ui_helpers import show_toast, format_amount
 from app.utils.period import generate_periods, period_labels
 from app.services import LedgerService, ReportService
 
 
+# ── 图表排版：适配「瑞士私行 · 冷白 × 银灰 × 正红」主题 ──
+_CHART_FONT = "'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif"
+_CHART_TEXT = "#121721"
+_CHART_TEXT_SUB = "#525E70"
+_CHART_AXIS_LINE = "#D5DCE6"
+_CHART_SPLIT_LINE = "#ECEFF4"
+_CHART_TOOLTIP_BG = "rgba(255,255,255,0.97)"
+_CHART_TOOLTIP_BORDER = "#D5DCE6"
+
+_LIGHT_TO_DARK = {
+    "#6b7280": _CHART_TEXT_SUB,
+    "#374151": _CHART_TEXT,
+    "#9ca3af": "#8C97A8",
+    "#e5e7eb": _CHART_AXIS_LINE,
+    "#f3f4f6": _CHART_SPLIT_LINE,
+    "#dcfce7": "rgba(15,118,110,0.10)",
+    "#fee2e2": "rgba(200,16,46,0.09)",
+    "#fff": "#FFFFFF",
+    "#ffffff": "#FFFFFF",
+}
+
+_COLOR_KEYS = frozenset(("color", "borderColor", "backgroundColor", "fillerColor"))
+
+
+def _retheme_chart(node):
+    """放大 fontSize，并把浅色主题色值换成深色主题等价色。"""
+    if isinstance(node, dict):
+        for key, val in list(node.items()):
+            if key == "fontSize" and isinstance(val, (int, float)) and not isinstance(val, bool):
+                node[key] = min(18, max(13, int(val) + 3))
+            elif key in _COLOR_KEYS and isinstance(val, str):
+                low = val.lower()
+                if low in ("rgba(255,255,255,0.95)", "rgba(255, 255, 255, 0.95)"):
+                    node[key] = _CHART_TOOLTIP_BG
+                else:
+                    node[key] = _LIGHT_TO_DARK.get(low, val)
+            else:
+                _retheme_chart(val)
+    elif isinstance(node, list):
+        for item in node:
+            _retheme_chart(item)
+
+
+def _chart_typography(option):
+    """统一图表字体族、基础字号与 tooltip 底色，返回可直接渲染的 option。"""
+    _retheme_chart(option)
+    option["textStyle"] = {"fontFamily": _CHART_FONT, "fontSize": 14, "color": _CHART_TEXT}
+    for key in ("legend", "tooltip"):
+        sub = option.get(key)
+        if isinstance(sub, dict):
+            ts = sub.setdefault("textStyle", {})
+            if isinstance(ts, dict):
+                ts.setdefault("color", _CHART_TEXT)
+                ts.setdefault("fontFamily", _CHART_FONT)
+    tp = option.get("tooltip")
+    if isinstance(tp, dict):
+        tp.setdefault("backgroundColor", _CHART_TOOLTIP_BG)
+        tp.setdefault("borderColor", _CHART_TOOLTIP_BORDER)
+    return option
+
+
+def _chart_echart(option):
+    return ui.echart(_chart_typography(option))
+
+
 # ── 注入图表页专用样式 ──
-_CHART_CSS_INJECTED = False
+# NOTE: ui.add_head_html 只作用于「当前客户端页面」的 head，不是进程级全局样式。
+# 用进程级布尔做缓存会导致第二个打开的页面 / 刷新后的页面丢失这段 CSS，
+# Quasar .q-card 随即把图表容器压成内容宽，ECharts 画布宽度变成 0（有数据但看不见）。
+# 因此改为按 client.id 记录，保证每个新页面都注入一次。
+_CHART_CSS_CLIENTS = set()
 
 def _inject_chart_css():
-    global _CHART_CSS_INJECTED
-    if _CHART_CSS_INJECTED:
+    from nicegui import context
+    try:
+        client_id = context.client.id
+    except Exception:
+        client_id = None
+    if client_id is not None and client_id in _CHART_CSS_CLIENTS:
         return
-    _CHART_CSS_INJECTED = True
     ui.add_head_html('''
     <style>
-    /* KPI 摘要行 */
+    /* 深色主题下的字体渲染：统一字体族 + 灰度抗锯齿，避免 canvas 外文字发虚 */
+    .chart-card, .chart-kpi-card, .chart-tab-panel, .chart-tabs {
+        font-family: var(--font-stack);
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        text-rendering: optimizeLegibility;
+    }
+    .chart-card__body canvas { image-rendering: auto; }
+
+    /* KPI 摘要行（5 卡单行等分不折行） */
     .chart-kpi-row {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         gap: 12px;
         margin-bottom: 16px;
+        width: 100% !important;
+        min-width: 0;
+        box-sizing: border-box;
+    }
+    @media (max-width: 1120px) {
+        .chart-kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 680px) {
+        .chart-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     .chart-kpi-card {
         border-radius: 12px !important;
-        border-left: 4px solid var(--kpi-color, #6366f1);
-        padding: 14px 18px !important;
-        transition: transform 0.15s, box-shadow 0.15s;
-        min-height: 80px;
+        border: 1px solid #DFE5EE !important;
+        padding: 14px 16px !important;
+        transition: transform 0.18s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+        min-height: 76px;
+        display: flex !important;
+        flex-direction: column !important;
     }
+    .chart-kpi-card > * { width: 100%; }
     .chart-kpi-card:hover {
         transform: translateY(-2px);
         box-shadow: 0 4px 16px rgba(0,0,0,0.08);
     }
-    .chart-kpi-label { font-size: 12px; color: var(--c-text-muted); font-weight: 500; }
-    .chart-kpi-value { font-size: 20px; font-weight: 700; color: var(--c-text-primary); line-height: 1.3; }
-    .chart-kpi-sub { font-size: 11px; color: var(--c-text-muted); }
+    .chart-kpi-label {
+        font-size: 13px; font-weight: 600; letter-spacing: 0.01em;
+        color: var(--c-text-secondary);
+    }
+    .chart-kpi-value {
+        font-size: clamp(16px, 1.4vw, 22px); font-weight: 700; color: var(--c-text-primary);
+        line-height: 1.3; font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
+        white-space: nowrap;
+    }
+    .chart-kpi-sub { font-size: 12px; color: var(--c-text-secondary); }
 
     /* Tab 样式 */
-    .chart-tabs .q-tab { font-weight: 600; }
+    .chart-tabs .q-tab { font-weight: 600; font-size: 14px; color: var(--c-text-secondary); }
+    .chart-tabs .q-tab:not(.q-tab--active) .q-tab__label { color: #5B6678; }
     .chart-tab-panels { background: transparent !important; }
-    .chart-tab-panel { padding: 8px 0 !important; }
+    .chart-tab-panel {
+        padding: 8px 0 !important;
+        width: 100% !important;
+        min-width: 0;
+    }
+    /* Quasar tab panel 是 flex column，普通 div 会按内容收缩，需显式撑满 */
+    .chart-tab-panel > * { width: 100%; min-width: 0; box-sizing: border-box; }
 
     /* 图表卡片 */
     .chart-card {
         border-radius: 12px !important;
         overflow: hidden;
         padding: 0 !important;
+        /* Quasar 的 .q-card 是 flex row 且 align-items:flex-start；
+           不修正方向与拉伸方式会让图表容器塌缩到内容宽（实测 40px → 画布 0px） */
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: stretch !important;
+        width: 100%;
+        min-width: 0;
     }
     .chart-card__header {
         padding: 14px 20px;
@@ -56,10 +170,24 @@ def _inject_chart_css():
         display: flex;
         align-items: center;
         gap: 10px;
+        width: 100% !important;
+        min-width: 0;
+        box-sizing: border-box;
     }
-    .chart-card__title { font-size: 15px; font-weight: 600; color: var(--c-text-primary); }
-    .chart-card__subtitle { font-size: 12px; color: var(--c-text-muted); background: var(--c-bg-secondary); padding: 2px 8px; border-radius: 8px; }
-    .chart-card__body { padding: 12px 16px; min-height: 300px; }
+    .chart-card__title { font-size: 16px; font-weight: 700; color: var(--c-text-primary); }
+    .chart-card__subtitle {
+        font-size: 13px; color: var(--c-text-secondary);
+        background: rgba(255,255,255,0.07); padding: 3px 10px; border-radius: 8px;
+    }
+    .chart-card__body {
+        padding: 12px 16px;
+        min-height: 300px;
+        width: 100% !important;
+        min-width: 0;
+        box-sizing: border-box;
+    }
+    /* ECharts 在初始化时按父容器内容宽度计算画布，必须显式撑满 */
+    .chart-card__body > * { width: 100% !important; min-width: 0; box-sizing: border-box; }
 
     /* 空状态 */
     .chart-empty {
@@ -71,9 +199,9 @@ def _inject_chart_css():
         gap: 12px;
         min-height: 260px;
     }
-    .chart-empty-icon { color: var(--c-text-muted); opacity: 0.4; }
-    .chart-empty-text { font-size: 14px; color: var(--c-text-muted); }
-    .chart-empty-hint { font-size: 12px; color: var(--c-text-muted); opacity: 0.7; }
+    .chart-empty-icon { color: var(--c-text-secondary); opacity: 0.55; }
+    .chart-empty-text { font-size: 16px; font-weight: 600; color: var(--c-text-secondary); }
+    .chart-empty-hint { font-size: 13px; color: var(--c-text-secondary); opacity: 0.8; }
 
     /* 图表网格 */
     .chart-grid-2 {
@@ -101,16 +229,21 @@ def _inject_chart_css():
         display: inline-flex;
         align-items: center;
         gap: 3px;
-        font-size: 11px;
-        font-weight: 600;
-        padding: 1px 6px;
+        font-size: 12px;
+        font-weight: 700;
+        padding: 2px 7px;
         border-radius: 6px;
     }
-    .trend-tag--up { color: #16a34a; background: #dcfce7; }
-    .trend-tag--down { color: #dc2626; background: #fee2e2; }
-    .trend-tag--flat { color: #6b7280; background: #f3f4f6; }
+    .trend-tag--up { color: #34D399; background: rgba(16,185,129,0.16); }
+    .trend-tag--down { color: #F87171; background: rgba(239,68,68,0.16); }
+    .trend-tag--flat { color: #7DD3FC; background: rgba(56,189,248,0.12); }
     </style>
     ''')
+    if client_id is not None:
+        # 长期运行避免无界累积（清空只会让新页面多注入一段相同 CSS，无副作用）
+        if len(_CHART_CSS_CLIENTS) > 512:
+            _CHART_CSS_CLIENTS.clear()
+        _CHART_CSS_CLIENTS.add(client_id)
 
 
 def render_charts():
@@ -141,37 +274,54 @@ def render_charts():
     except Exception:
         cur_bs = {"total_assets": 0, "total_liab": 0}
 
+    # 上月利润表：KPI 环比必须与当月 KPI 使用同一口径，不能混用趋势通道。
+    prev_inc = None
+    periods_for_kpi = generate_periods(year, month, 2)
+    if len(periods_for_kpi) >= 2:
+        prev_year, prev_month = periods_for_kpi[0]
+        try:
+            prev_inc = ReportService.get_income_statement(lid, prev_year, prev_month)
+        except Exception:
+            prev_inc = None
+
     # ── 生成近12个月趋势数据 ──
     periods = generate_periods(year, month, 12)
     labels = period_labels(periods)
-    revenue_data, expense_data, profit_data = [], [], []
-    asset_data, liability_data, equity_data = [], [], []
+    chart_error = None
+    try:
+        chart_series = ReportService.get_chart_series(lid, periods)
+        revenue_data = chart_series["revenue"]
+        expense_data = chart_series["expense"]
+        profit_data = chart_series["profit"]
+        cash_flow_data = chart_series["cash_flow"]
+    except Exception as exc:
+        chart_error = str(exc)
+        revenue_data = expense_data = profit_data = []
+        cash_flow_data = []
 
+    asset_data, liability_data, equity_data = [], [], []
+    balance_error = None
     for py, pm in periods:
         try:
-            inc = ReportService.get_income_statement(lid, py, pm)
-            revenue_data.append(round(inc.get("total_revenue", 0), 2))
-            expense_data.append(round(inc.get("total_expense", 0), 2))
-            profit_data.append(round(inc.get("net_profit", 0), 2))
-        except Exception:
-            revenue_data.append(0)
-            expense_data.append(0)
-            profit_data.append(0)
-        try:
             bs = ReportService.get_balance_sheet(lid, py, pm)
-            asset_data.append(round(bs.get("total_assets", 0), 2))
-            liability_data.append(round(bs.get("total_liab", 0), 2))
-            equity_data.append(round(bs.get("total_equity", 0) if isinstance(bs, dict) and bs.get("total_equity") else (bs.get("total_assets", 0) - bs.get("total_liab", 0)), 2))
-        except Exception:
-            asset_data.append(0)
-            liability_data.append(0)
-            equity_data.append(0)
+            asset_data.append(round(float(bs.get("total_assets") or 0), 2))
+            liability_data.append(round(float(bs.get("total_liab") or 0), 2))
+            equity_data.append(round(float(bs.get("total_equity") or 0), 2))
+        except Exception as exc:
+            balance_error = str(exc)
+            asset_data.append(None)
+            liability_data.append(None)
+            equity_data.append(None)
 
-    # ── 有数据的月份数 ──
-    nonzero_months = sum(1 for r, e in zip(revenue_data, expense_data) if r != 0 or e != 0)
+    if chart_error:
+        with ui.card().classes("w-full mb-3"):
+            ui.label(f"趋势数据加载失败：{chart_error}").classes("text-sm text-red-7")
+    if balance_error:
+        with ui.card().classes("w-full mb-3"):
+            ui.label(f"资产负债趋势部分月份加载失败：{balance_error}").classes("text-sm text-orange-8")
 
     # ── KPI 摘要 ──
-    _render_kpi_summary(cur_inc, cur_bs, revenue_data, expense_data, profit_data, asset_data)
+    _render_kpi_summary(cur_inc, cur_bs, prev_inc, asset_data)
 
     # ── Tab 切换 ──
     with ui.tabs().classes("w-full chart-tabs") as chart_tabs:
@@ -192,71 +342,74 @@ def render_charts():
         # ── 结构分析 ──
         with ui.tab_panel("structure").classes("chart-tab-panel"):
             with ui.element("div").classes("chart-grid-2"):
-                _render_pie_chart("收入构成", "account_balance", lid, year, month,
-                                  ("revenue_item", "revenue_header", "rev_total"), "#22c55e")
-                _render_pie_chart("费用构成", "payments", lid, year, month,
-                                  ("expense_header", "expense_item"), "#ef4444")
+                _render_pie_chart("收入构成", "account_balance", lid, year, month, "revenue", "#ef4444")
+                _render_pie_chart("费用构成", "payments", lid, year, month, "expense", "#16a34a")
             # 资产结构
             with ui.element("div").classes("mt-4"):
                 _render_asset_structure(lid, year, month)
 
         # ── 现金流 ──
         with ui.tab_panel("cashflow").classes("chart-tab-panel"):
-            _render_cashflow_chart(lid, labels, revenue_data, expense_data)
+            _render_cashflow_chart(lid, labels, cash_flow_data)
 
 
 # ──────────────────────────────────────
 # KPI 摘要卡片
 # ──────────────────────────────────────
 
-def _render_kpi_summary(cur_inc, cur_bs, rev_data, exp_data, prof_data, asset_data):
-    """KPI 摘要 — 当月 + 趋势箭头"""
+def trend_tag(cur, prev, has_prev=True):
+    """环比标签：无上月数据不臆造方向，上月为零时按本月正负判断增减。"""
+    if not has_prev or (prev == 0 and cur == 0):
+        return ""
+    if prev == 0:
+        return ('<span class="trend-tag trend-tag--up">↑ 新增</span>' if cur > 0
+                else '<span class="trend-tag trend-tag--down">↓ 新增</span>')
+    pct = ((cur - prev) / abs(prev)) * 100
+    if abs(pct) < 1:
+        return '<span class="trend-tag trend-tag--flat">→ 持平</span>'
+    if pct > 0:
+        return f'<span class="trend-tag trend-tag--up">↑ {pct:.1f}%</span>'
+    return f'<span class="trend-tag trend-tag--down">↓ {abs(pct):.1f}%</span>'
+
+
+def _render_kpi_summary(cur_inc, cur_bs, prev_inc, asset_data):
+    """KPI 摘要 — 当月利润表口径 + 同源环比"""
     cur_rev = cur_inc.get("total_revenue", 0) if isinstance(cur_inc, dict) else 0
     cur_exp = cur_inc.get("total_expense", 0) if isinstance(cur_inc, dict) else 0
     cur_profit = cur_inc.get("net_profit", 0) if isinstance(cur_inc, dict) else 0
     cur_asset = cur_bs.get("total_assets", 0) if isinstance(cur_bs, dict) else 0
     cur_liab = cur_bs.get("total_liab", 0) if isinstance(cur_bs, dict) else 0
 
-    # 计算环比（上月 vs 本月）
-    prev_rev = rev_data[-2] if len(rev_data) >= 2 else 0
-    prev_exp = exp_data[-2] if len(exp_data) >= 2 else 0
-    prev_prof = prof_data[-2] if len(prof_data) >= 2 else 0
-    prev_asset = asset_data[-2] if len(asset_data) >= 2 else 0
+    # 环比与当月同取自利润表，避免和趋势通道（含投资收益）混算。
+    has_prev = isinstance(prev_inc, dict)
+    prev_rev = (prev_inc or {}).get("total_revenue", 0) or 0
+    prev_exp = (prev_inc or {}).get("total_expense", 0) or 0
+    prev_prof = (prev_inc or {}).get("net_profit", 0) or 0
 
-    def _trend_tag(cur, prev):
-        if prev == 0 and cur == 0:
-            return ""
-        if prev == 0:
-            return '<span class="trend-tag trend-tag--up">↑ 新增</span>'
-        pct = ((cur - prev) / abs(prev)) * 100
-        if abs(pct) < 1:
-            return '<span class="trend-tag trend-tag--flat">→ 持平</span>'
-        elif pct > 0:
-            return f'<span class="trend-tag trend-tag--up">↑ {pct:.1f}%</span>'
-        else:
-            return f'<span class="trend-tag trend-tag--down">↓ {abs(pct):.1f}%</span>'
+    prev_assets = [v for v in asset_data[:-1] if v is not None] if asset_data else []
+    prev_asset = prev_assets[-1] if prev_assets else 0
+    has_prev_asset = bool(prev_assets)
 
+    debt_ratio = (cur_liab / cur_asset * 100) if cur_asset and cur_asset > 0 else 0
     kpis = [
-        ("当月收入", cur_rev, "trending_up", "#22c55e", _trend_tag(cur_rev, prev_rev)),
-        ("当月费用", cur_exp, "trending_down", "#ef4444", _trend_tag(cur_exp, prev_exp)),
-        ("当月净利润", cur_profit, "account_balance", "#6366f1", _trend_tag(cur_profit, prev_prof)),
-        ("总资产", cur_asset, "analytics", "#8b5cf6", _trend_tag(cur_asset, prev_asset)),
-        ("资产负债率", (cur_liab / cur_asset * 100) if cur_asset else 0, "balance", "#f59e0b", ""),
+        ("当月收入", cur_rev, "trending_up", "#C8102E", trend_tag(cur_rev, prev_rev, has_prev)),
+        ("当月费用", cur_exp, "trending_down", "#F87171", trend_tag(cur_exp, prev_exp, has_prev)),
+        ("当月净利润", cur_profit, "account_balance", "#10B981", trend_tag(cur_profit, prev_prof, has_prev)),
+        ("总资产", cur_asset, "analytics", "#818CF8", trend_tag(cur_asset, prev_asset, has_prev_asset)),
+        ("资产负债率", debt_ratio, "balance", "#FBBF24", ""),
     ]
 
     with ui.element("div").classes("chart-kpi-row"):
         for label, value, icon, color, trend_html in kpis:
-            with ui.card().classes("chart-kpi-card").style(f"--kpi-color: {color}"):
-                with ui.row().classes("items-center justify-between"):
-                    with ui.column().classes("gap-1"):
-                        ui.label(label).classes("chart-kpi-label")
-                        if label == "资产负债率":
-                            ui.label(f"{value:.1f}%").classes("chart-kpi-value")
-                        else:
-                            ui.label(format_amount(value, show_currency=True)).classes("chart-kpi-value")
-                    ui.icon(icon, size="28px").style(f"color: {color}; opacity: 0.6;")
-                if trend_html:
-                    ui.html(trend_html)
+            with ui.card().classes("chart-kpi-card").style("--kpi-color: rgba(148, 163, 184, 0.24)"):
+                with ui.row(wrap=False).classes("items-center justify-between w-full gap-2"):
+                    ui.label(label).classes("chart-kpi-label")
+                    if trend_html:
+                        ui.html(trend_html)
+                if label == "资产负债率":
+                    ui.label(f"{value:.1f}%").classes("chart-kpi-value mt-1.5")
+                else:
+                    ui.html(format_money_html(value, size="compact"), sanitize=False).classes("mt-1.5")
 
 
 # ──────────────────────────────────────
@@ -267,7 +420,7 @@ def _render_revenue_trend(labels, revenue_data, expense_data, profit_data):
     """收入/费用/利润趋势折线图"""
     with ui.card().classes("chart-card"):
         with ui.row().classes("chart-card__header"):
-            ui.icon("trending_up").style("color: #6366f1;")
+            ui.icon("trending_up").style("color: #C8102E;")
             ui.label("收入 · 费用 · 利润趋势").classes("chart-card__title")
             ui.space()
             ui.label("近12月").classes("chart-card__subtitle")
@@ -276,7 +429,7 @@ def _render_revenue_trend(labels, revenue_data, expense_data, profit_data):
             if not has_data:
                 _render_empty_chart("暂无收入费用数据", "请先录入记账凭证")
                 return
-            ui.echart({
+            _chart_echart({
                 "tooltip": {
                     "trigger": "axis",
                     "backgroundColor": "rgba(255,255,255,0.95)",
@@ -293,8 +446,8 @@ def _render_revenue_trend(labels, revenue_data, expense_data, profit_data):
                 "dataZoom": [
                     {"type": "inside", "start": 0, "end": 100},
                     {"type": "slider", "start": 0, "end": 100, "height": 18, "bottom": 4,
-                     "borderColor": "#e5e7eb", "fillerColor": "rgba(99,102,241,0.1)",
-                     "handleStyle": {"color": "#6366f1"}},
+                     "borderColor": "#D5DCE6", "fillerColor": "rgba(200,16,46,0.08)",
+                     "handleStyle": {"color": "#C8102E"}},
                 ],
                 "xAxis": {
                     "type": "category", "data": labels,
@@ -304,25 +457,25 @@ def _render_revenue_trend(labels, revenue_data, expense_data, profit_data):
                 "yAxis": {
                     "type": "value",
                     "axisLabel": {"fontSize": 10, "color": "#6b7280",
-                                  "formatter": "function(v){return v>=10000?(v/10000)+'万':v}"},
+                                  ":formatter": "function(v){return v>=10000?(v/10000)+'万':v}"},
                     "splitLine": {"lineStyle": {"color": "#f3f4f6", "type": "dashed"}},
                 },
                 "series": [
                     {
                         "name": "收入", "type": "bar", "data": revenue_data,
-                        "itemStyle": {"color": "#22c55e", "borderRadius": [4, 4, 0, 0]},
+                        "itemStyle": {"color": "#ef4444", "borderRadius": [4, 4, 0, 0]},
                         "barMaxWidth": 24,
                     },
                     {
                         "name": "费用", "type": "bar", "data": expense_data,
-                        "itemStyle": {"color": "#ef4444", "borderRadius": [4, 4, 0, 0]},
+                        "itemStyle": {"color": "#16a34a", "borderRadius": [4, 4, 0, 0]},
                         "barMaxWidth": 24,
                     },
                     {
                         "name": "净利润", "type": "line", "data": profit_data,
                         "smooth": True, "symbol": "circle", "symbolSize": 6,
-                        "lineStyle": {"width": 2.5, "color": "#6366f1"},
-                        "itemStyle": {"color": "#6366f1"},
+                        "lineStyle": {"width": 2.5, "color": "#C8102E"},
+                        "itemStyle": {"color": "#C8102E"},
                         "areaStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1,
                                                 "colorStops": [{"offset": 0, "color": "rgba(99,102,241,0.15)"},
                                                                {"offset": 1, "color": "rgba(99,102,241,0)"}]}},
@@ -335,16 +488,16 @@ def _render_asset_trend(labels, asset_data, liability_data, equity_data):
     """资产负债趋势图"""
     with ui.card().classes("chart-card"):
         with ui.row().classes("chart-card__header"):
-            ui.icon("account_balance").style("color: #8b5cf6;")
+            ui.icon("account_balance").style("color: #475569;")
             ui.label("资产 · 负债 · 权益趋势").classes("chart-card__title")
             ui.space()
             ui.label("近12月").classes("chart-card__subtitle")
         with ui.element("div").classes("chart-card__body"):
-            has_data = any(v != 0 for v in asset_data + liability_data)
+            has_data = any((v or 0) != 0 for v in asset_data + liability_data)
             if not has_data:
                 _render_empty_chart("暂无资产负债数据", "请先录入记账凭证")
                 return
-            ui.echart({
+            _chart_echart({
                 "tooltip": {
                     "trigger": "axis",
                     "backgroundColor": "rgba(255,255,255,0.95)",
@@ -359,8 +512,8 @@ def _render_asset_trend(labels, asset_data, liability_data, equity_data):
                 "dataZoom": [
                     {"type": "inside", "start": 0, "end": 100},
                     {"type": "slider", "start": 0, "end": 100, "height": 18, "bottom": 4,
-                     "borderColor": "#e5e7eb", "fillerColor": "rgba(139,92,246,0.1)",
-                     "handleStyle": {"color": "#8b5cf6"}},
+                     "borderColor": "#D5DCE6", "fillerColor": "rgba(71,85,105,0.10)",
+                     "handleStyle": {"color": "#475569"}},
                 ],
                 "xAxis": {
                     "type": "category", "data": labels,
@@ -370,14 +523,14 @@ def _render_asset_trend(labels, asset_data, liability_data, equity_data):
                 "yAxis": {
                     "type": "value",
                     "axisLabel": {"fontSize": 10, "color": "#6b7280",
-                                  "formatter": "function(v){return v>=10000?(v/10000)+'万':v}"},
+                                  ":formatter": "function(v){return v>=10000?(v/10000)+'万':v}"},
                     "splitLine": {"lineStyle": {"color": "#f3f4f6", "type": "dashed"}},
                 },
                 "series": [
                     {"name": "资产", "type": "line", "data": asset_data, "smooth": True,
                      "symbol": "circle", "symbolSize": 6,
-                     "lineStyle": {"width": 2.5, "color": "#8b5cf6"},
-                     "itemStyle": {"color": "#8b5cf6"},
+                     "lineStyle": {"width": 2.5, "color": "#475569"},
+                     "itemStyle": {"color": "#475569"},
                      "areaStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1,
                                              "colorStops": [{"offset": 0, "color": "rgba(139,92,246,0.12)"},
                                                             {"offset": 1, "color": "rgba(139,92,246,0)"}]}}},
@@ -416,12 +569,12 @@ def _render_profit_margin_trend(labels, revenue_data, profit_data):
             ui.space()
             ui.label("净利润率 %").classes("chart-card__subtitle")
         with ui.element("div").classes("chart-card__body"):
-            ui.echart({
+            _chart_echart({
                 "tooltip": {
                     "trigger": "axis",
-                    "formatter": "function(p){var d=p[0];return d.name+'<br/>利润率: '+d.value+'%'}",
+                    ":formatter": "function(p){var d=p[0];return d.name+'<br/>利润率: '+d.value+'%'}",
                 },
-                "grid": {"left": "3%", "right": "4%", "bottom": "12%", "top": "8%", "containLabel": True},
+                "grid": {"left": "3%", "right": "52", "bottom": "12%", "top": "10%", "containLabel": True},
                 "xAxis": {
                     "type": "category", "data": labels,
                     "axisLabel": {"rotate": 45, "fontSize": 10, "color": "#6b7280"},
@@ -442,7 +595,7 @@ def _render_profit_margin_trend(labels, revenue_data, profit_data):
                     "markLine": {
                         "silent": True,
                         "data": [{"yAxis": 0, "lineStyle": {"color": "#ef4444", "type": "dashed", "width": 1},
-                                  "label": {"formatter": "盈亏线", "fontSize": 10, "color": "#ef4444"}}],
+                                  "label": {"formatter": "盈亏线", "position": "insideEndTop", "fontSize": 11, "color": "#ef4444"}}],
                     },
                 }],
             }).classes("w-full h-56")
@@ -452,8 +605,8 @@ def _render_profit_margin_trend(labels, revenue_data, profit_data):
 # 结构分析
 # ──────────────────────────────────────
 
-def _render_pie_chart(title, icon_name, lid, year, month, type_filter, color):
-    """饼图：收入/费用结构"""
+def _render_pie_chart(title, icon_name, lid, year, month, structure_key, color):
+    """饼图：按当前月末级科目展示收入/费用结构，避免父子重复。"""
     with ui.card().classes("chart-card"):
         with ui.row().classes("chart-card__header"):
             ui.icon(icon_name).style(f"color: {color};")
@@ -462,22 +615,31 @@ def _render_pie_chart(title, icon_name, lid, year, month, type_filter, color):
             ui.label(f"{year}-{month:02d}").classes("chart-card__subtitle")
         with ui.element("div").classes("chart-card__body"):
             try:
-                inc = ReportService.get_income_statement(lid, year, month)
-                pie_data = [{"value": round(abs(float(r.get("ytd") or 0)), 2), "name": r["name"]}
-                            for r in inc.get("rows", [])
-                            if r.get("type") in type_filter and abs(float(r.get("ytd") or 0)) > 0.01]
+                structure = ReportService.get_income_structure(lid, year, month)
+                pie_data = [
+                    {"value": row["value"], "name": row["name"]}
+                    for row in structure.get(structure_key, [])
+                ]
                 if pie_data:
-                    ui.echart({
+                    _chart_echart({
                         "tooltip": {"trigger": "item", "formatter": "{b}: ¥{c} ({d}%)",
-                                    "backgroundColor": "rgba(255,255,255,0.95)"},
+                                    "backgroundColor": "rgba(255,255,255,0.95)",
+                                    "textStyle": {"fontSize": 12}},
                         "legend": {"orient": "vertical", "right": "5%", "top": "center",
                                    "textStyle": {"fontSize": 11}},
                         "series": [{
                             "type": "pie", "radius": ["30%", "65%"], "center": ["40%", "50%"],
                             "data": pie_data,
-                            "label": {"formatter": "{b}\n{d}%", "fontSize": 11},
-                            "emphasis": {"itemStyle": {"shadowBlur": 10, "shadowOffsetX": 0,
-                                                       "shadowColor": "rgba(0,0,0,0.3)"}},
+                            # 常驻扇区标签在小占比扇形上会叠成一团；改为悬停显示，
+                            # 常驻信息交给图例与 tooltip。
+                            "label": {"show": False, "fontSize": 10},
+                            "labelLine": {"show": False},
+                            "emphasis": {
+                                "label": {"show": True, "formatter": "{b}\n{d}%",
+                                          "fontSize": 10, "color": "#E8E4F0"},
+                                "itemStyle": {"shadowBlur": 10, "shadowOffsetX": 0,
+                                              "shadowColor": "rgba(0,0,0,0.3)"},
+                            },
                             "itemStyle": {"borderRadius": 6, "borderColor": "#fff", "borderWidth": 2},
                         }],
                     }).classes("w-full h-72")
@@ -487,11 +649,22 @@ def _render_pie_chart(title, icon_name, lid, year, month, type_filter, color):
                 _render_empty_chart("加载失败", str(e))
 
 
+def _render_structure_message(text, hint=""):
+    """科目余额分布：无数据或加载异常时给出明确状态，而不是静默隐藏。"""
+    with ui.card().classes("chart-card"):
+        with ui.row().classes("chart-card__header"):
+            ui.icon("donut_large").style("color: #f59e0b;")
+            ui.label("科目余额分布").classes("chart-card__title")
+        with ui.element("div").classes("chart-card__body"):
+            _render_empty_chart(text, hint)
+
+
 def _render_asset_structure(lid, year, month):
     """资产结构柱状图（按科目类别）"""
     try:
         balances = ReportService.get_account_balances(lid, year, month)
         if not balances:
+            _render_structure_message("暂无科目余额数据", "请先录入记账凭证")
             return
 
         # 按类别汇总
@@ -503,13 +676,14 @@ def _render_asset_structure(lid, year, month):
                 cat_map[cat] = cat_map.get(cat, 0) + closing
 
         if not cat_map:
+            _render_structure_message("暂无非零科目余额", "请先录入并过账凭证")
             return
 
         sorted_cats = sorted(cat_map.items(), key=lambda x: -x[1])
         cat_names = [c[0] for c in sorted_cats]
         cat_values = [round(c[1], 2) for c in sorted_cats]
-        cat_colors = {"资产": "#8b5cf6", "负债": "#f59e0b", "权益": "#22c55e",
-                      "收入": "#0ea5e9", "费用": "#ef4444"}
+        cat_colors = {"资产": "#C8102E", "负债": "#64748B", "权益": "#0F766E",
+                      "收入": "#ef4444", "费用": "#16a34a"}
 
         with ui.card().classes("chart-card"):
             with ui.row().classes("chart-card__header"):
@@ -518,9 +692,9 @@ def _render_asset_structure(lid, year, month):
                 ui.space()
                 ui.label(f"{year}-{month:02d}").classes("chart-card__subtitle")
             with ui.element("div").classes("chart-card__body"):
-                ui.echart({
+                _chart_echart({
                     "tooltip": {"trigger": "axis",
-                                "formatter": "function(p){var d=p[0];return d.name+'<br/>¥'+d.value.toLocaleString()}"},
+                                ":formatter": "function(p){var d=p[0];return d.name+'<br/>¥'+d.value.toLocaleString()}"},
                     "grid": {"left": "3%", "right": "4%", "bottom": "3%", "top": "8%", "containLabel": True},
                     "xAxis": {
                         "type": "category", "data": cat_names,
@@ -540,86 +714,59 @@ def _render_asset_structure(lid, year, month):
                         ],
                         "barMaxWidth": 60,
                         "label": {"show": True, "position": "top", "fontSize": 11, "fontWeight": 600,
-                                  "formatter": "function(p){return '¥'+p.value.toLocaleString()}"},
+                                  ":formatter": "function(p){return '¥'+p.value.toLocaleString()}"},
                     }],
                 }).classes("w-full h-56")
-    except Exception:
-        pass
+    except Exception as exc:
+        _render_structure_message("科目余额分布加载失败", str(exc))
 
 
 # ──────────────────────────────────────
 # 现金流分析
 # ──────────────────────────────────────
 
-def _render_cashflow_chart(lid, labels=None, revenue_data=None, expense_data=None):
-    """现金流柱状图 — 使用传入的12月数据或重新获取"""
+def _render_cashflow_chart(lid, labels=None, cash_flow_data=None):
+    """现金流柱状图：经营、投资、筹资活动及净增加额。"""
     with ui.card().classes("chart-card"):
         with ui.row().classes("chart-card__header"):
             ui.icon("waterfall_chart").style("color: #0ea5e9;")
             ui.label("现金流分析").classes("chart-card__title")
             ui.space()
-            ui.label(f"{state.selected_year}年").classes("chart-card__subtitle")
+            period_text = f"{labels[0]} 至 {labels[-1]}" if labels else "近12月"
+            ui.label(period_text).classes("chart-card__subtitle")
         with ui.element("div").classes("chart-card__body"):
-            try:
-                # 使用传入数据或重新获取
-                if labels and revenue_data and expense_data:
-                    cf_labels = labels
-                    cf_rev = revenue_data
-                    cf_exp = expense_data
-                else:
-                    cf_labels, cf_rev, cf_exp = [], [], []
-                    for m in range(1, 13):
-                        cf_labels.append(f"{m}月")
-                        try:
-                            inc = ReportService.get_income_statement(lid, state.selected_year, m)
-                            cf_rev.append(round(inc.get("total_revenue", 0), 2))
-                            cf_exp.append(round(inc.get("total_expense", 0), 2))
-                        except Exception:
-                            cf_rev.append(0)
-                            cf_exp.append(0)
+            if not labels or not cash_flow_data:
+                _render_empty_chart("暂无现金流数据", "请先录入带现金流项目的凭证")
+                return
 
-                has_data = any(r != 0 or e != 0 for r, e in zip(cf_rev, cf_exp))
-                if not has_data:
-                    _render_empty_chart("暂无现金流数据", "请先录入记账凭证")
-                    return
+            operating = [round(float(item.get("operating") or 0), 2) for item in cash_flow_data]
+            investing = [round(float(item.get("investing") or 0), 2) for item in cash_flow_data]
+            financing = [round(float(item.get("financing") or 0), 2) for item in cash_flow_data]
+            net_cash = [round(float(item.get("net") or 0), 2) for item in cash_flow_data]
+            if not any(value != 0 for value in operating + investing + financing + net_cash):
+                _render_empty_chart("暂无现金流数据", "请先录入带现金流项目的凭证")
+                return
 
-                # 净现金流
-                net_cf = [round(r - e, 2) for r, e in zip(cf_rev, cf_exp)]
-
-                ui.echart({
-                    "tooltip": {
-                        "trigger": "axis",
-                        "backgroundColor": "rgba(255,255,255,0.95)",
-                        "borderColor": "#e5e7eb",
-                        "textStyle": {"fontSize": 12, "color": "#374151"},
-                    },
-                    "legend": {"data": ["收入", "支出", "净现金流"], "top": 0, "textStyle": {"fontSize": 11}},
-                    "grid": {"left": "3%", "right": "4%", "bottom": "3%", "top": "14%", "containLabel": True},
-                    "xAxis": {
-                        "type": "category", "data": cf_labels,
-                        "axisLabel": {"fontSize": 10, "color": "#6b7280"},
-                        "axisLine": {"lineStyle": {"color": "#e5e7eb"}},
-                    },
-                    "yAxis": {
-                        "type": "value",
-                        "axisLabel": {"fontSize": 10, "color": "#6b7280"},
-                        "splitLine": {"lineStyle": {"color": "#f3f4f6", "type": "dashed"}},
-                    },
-                    "series": [
-                        {"name": "收入", "type": "bar", "stack": "cf", "data": cf_rev,
-                         "itemStyle": {"color": "#22c55e", "borderRadius": [4, 4, 0, 0]},
-                         "barMaxWidth": 28},
-                        {"name": "支出", "type": "bar", "stack": "cf", "data": [-e for e in cf_exp],
-                         "itemStyle": {"color": "#ef4444", "borderRadius": [4, 4, 0, 0]},
-                         "barMaxWidth": 28},
-                        {"name": "净现金流", "type": "line", "data": net_cf,
-                         "smooth": True, "symbol": "circle", "symbolSize": 6,
-                         "lineStyle": {"width": 2.5, "color": "#6366f1"},
-                         "itemStyle": {"color": "#6366f1"}},
-                    ],
-                }).classes("w-full h-80")
-            except Exception as e:
-                _render_empty_chart("加载失败", str(e))
+            _chart_echart({
+                "aria": {"enabled": True},
+                "tooltip": {
+                    "trigger": "axis",
+                    "backgroundColor": "rgba(255,255,255,0.95)",
+                    "borderColor": "#e5e7eb",
+                    "textStyle": {"fontSize": 12, "color": "#374151"},
+                },
+                "legend": {"data": ["经营活动", "投资活动", "筹资活动", "净增加额"], "top": 0},
+                "grid": {"left": "3%", "right": "4%", "bottom": "12%", "top": "14%", "containLabel": True},
+                "xAxis": {"type": "category", "data": labels, "axisLabel": {"rotate": 45}},
+                "yAxis": {"type": "value", "axisLabel": {":formatter": "function(v){return v>=10000?(v/10000)+'万':v}"}},
+                "series": [
+                    {"name": "经营活动", "type": "bar", "data": operating, "itemStyle": {"color": "#0ea5e9"}},
+                    {"name": "投资活动", "type": "bar", "data": investing, "itemStyle": {"color": "#475569"}},
+                    {"name": "筹资活动", "type": "bar", "data": financing, "itemStyle": {"color": "#f59e0b"}},
+                    {"name": "净增加额", "type": "line", "data": net_cash, "smooth": True,
+                     "lineStyle": {"width": 3, "color": "#ef4444"}, "itemStyle": {"color": "#ef4444"}},
+                ],
+            }).classes("w-full h-80")
 
 
 # ──────────────────────────────────────

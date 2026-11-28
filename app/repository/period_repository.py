@@ -14,6 +14,7 @@ class PeriodRepository(BaseRepository):
     async def get_period_status(self, ledger_id: int, year: int, month: int) -> dict:
         """Get period closing status as a dict with closed, voucher_no, closed_at keys."""
         period_str = f"{year:04d}-{month:02d}"
+        close_vno = f"PZ-{year:04d}{month:02d}-CLOSE"
         async with get_db() as session:
             stmt = select(ClosingEntry).where(
                 and_(
@@ -26,10 +27,40 @@ class PeriodRepository(BaseRepository):
             entry = result.first()
             if entry:
                 row = entry[0]
+                vno = ""
+                if row.voucher_id:
+                    v_res = await session.execute(
+                        text("SELECT voucher_no FROM vouchers WHERE id = :vid"),
+                        {"vid": row.voucher_id},
+                    )
+                    v_row = v_res.fetchone()
+                    vno = v_row[0] if v_row else str(row.voucher_id)
                 return {
                     "closed": True,
-                    "voucher_no": row.voucher_id or "",
+                    "voucher_no": vno,
                     "closed_at": str(row.created_at) if row.created_at else "",
+                }
+            # Fallback: detect posted closing vouchers even if closing_entries wasn't populated
+            v_res = await session.execute(
+                text(
+                    "SELECT voucher_no, created_at FROM vouchers "
+                    "WHERE ledger_id = :lid AND status = 'posted' "
+                    "AND (voucher_no = :cvno OR (strftime('%Y-%m', date) = :period AND description LIKE :pat)) "
+                    "ORDER BY id DESC LIMIT 1"
+                ),
+                {
+                    "lid": ledger_id,
+                    "cvno": close_vno,
+                    "period": period_str,
+                    "pat": f"%结转{year}年{month}月损益%",
+                },
+            )
+            v_row = v_res.fetchone()
+            if v_row:
+                return {
+                    "closed": True,
+                    "voucher_no": v_row[0] or "",
+                    "closed_at": str(v_row[1]) if v_row[1] else "",
                 }
             return {"closed": False, "voucher_no": "", "closed_at": ""}
 
@@ -104,13 +135,15 @@ class PeriodRepository(BaseRepository):
                 "desc": f"{len(imb_rows)} 张凭证借贷不平衡" if imb_rows else "全部平衡",
             })
 
-            # 3. Check income/expense account balances
+            # 3. Check income/expense account balances (unclosed revenue balance by Account.category)
             revenue = await session.execute(
                 text(
                     "SELECT COALESCE(SUM(je.credit - je.debit), 0) as bal "
-                    "FROM journal_entries je JOIN vouchers v ON je.voucher_id=v.id "
-                    "WHERE v.ledger_id=:lid AND v.status='posted' "
-                    "AND je.account_code LIKE '6%' AND strftime('%Y-%m', v.date) <= :period"
+                    "FROM journal_entries je "
+                    "JOIN vouchers v ON je.voucher_id = v.id "
+                    "JOIN accounts a ON je.account_code = a.code "
+                    "WHERE v.ledger_id = :lid AND v.status = 'posted' "
+                    "AND a.category = '收入' AND strftime('%Y-%m', v.date) <= :period"
                 ),
                 {"lid": ledger_id, "period": period_str},
             )
@@ -118,7 +151,7 @@ class PeriodRepository(BaseRepository):
             items.append({
                 "name": "损益科目余额",
                 "ok": True,
-                "desc": f"收入类余额 {rev_bal:,.2f}，将结转至本年利润",
+                "desc": f"待结转收入类余额 ¥{rev_bal:,.2f}" if abs(rev_bal) > 0.005 else "收入类余额已结清 (¥0.00)",
             })
 
             # 4. Check period status
@@ -138,29 +171,35 @@ class PeriodRepository(BaseRepository):
         Creates a closing voucher. Returns voucher_no, or None if nothing to transfer.
         """
         async with get_db() as session:
-            # Check if already closed
+            # Check if already closed (via closing_entries OR posted closing voucher)
+            period_str = f"{year:04d}-{month:02d}"
+            close_vno = f"PZ-{year:04d}{month:02d}-CLOSE"
             existing = await session.execute(
                 text(
-                    "SELECT id FROM vouchers WHERE ledger_id = :lid "
-                    "AND description LIKE :pattern AND status = 'posted'"
+                    "SELECT id FROM vouchers WHERE ledger_id = :lid AND status = 'posted' "
+                    "AND (voucher_no = :cvno OR description LIKE :pattern)"
                 ),
-                {"lid": ledger_id, "pattern": f"%结转{year}年{month}月损益%"},
+                {"lid": ledger_id, "cvno": close_vno, "pattern": f"%结转{year}年{month}月损益%"},
             )
             if existing.fetchone():
                 raise ValueError(f"{year}年{month}月已执行过损益结转")
 
-            # Calculate income/expense net amounts
+            # Calculate income/expense net amounts (INNER JOIN vouchers 严格限定当期已过账非结转凭证)
             income_expense = await session.execute(
                 text("""
                     SELECT a.code, a.name, a.category,
                            COALESCE(SUM(je.debit), 0) AS total_dr,
                            COALESCE(SUM(je.credit), 0) AS total_cr
                     FROM accounts a
-                    LEFT JOIN journal_entries je ON je.account_code = a.code AND je.ledger_id = :lid
-                    LEFT JOIN vouchers v ON je.voucher_id = v.id AND v.status = 'posted'
-                        AND strftime('%Y', v.date) = :year AND CAST(strftime('%m', v.date) AS INTEGER) = :month
+                    INNER JOIN journal_entries je ON je.account_code = a.code AND je.ledger_id = :lid
+                    INNER JOIN vouchers v ON je.voucher_id = v.id
                     WHERE a.category IN ('收入', '费用') AND a.is_active = 1
-                    GROUP BY a.code
+                      AND v.ledger_id = :lid AND v.status = 'posted'
+                      AND strftime('%Y', v.date) = :year
+                      AND CAST(strftime('%m', v.date) AS INTEGER) = :month
+                      AND (v.description IS NULL OR v.description NOT LIKE '%结转%')
+                      AND v.voucher_no NOT LIKE '%-CLOSE'
+                    GROUP BY a.code, a.name, a.category
                     ORDER BY a.category DESC, a.code
                 """),
                 {"lid": ledger_id, "year": str(year), "month": month},
@@ -196,15 +235,52 @@ class PeriodRepository(BaseRepository):
             net_profit = total_income - total_expense
 
             if abs(net_profit) > 0.001:
+                # 优先检查 accounts 表中实际存在的「本年利润」科目（小企业 3103 / 一般企业 4103），
+                # 避免写入不存在的科目编码导致资产负债表与科目余额表漏计本年利润。
+                avail_rows = (await session.execute(
+                    text("SELECT code FROM accounts WHERE code IN ('3103', '4103') AND is_active = 1")
+                )).fetchall()
+                avail_codes = {r[0] for r in avail_rows}
+
+                if avail_codes == {"3103"}:
+                    profit_code = "3103"
+                elif avail_codes == {"4103"}:
+                    profit_code = "4103"
+                elif avail_codes == {"3103", "4103"}:
+                    has_3xxx = (await session.execute(
+                        text(
+                            "SELECT 1 FROM opening_balances WHERE ledger_id=:lid AND account_code LIKE '3%' "
+                            "UNION ALL "
+                            "SELECT 1 FROM journal_entries WHERE ledger_id=:lid AND account_code LIKE '3%' "
+                            "LIMIT 1"
+                        ),
+                        {"lid": ledger_id},
+                    )).fetchone()
+                    profit_code = "3103" if has_3xxx else "4103"
+                else:
+                    # 按名称兜底或自动补建 3103 本年利润，杜绝写入悬空科目
+                    by_name = (await session.execute(
+                        text("SELECT code FROM accounts WHERE name LIKE '%本年利润%' AND is_active = 1 LIMIT 1")
+                    )).fetchone()
+                    if by_name:
+                        profit_code = by_name[0]
+                    else:
+                        profit_code = "3103"
+                        await session.execute(
+                            text(
+                                "INSERT INTO accounts (code, name, category, is_active) "
+                                "VALUES ('3103', '本年利润', '权益', 1)"
+                            )
+                        )
                 if net_profit > 0:
                     entries.append({
-                        "account_code": "4103", "account_name": "本年利润",
+                        "account_code": profit_code, "account_name": "本年利润",
                         "debit": 0, "credit": round(net_profit, 2),
                         "summary": f"结转{year}年{month}月利润",
                     })
                 else:
                     entries.append({
-                        "account_code": "4103", "account_name": "本年利润",
+                        "account_code": profit_code, "account_name": "本年利润",
                         "debit": round(-net_profit, 2), "credit": 0,
                         "summary": f"结转{year}年{month}月亏损",
                     })
@@ -291,13 +367,15 @@ class PeriodRepository(BaseRepository):
             if next_closed.fetchone()[0] > 0:
                 return {"success": False, "message": f"下一期间 {next_period} 已结账，无法反结账"}
 
-            # Find and delete closing vouchers
+            # Find and delete closing vouchers (matching closing_entries, description, or PZ-YYYYMM-CLOSE)
+            close_vno = f"PZ-{year:04d}{month:02d}-CLOSE"
             v_rows = await session.execute(
                 text(
-                    "SELECT id FROM vouchers WHERE ledger_id = :lid "
-                    "AND description LIKE :pattern AND status = 'posted'"
+                    "SELECT id FROM vouchers WHERE ledger_id = :lid AND status = 'posted' "
+                    "AND (voucher_no = :cvno OR description LIKE :pattern "
+                    "     OR id IN (SELECT voucher_id FROM closing_entries WHERE ledger_id = :lid AND period = :period AND voucher_id IS NOT NULL))"
                 ),
-                {"lid": ledger_id, "pattern": f"%结转{year}年{month}月损益%"},
+                {"lid": ledger_id, "cvno": close_vno, "pattern": f"%结转{year}年{month}月损益%", "period": period_str},
             )
             for v_row in v_rows:
                 vid = v_row[0]

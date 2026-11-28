@@ -16,6 +16,7 @@ class Invoice(Base, TimestampMixin):
     __table_args__ = (
         Index("idx_invoice_ledger", "ledger_id"),
         Index("idx_invoice_status", "status"),
+        UniqueConstraint("ledger_id", "invoice_no", name="uq_invoice_ledger_no"),
     )
     invoice_date = Column(Text)
     seller_name = Column(Text)
@@ -40,5 +41,6 @@ class InvoiceVoucher(Base, CreatedAtMixin):
     ledger_id = Column(Integer, ForeignKey("ledgers.id", ondelete="CASCADE"), nullable=False)
 
     __table_args__ = (
-        UniqueConstraint("invoice_id", "voucher_id"),
+        UniqueConstraint("invoice_id", name="uq_invoice_voucher_invoice"),
+        UniqueConstraint("invoice_id", "voucher_id", name="uq_invoice_voucher_pair"),
     )

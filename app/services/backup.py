@@ -29,11 +29,14 @@ def _auto_backup_worker():
             with _BACKUP_LOCK:
                 ledgers = run_async(_ledger_repo.get_all())
                 for ledger in ledgers:
+                    ledger_id = ledger["id"] if isinstance(ledger, dict) else getattr(ledger, "id", None)
+                    if ledger_id is None:
+                        continue
                     try:
-                        fpath = backup_ledger_to_json(ledger["id"], _AUTO_BACKUP_DIR)
-                        logger.info(f"✅ 账套 {ledger['id']} 备份成功: {fpath}")
+                        fpath = backup_ledger_to_json(ledger_id, _AUTO_BACKUP_DIR)
+                        logger.info(f"✅ 账套 {ledger_id} 备份成功: {fpath}")
                     except Exception as e:
-                        err_msg = f"账套 {ledger['id']} 备份失败: {e}"
+                        err_msg = f"账套 {ledger_id} 备份失败: {e}"
                         logger.error(err_msg)
                         _backup_status["errors"].append({"time": datetime.now().isoformat(), "error": err_msg})
                         if len(_backup_status["errors"]) > 20:

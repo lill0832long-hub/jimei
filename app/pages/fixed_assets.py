@@ -9,7 +9,11 @@ from app.services.fixed_asset_service import FixedAssetService
 def render_fixed_assets():
     """固定资产 — 资产卡片+折旧计提+处置流程"""
     if not state.selected_ledger_id:
-        ledgers = FixedAssetService.get_all(0)  # just to check if we have a ledger
+        from app.services import LedgerService
+        ledgers = LedgerService.get_all()
+        if ledgers:
+            state.selected_ledger_id = ledgers[0]["id"]
+    if not state.selected_ledger_id:
         return
 
     lid = state.selected_ledger_id
@@ -28,7 +32,7 @@ def render_fixed_assets():
                           action=_show_add_dialog, action_label="新增资产")
             return
         with cards_container:
-            with ui.row().classes("gap-3 flex-wrap"):
+            with ui.element("div").classes("asset-card-grid"):
                 for asset in assets:
                     _render_asset_card(asset)
 
@@ -38,7 +42,7 @@ def render_fixed_assets():
         ad = asset.accumulated_depreciation / 100 if isinstance(asset.accumulated_depreciation, int) else (asset.accumulated_depreciation or 0)
         is_in_use = asset.status == "in_use"
 
-        with ui.card().classes("w-[300px]"):
+        with ui.card():
             # 标题栏 — 状态色彩条
             bar_color = "var(--c-primary)" if is_in_use else "var(--c-text-muted)"
             with ui.element("div").style(f"height:3px; background:{bar_color}; border-radius:12px 12px 0 0;"):
@@ -75,8 +79,8 @@ def render_fixed_assets():
 
             # 操作按钮
             if is_in_use:
-                with ui.card_section().classes("py-1.5 px-3 flex gap-1.5 border-t border-grey-1"):
-                    ui.button("折旧", icon="calculate", on_click=lambda a=asset: _do_depreciate(a)).props("dense no-caps").classes("text-xs")
+                with ui.card_section().classes("py-1.5 px-3 flex gap-1.5 border-t").style("border-color: var(--c-border-light);"):
+                    ui.button("折旧", icon="calculate", on_click=lambda a=asset: _do_depreciate(a)).props("dense no-caps color=blue-grey-8").classes("text-xs")
                     ui.button("处置", icon="delete_outline", on_click=lambda a=asset: _do_dispose(a)).props("dense no-caps color=negative").classes("text-xs")
 
     def _do_depreciate(asset):
@@ -184,15 +188,55 @@ def render_fixed_assets():
     total_nv = sum((a.net_value or 0) / 100 for a in assets)
     total_ad = sum((a.accumulated_depreciation or 0) / 100 for a in assets)
 
-    with ui.row().classes("w-full gap-3"):
+    with ui.element("div").classes("kpi-grid-5"):
         KpiCard("资产总数", str(total_count), "precision_manufacturing", "blue")
         KpiCard("在用资产", str(in_use_count), "check_circle", "green")
         KpiCard("资产原值", f"¥{total_ov:,.0f}", "account_balance", "purple")
         KpiCard("累计折旧", f"¥{total_ad:,.0f}", "trending_down", "orange")
         KpiCard("资产净值", f"¥{total_nv:,.0f}", "savings", "teal")
 
+    def _summary_rows(dimension):
+        return [{
+            **row,
+            "original_value": f"¥{row['original_value'] / 100:,.2f}",
+            "accumulated_depreciation": f"¥{row['accumulated_depreciation'] / 100:,.2f}",
+            "impairment": f"¥{row['impairment'] / 100:,.2f}",
+            "net_value": f"¥{row['net_value'] / 100:,.2f}",
+        } for row in FixedAssetService.get_summary(lid, dimension=dimension)]
+
+    with ui.card().classes("w-full mt-3"):
+        with ui.card_section().classes("py-2.5 px-4 border-b").style("border-color: var(--c-border-light);"):
+            SectionHeader("资产汇总", icon="summarize")
+        summary_columns = [
+            {"name": "dimension", "label": "汇总维度", "field": "dimension", "align": "left"},
+            {"name": "asset_count", "label": "资产数量", "field": "asset_count", "align": "right"},
+            {"name": "original_value", "label": "资产原值", "field": "original_value", "align": "right"},
+            {"name": "accumulated_depreciation", "label": "累计折旧", "field": "accumulated_depreciation", "align": "right"},
+            {"name": "impairment", "label": "减值准备", "field": "impairment", "align": "right"},
+            {"name": "net_value", "label": "资产净值", "field": "net_value", "align": "right"},
+        ]
+        with ui.tabs().classes("w-full") as summary_tabs:
+            ui.tab("按部门")
+            ui.tab("按类别")
+        with ui.tab_panels(summary_tabs, value="按部门").classes("w-full"):
+            with ui.tab_panel("按部门"):
+                ui.table(
+                    columns=summary_columns,
+                    rows=_summary_rows("department"),
+                    row_key="dimension",
+                    pagination={"rowsPerPage": 20},
+                ).classes("w-full text-sm")
+            with ui.tab_panel("按类别"):
+                ui.table(
+                    columns=summary_columns,
+                    rows=_summary_rows("category"),
+                    row_key="dimension",
+                    pagination={"rowsPerPage": 20},
+                ).classes("w-full text-sm")
+
     # 资产卡片列表
     with ui.card().classes("w-full mt-3"):
-        SectionHeader("资产列表", icon="inventory_2", action=_show_add_dialog, action_icon="新增资产", action_color="positive")
-        cards_container = ui.card().classes("w-full")
+        with ui.card_section().classes("py-2.5 px-4 border-b").style("border-color: var(--c-border-light);"):
+            SectionHeader("资产列表", icon="inventory_2", action=_show_add_dialog, action_icon="新增资产", action_color="positive")
+        cards_container = ui.card_section().classes("w-full py-3 px-4")
         _build_cards()

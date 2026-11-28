@@ -79,3 +79,119 @@
     box-shadow: var(--shadow-lg) !important;
     padding: 6px 10px !important;
 }
+
+/* ============================================================
+   统一业务板块网格布局体系 (Unified Business Panel Grid System)
+   解决各页面业务板块大小不一、w-1/2+gap 溢出换行、兄弟卡片不等高问题
+   ============================================================ */
+.panel-grid-2,
+.panel-grid-3,
+.panel-grid-4,
+.panel-split-1-2,
+.panel-split-2-1,
+.kpi-grid-3,
+.kpi-grid-4,
+.kpi-grid-5,
+.asset-card-grid {
+    display: grid !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+    align-items: stretch !important;
+}
+
+.panel-grid-2    { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.panel-grid-3    { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.panel-grid-4    { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.panel-split-1-2 { grid-template-columns: minmax(300px, 1fr) minmax(0, 2fr); gap: 16px; }
+.panel-split-2-1 { grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 16px; }
+.kpi-grid-3      { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.kpi-grid-4      { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.kpi-grid-5      { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
+.asset-card-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+
+.panel-grid-2 > *,
+.panel-grid-3 > *,
+.panel-grid-4 > *,
+.panel-split-1-2 > *,
+.panel-split-2-1 > *,
+.kpi-grid-3 > *,
+.kpi-grid-4 > *,
+.kpi-grid-5 > *,
+.asset-card-grid > * {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+}
+
+.panel-grid-2 > .q-card,
+.panel-grid-3 > .q-card,
+.panel-grid-4 > .q-card,
+.panel-split-1-2 > .q-card,
+.panel-split-2-1 > .q-card,
+.kpi-grid-3 > .q-card,
+.kpi-grid-4 > .q-card,
+.kpi-grid-5 > .q-card,
+.asset-card-grid > .q-card {
+    height: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    margin: 0 !important;
+}
+
+/* 多卡片纵向列：保证左右栏底部精确对齐、列内卡片 100% 等宽 */
+.panel-grid-2 > .nicegui-column,
+.panel-split-1-2 > .nicegui-column,
+.panel-split-2-1 > .nicegui-column {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 14px !important;
+    height: 100% !important;
+    min-width: 0 !important;
+}
+
+.panel-grid-2 > .nicegui-column > .q-card,
+.panel-split-1-2 > .nicegui-column > .q-card,
+.panel-split-2-1 > .nicegui-column > .q-card {
+    width: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+    margin: 0 !important;
+}
+
+.panel-grid-2 > .nicegui-column > .q-card:last-child,
+.panel-split-1-2 > .nicegui-column > .q-card:last-child,
+.panel-split-2-1 > .nicegui-column > .q-card:last-child {
+    flex: 1 1 auto !important;
+}
+
+/* KpiCard 在 Grid 容器内取消固定 min-width，严格等宽等高 */
+.kpi-grid-3 > .kpi-card,
+.kpi-grid-4 > .kpi-card,
+.kpi-grid-5 > .kpi-card {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    height: 100% !important;
+    flex: none !important;
+}
+
+/* Tab 面板统一满宽，防止内部卡片收缩 */
+.q-tab-panels,
+.q-tab-panel {
+    width: 100% !important;
+    box-sizing: border-box !important;
+}
+
+/* 总分类账等分页明细表锁定固定列宽，首尾页列宽绝对一致不抖动 */
+.gl-fixed-table table.q-table {
+    table-layout: fixed !important;
+    width: 100% !important;
+}
+.gl-fixed-table table.q-table td,
+.gl-fixed-table table.q-table th {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

@@ -815,9 +815,53 @@ def init_v3_tables():
         except Exception:
             pass
 
+    # 员工信息
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS employees (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ledger_id INTEGER NOT NULL,
+            employee_no TEXT NOT NULL,
+            name TEXT NOT NULL,
+            department TEXT DEFAULT '未分配部门',
+            id_number_masked TEXT DEFAULT '',
+            bank_account_masked TEXT DEFAULT '',
+            status TEXT DEFAULT 'active',
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            updated_at TEXT DEFAULT (datetime('now','localtime')),
+            FOREIGN KEY (ledger_id) REFERENCES ledgers(id) ON DELETE CASCADE,
+            UNIQUE(ledger_id, employee_no)
+        )
+    """)
+
+    # 月度工资记录，所有金额单位为分
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS payroll_records (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ledger_id INTEGER NOT NULL,
+            employee_id INTEGER NOT NULL,
+            period TEXT NOT NULL,
+            gross_salary INTEGER DEFAULT 0,
+            employee_deductions INTEGER DEFAULT 0,
+            employer_contributions INTEGER DEFAULT 0,
+            individual_income_tax INTEGER DEFAULT 0,
+            net_salary INTEGER DEFAULT 0,
+            employee_cost INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'draft',
+            voucher_no TEXT,
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            updated_at TEXT DEFAULT (datetime('now','localtime')),
+            FOREIGN KEY (ledger_id) REFERENCES ledgers(id) ON DELETE CASCADE,
+            FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE,
+            UNIQUE(employee_id, period)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_employee_ledger ON employees(ledger_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_payroll_ledger_period ON payroll_records(ledger_id, period)")
+
     conn.commit()
     release_conn(conn)
     clear_query_cache()
+
 
 def init_system_templates(ledger_id):
     """初始化系统内置凭证模板"""

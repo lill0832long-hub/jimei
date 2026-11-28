@@ -12,6 +12,13 @@ def generate_periods(year, month, count=12):
     Returns:
         [(year, month), ...] 从最早到最近的期间列表
     """
+    year = int(year)
+    month = int(month)
+    count = int(count)
+    if not 1 <= month <= 12:
+        raise ValueError("month 必须在 1 到 12 之间")
+    if count <= 0:
+        raise ValueError("count 必须大于 0")
     periods = []
     for i in range(count - 1, -1, -1):
         pm = month - i

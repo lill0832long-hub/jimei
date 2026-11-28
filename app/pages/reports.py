@@ -99,15 +99,15 @@ def render_accounts():
             </q-td>
         """)
 
-        # ── KPI 统计卡片 ──
-        is_balanced = abs(total['debit'] - total['credit']) < 0.01
-        kpis = [
-            ("借方合计", total['debit'], "add_circle", "red", ""),
-            ("贷方合计", total['credit'], "remove_circle", "green", ""),
-        ]
-        if is_balanced:
-            kpis.append(("平衡状态", "✓ 平衡", "check_circle", "green", ""))
-        else:
-            diff = abs(total['debit'] - total['credit'])
-            kpis.append(("差额", diff, "warning", "orange", "不平衡"))
-        render_kpi_cards(kpis)
+    # ── KPI 统计卡片（独立等宽等高网格，与总账/试算平衡表风格一致）──
+    is_balanced = abs(total['debit'] - total['credit']) < 0.01
+    kpis = [
+        ("借方合计", total['debit'], "add_circle", "red", ""),
+        ("贷方合计", total['credit'], "remove_circle", "green", ""),
+    ]
+    if is_balanced:
+        kpis.append(("平衡状态", "✓ 平衡", "check_circle", "green", ""))
+    else:
+        diff = abs(total['debit'] - total['credit'])
+        kpis.append(("差额", diff, "warning", "orange", "不平衡"))
+    render_kpi_cards(kpis)

@@ -31,17 +31,22 @@ def render_balance_sheet():
         with ui.row().classes("report-header"):
             ui.label("📗 资产负债表").classes("report-header__title")
             with ui.row().classes("report-header__actions"):
-                year_sel = ui.select(options=_YEAR_OPTS, value=str(state.selected_year), label="年度") \
-                    .props("dense outlined").classes("w-28")
-                month_sel = ui.select(options=_MONTH_OPTS, value=str(state.selected_month), label="月份") \
-                    .props("dense outlined").classes("w-24")
+                year_sel = ui.select(
+                    options=_YEAR_OPTS, value=str(state.selected_year), label="年度",
+                    on_change=lambda e: _on_period_change()
+                ).props("dense outlined").style("min-width: 116px;")
+                month_sel = ui.select(
+                    options=_MONTH_OPTS, value=str(state.selected_month), label="月份",
+                    on_change=lambda e: _on_period_change()
+                ).props("dense outlined").style("min-width: 96px;")
                 ui.button("📥 Excel", color="green-7", on_click=lambda: _do_export_with_loading("excel")) \
                     .props("dense no-caps").classes("text-xs px-3")
                 ui.button("📄 PDF", color="blue-7", on_click=lambda: _do_export_with_loading("pdf")) \
                     .props("dense no-caps").classes("text-xs px-3")
-                compare_mode = ui.toggle(options={"mom": "环比", "yoy": "同比"}, value="mom") \
-                    .props("dense")
-                compare_mode.on("update:value", lambda e: _refresh_report())
+                compare_mode = ui.toggle(
+                    options={"mom": "环比", "yoy": "同比"}, value="mom",
+                    on_change=lambda e: _refresh_report()
+                ).props("dense")
 
     # ── Loading ──
     loading_area = ui.column().classes("w-full items-center py-10")
@@ -77,10 +82,8 @@ def render_balance_sheet():
     def _on_period_change():
         state.selected_year = int(year_sel.value)
         state.selected_month = int(month_sel.value)
+        state._dashboard_cache = None
         _refresh_report()
-
-    year_sel.on("update:value", lambda e: _on_period_change())
-    month_sel.on("update:value", lambda e: _on_period_change())
 
     _refresh_report()
 
@@ -142,19 +145,11 @@ def _render_report_data(container, compare_mom):
                 weight = "font-weight:700;" if is_parent else ""
                 name_class = "tb-td-name" if is_parent else ""
 
-                rows_html += f'''<tr class="tb-row">
+                rows_html += f'''<tr class="tb-row{' tb-row-subtotal' if is_parent else ''}">
                     <td class="tb-td {name_class}" style="{indent}{weight}">{name}</td>
                     <td class="tb-td tb-td-num">{format_amount(end_val)}</td>
                     <td class="tb-td tb-td-num">{format_amount(open_val)}</td>
                 </tr>'''
-
-            total_end = sum(float(i.get("end", 0) if i.get("end") is not None else 0) for i in items)
-            total_open = sum(float(i.get("open", 0) if i.get("open") is not None else 0) for i in items)
-            rows_html += f'''<tr class="tb-row tb-row-subtotal">
-                <td class="tb-td tb-td-name">{title}合计</td>
-                <td class="tb-td tb-td-num">{format_amount(total_end)}</td>
-                <td class="tb-td tb-td-num">{format_amount(total_open)}</td>
-            </tr>'''
 
             return f'''<table class="tb-table">
             <thead><tr>

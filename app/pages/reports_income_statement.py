@@ -27,24 +27,24 @@ def render_income_statement():
     with ui.row().classes("report-header"):
         ui.label("📈 利润表").classes("report-header__title")
         with ui.row().classes("report-header__actions"):
-            inc_year_sel = ui.select(
-                options={str(y): str(y) for y in range(2020, 2031)},
-                value=str(state.selected_year), label="年度"
-            ).props("dense outlined").classes("w-28")
-            inc_month_sel = ui.select(
-                options={str(m): f"{m}月" for m in range(1, 13)},
-                value=str(state.selected_month), label="月份"
-            ).props("dense outlined").classes("w-24")
-            ui.button("📥 Excel", color="green-7", on_click=lambda: _export_income_statement()) \
-                .props("dense no-caps").classes("text-xs px-3")
-
             def _on_inc_period():
                 state.selected_year = int(inc_year_sel.value)
                 state.selected_month = int(inc_month_sel.value)
+                state._dashboard_cache = None
                 refresh_main()
 
-            inc_year_sel.on("update:value", lambda e: _on_inc_period())
-            inc_month_sel.on("update:value", lambda e: _on_inc_period())
+            inc_year_sel = ui.select(
+                options={str(y): str(y) for y in range(2020, 2031)},
+                value=str(state.selected_year), label="年度",
+                on_change=lambda e: _on_inc_period()
+            ).props("dense outlined").style("min-width: 116px;")
+            inc_month_sel = ui.select(
+                options={str(m): f"{m}月" for m in range(1, 13)},
+                value=str(state.selected_month), label="月份",
+                on_change=lambda e: _on_inc_period()
+            ).props("dense outlined").style("min-width: 96px;")
+            ui.button("📥 Excel", color="green-7", on_click=lambda: _export_income_statement()) \
+                .props("dense no-caps").classes("text-xs px-3")
 
     # ── 空状态 ──
     if not inc or not inc.get("rows"):
@@ -55,20 +55,20 @@ def render_income_statement():
                 ui.label("请检查所选期间是否有凭证数据").classes("report-empty__hint")
         return
 
-    # ── KPI 概览 ──
+    # ── KPI 概览（直接取权威本年累计汇总字段，消除 rev_item + rev_total 重复加倍 BUG） ──
     date_str = inc.get("date", f"{state.selected_year}年{state.selected_month}月")
-    total_revenue = sum(r.get("ytd", 0) or 0 for r in inc.get("rows", []) if r.get("type", "").startswith("rev"))
-    total_expense = sum(r.get("ytd", 0) or 0 for r in inc.get("rows", []) if r.get("type", "").startswith("exp"))
-    net_profit = total_revenue - total_expense
+    total_revenue = float(inc.get("total_revenue_ytd", 0) or 0)
+    total_expense = float(inc.get("total_expense_ytd", 0) or 0)
+    net_profit = float(inc.get("net_profit_ytd", 0) or 0)
 
     kpis = [
-        ("营业收入", total_revenue, "trending_up", "green", ""),
-        ("营业成本", total_expense, "trending_down", "red", ""),
+        ("营业收入（本年累计）", total_revenue, "trending_up", "green", ""),
+        ("成本费用（本年累计）", total_expense, "trending_down", "red", ""),
     ]
     if net_profit >= 0:
-        kpis.append(("净利润", net_profit, "savings", "green", ""))
+        kpis.append(("净利润（本年累计）", net_profit, "savings", "green", ""))
     else:
-        kpis.append(("净利润", net_profit, "warning", "red", ""))
+        kpis.append(("净利润（本年累计）", net_profit, "warning", "red", ""))
     render_kpi_cards(kpis)
 
     # ── 构建行数据 ──

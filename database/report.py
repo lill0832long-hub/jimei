@@ -1,5 +1,6 @@
 """Database module: report domain"""
 
+from datetime import datetime
 from .connection import get_conn, transaction, DB_PATH
 
 def get_balance_sheet(ledger_id, year, month) -> dict:

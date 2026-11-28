@@ -17,10 +17,11 @@ def render_scheduled_vouchers():
     if not lid:
         return
 
-    # ── 凭证模板区域 ──
-    with ui.row().classes("w-full gap-3"):
-        with ui.card().classes("flex-1"):
-            SectionHeader("凭证模板", icon="description", action=lambda: _show_template_dialog(lid))
+    # ── 凭证模板区域 + 定时任务区域（统一等宽等高双栏） ──
+    with ui.element("div").classes("panel-grid-2"):
+        with ui.card():
+            with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
+                SectionHeader("凭证模板", icon="description", action=lambda: _show_template_dialog(lid))
 
             templates = VoucherService.get_templates(lid)
             if templates:
@@ -36,8 +37,9 @@ def render_scheduled_vouchers():
                 EmptyState(message="暂无凭证模板", hint="点击右上角按钮创建模板")
 
         # ── 定时任务区域 ──
-        with ui.card().classes("flex-1"):
-            SectionHeader("定时任务", icon="schedule", action=lambda: _show_schedule_dialog(lid), action_color="blue")
+        with ui.card():
+            with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
+                SectionHeader("定时任务", icon="schedule", action=lambda: _show_schedule_dialog(lid), action_color="blue")
 
             schedules = VoucherService.get_scheduled(lid)
             if schedules:
@@ -149,7 +151,7 @@ def _do_save_template(d, ledger_id, name, vtype, desc, rows, acct_options):
 def _show_schedule_dialog(ledger_id: int):
     """新建定时任务对话框"""
     d = ui.dialog()
-    templates = VoucherService.get_templates(lid=ledger_id)
+    templates = VoucherService.get_templates(ledger_id=ledger_id)
     tpl_options = {t["id"]: t["name"] for t in templates}
 
     with d, ui.card().classes("w-[480px]"):
@@ -181,7 +183,13 @@ def _do_add_schedule(d, ledger_id, name, template_id, cron, next_run):
         show_toast("请选择凭证模板", "warning")
         return
     try:
-        VoucherService.add_scheduled(ledger_id, name, cron, template_id, next_run)
+        VoucherService.add_scheduled(
+            ledger_id,
+            name=name,
+            cron_expression=cron,
+            template_id=template_id,
+            next_run_at=next_run,
+        )
         show_toast(f"✅ 定时任务「{name}」创建成功", "success")
         d.close()
         refresh_main()

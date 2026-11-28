@@ -51,12 +51,13 @@ def toggle_ai_rules_complex(rule_id):
 def query_db(sql, params=()):
     """执行查询并返回字典列表"""
     import sqlite3
-    db_path = os.path.join(os.path.dirname(__file__), "finance_v2.db")
-    conn = sqlite3.connect(db_path, timeout=10)
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute(sql, params).fetchall()
-    conn.close()
-    return [dict(r) for r in rows]
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
 
 def _init_complex_rules(c):
     """初始化内置复合业务规则到 ai_rules_complex 表"""

@@ -14,9 +14,9 @@ def render_import():
         if ledgers:
             state.selected_ledger_id = ledgers[0]["id"]
     lid = state.selected_ledger_id
-    with ui.row().classes("w-full gap-3"):
+    with ui.element("div").classes("panel-grid-2"):
         # 左侧：上传 + 模板下载
-        with ui.column().classes("w-1/2 gap-2"):
+        with ui.column().classes("gap-3"):
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
                     SectionHeader("上传 Excel 凭证文件", icon="file_upload")
@@ -26,7 +26,7 @@ def render_import():
                     ui.label("支持格式：.xlsx, .xls, .csv").classes("text-xs").style("color:var(--c-text-muted)")
 
                     upload = ui.upload(
-                        on_upload=lambda e: do_import(e),
+                        on_upload=do_import,
                         auto_upload=True,
                         label="点击或拖拽上传 .xlsx 文件",
                         max_file_size=10*1024*1024,
@@ -40,7 +40,7 @@ def render_import():
                               on_click=lambda: ui.download(_generate_template())).props("dense")
 
         # 右侧：导入结果
-        with ui.column().classes("w-1/2"):
+        with ui.column().classes("gap-3"):
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
                     SectionHeader("导入说明", icon="info")
@@ -59,12 +59,16 @@ def render_import():
                                 ui.label(tip).classes("flex-grow text-sm")
 
 
-def do_import(upload_event):
+async def do_import(upload_event):
     import tempfile, os
     lid = state.selected_ledger_id
     try:
+        if hasattr(upload_event, "file") and upload_event.file is not None:
+            raw_bytes = await upload_event.file.read()
+        else:
+            raw_bytes = upload_event.content.read()
         tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
-        tmp.write(upload_event.content.read())
+        tmp.write(raw_bytes)
         tmp.close()
         result = VoucherService.import_from_excel(lid, tmp.name)
         os.unlink(tmp.name)
@@ -349,14 +353,14 @@ def render_export():
             SectionHeader("数据导出", icon="file_download")
 
         with ui.card_section().classes("py-3 px-4"):
-            with ui.row().classes("gap-3"):
+            with ui.element("div").classes("panel-grid-4"):
                 for etype, title, desc, color in [
                     ("vouchers","📋 凭证列表","导出当月所有凭证","blue"),
                     ("balances","📊 科目余额表","导出科目余额表","green"),
                     ("balance_sheet","📗 资产负债表","导出资产负债表","purple"),
                     ("income_statement","📈 利润表","导出利润表","orange"),
                 ]:
-                    with ui.card().classes("flex-1"):
+                    with ui.card():
                         with ui.card_section().classes("py-2 px-3"):
                             ui.label(title).classes("text-sm font-semibold")
                             ui.label(desc).classes("text-xs mt-0.5").style("color:var(--c-text-muted)")

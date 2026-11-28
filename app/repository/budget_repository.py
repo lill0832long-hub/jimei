@@ -89,61 +89,50 @@ class BudgetRepository(BaseRepository):
 
     # ── Budget Execution ────────────────────────────────────────────────
 
-    async def get_execution(self, ledger_id: int, year: int, month: int) -> list[dict]:
-        """Return budget-vs-actual execution rows for a given period.
+    async def get_execution(self, ledger_id: int, year: int, month: int = None) -> list[dict]:
+        """Return budget-vs-actual execution rows for a given period (or full year when month is None).
 
-        Each dict contains: id, account_code, account_name, budget_amount,
-        actual_amount, variance, variance_pct, is_over_budget.
+        Excludes closing vouchers and rolls up child accounts under parent budget codes.
         """
         async with get_db() as session:
-            # 1. Fetch monthly budgets
-            budget_stmt = select(Budget).where(
-                and_(
-                    Budget.ledger_id == ledger_id,
-                    Budget.budget_year == year,
-                    Budget.budget_month == month,
-                )
-            )
-            budget_result = await session.execute(budget_stmt)
-            budgets = budget_result.scalars().all()
+            b_conds = [Budget.ledger_id == ledger_id, Budget.budget_year == year]
+            if month is not None:
+                b_conds.append(Budget.budget_month == month)
+            budgets = (await session.execute(select(Budget).where(and_(*b_conds)))).scalars().all()
 
             if not budgets:
                 return []
 
-            # 2. Compute actual debit per account from posted vouchers — single batch query
-            actual_subq = (
+            v_conds = [
+                Voucher.ledger_id == ledger_id,
+                Voucher.status == "posted",
+                func.strftime("%Y", Voucher.date) == str(year),
+                (Voucher.description.is_(None) | ~Voucher.description.like("%结转%")),
+                ~Voucher.voucher_no.like("%-CLOSE"),
+            ]
+            if month is not None:
+                v_conds.append(func.strftime("%m", Voucher.date) == f"{month:02d}")
+
+            all_actual_result = await session.execute(
                 select(
                     JournalEntry.account_code,
-                    func.coalesce(func.sum(JournalEntry.debit), 0).label("total_debit"),
+                    func.coalesce(func.sum(JournalEntry.debit - JournalEntry.credit), 0).label("net_debit"),
                 )
                 .join(Voucher, JournalEntry.voucher_id == Voucher.id)
-                .where(
-                    and_(
-                        Voucher.ledger_id == ledger_id,
-                        Voucher.status == "posted",
-                        func.strftime("%Y", Voucher.date) == str(year),
-                        func.strftime("%m", Voucher.date) == f"{month:02d}",
-                    )
-                )
+                .where(and_(*v_conds))
                 .group_by(JournalEntry.account_code)
-                .subquery()
             )
+            actual_map = {row.account_code: float(row.net_debit or 0) for row in all_actual_result}
 
-            # 3. Fetch all actual amounts in one query, build lookup dict
-            all_actual_stmt = select(
-                actual_subq.c.account_code,
-                actual_subq.c.total_debit,
-            )
-            all_actual_result = await session.execute(all_actual_stmt)
-            actual_map = {row.account_code: row.total_debit for row in all_actual_result}
-
-            # 4. Build result list (no per-account DB query)
             results = []
             for b in budgets:
-                actual = actual_map.get(b.account_code, 0) or 0
-
-                budget_amount = b.budget_amount or 0
-                variance = actual - budget_amount
+                # 汇总预算科目及其全部下级子科目净发生额
+                actual = round(
+                    sum(val for code, val in actual_map.items() if code == b.account_code or code.startswith(b.account_code)),
+                    2,
+                )
+                budget_amount = float(b.budget_amount or 0)
+                variance = round(actual - budget_amount, 2)
                 variance_pct = (variance / budget_amount * 100) if budget_amount > 0 else 0
                 is_over = actual > budget_amount if budget_amount > 0 else False
 
@@ -160,8 +149,8 @@ class BudgetRepository(BaseRepository):
 
             return results
 
-    async def get_summary(self, ledger_id: int, year: int, month: int) -> dict:
-        """Return aggregated budget summary for a period."""
+    async def get_summary(self, ledger_id: int, year: int, month: int = None) -> dict:
+        """Return aggregated budget summary for a period (or full year)."""
         execution = await self.get_execution(ledger_id, year, month)
         total_budget = sum(e["budget_amount"] for e in execution)
         total_actual = sum(e["actual_amount"] for e in execution)

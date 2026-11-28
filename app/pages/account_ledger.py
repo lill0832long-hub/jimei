@@ -1,7 +1,7 @@
 from nicegui import ui
 from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main
+from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main, drill_down_to_voucher
 from app.services import LedgerService, AccountService
 
 def render_account_ledger():
@@ -18,10 +18,20 @@ def render_account_ledger():
     accounts = AccountService.get_all()
     acct_opts = {a["code"]: f"{a['code']} {a['name']}" for a in accounts}
 
-    # 支持从报表钻取跳转（通过 state 传递科目ID）
-    default_code = getattr(state, '_drill_account_code', None) or (accounts[0]["code"] if accounts else "1001")
-    if getattr(state, '_drill_account_code', None):
+    # 支持从报表钻取跳转（通过 state 传递科目编码）或记住上次查询的科目
+    drill_code = getattr(state, '_drill_account_code', None)
+    if drill_code:
+        state._al_selected_code = drill_code
         state._drill_account_code = None  # 消费后清除
+    saved_code = getattr(state, '_al_selected_code', None)
+    if saved_code not in acct_opts:
+        saved_code = accounts[0]["code"] if accounts else "1001"
+        state._al_selected_code = saved_code
+
+    def _on_al_account_change(val):
+        if val and val != getattr(state, '_al_selected_code', None):
+            state._al_selected_code = val
+            refresh_main()
 
     with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2 px-4 bg-grey-5 border-b border-grey-2"):
@@ -29,11 +39,14 @@ def render_account_ledger():
                 ui.label("📒 科目明细账").classes("text-base font-bold")
                 ui.separator().props("vertical")
                 ui.label(f"期间：{state.selected_year}年{state.selected_month}月").classes("text-sm text-grey-6 px-2 py-1 bg-blue-50 rounded")
-                al_acct_sel = ui.select(options=acct_opts, value=default_code, label="科目").props("outlined dense").classes("w-56")
-                ui.button("🔍 查询", color="primary", on_click=lambda: refresh_main()).props("dense").classes("text-xs")
+                al_acct_sel = ui.select(
+                    options=acct_opts, value=saved_code, label="科目",
+                    on_change=lambda e: _on_al_account_change(e.value),
+                ).props("outlined dense").classes("w-64")
+                ui.button("🔍 查询", color="primary", on_click=lambda: (setattr(state, '_al_selected_code', al_acct_sel.value), refresh_main())).props("dense").classes("text-xs")
 
     # 获取科目明细账数据
-    current_code = getattr(state, '_drill_account_code', None) or default_code
+    current_code = getattr(state, '_al_selected_code', saved_code)
     try:
         ledger_data = AccountService.get_ledger(lid, current_code, state.selected_year, state.selected_month)
     except Exception:
@@ -98,8 +111,9 @@ def render_account_ledger():
                  "headerClasses": HC, "classes": "tabular-nums text-sm font-semibold", "style": "width:120px"},
             ]
             rows = []
-            for e in entries:
+            for idx, e in enumerate(entries):
                 rows.append({
+                    "id": e.get("id", idx),
                     "date": e.get("date", ""),
                     "voucher_no": e.get("voucher_no", ""),
                     "summary": e.get("summary", "") or e.get("voucher_desc", "") or "",
@@ -108,7 +122,7 @@ def render_account_ledger():
                     "balance": e.get("balance", 0) or 0,
                 })
 
-            tbl = ui.table(columns=cols, rows=rows, row_key="voucher_no",
+            tbl = ui.table(columns=cols, rows=rows, row_key="id",
                            pagination={"rowsPerPage": 25}).classes("w-full")
 
             tbl.add_slot("body-cell-voucher_no", r"""
@@ -142,7 +156,7 @@ def render_account_ledger():
                 </q-td>
             """)
 
-            tbl.on("view_voucher", lambda e: (setattr(state, 'selected_voucher_no', e.args), refresh_main()))
+            tbl.on("view_voucher", lambda e: drill_down_to_voucher(e.args))
 
 
 

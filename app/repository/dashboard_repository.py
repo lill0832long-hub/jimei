@@ -3,6 +3,7 @@ from sqlalchemy import select, func, and_, case
 from app.models.base import get_db
 from app.models.voucher import Voucher, JournalEntry
 from app.models.account import Account
+from app.models.opening_balance import OpeningBalance
 
 
 class DashboardRepository:
@@ -16,7 +17,29 @@ class DashboardRepository:
             month_str = f"{month:02d}"
             date_prefix = f"{year_str}-{month_str}"
 
-            # AR balance (account_code LIKE '1122%')
+            # Helper: deduped opening balance for prefix (parent takes precedence over children)
+            async def _prefix_opening(root_code: str) -> float:
+                ob_rows = (await session.execute(
+                    select(OpeningBalance.account_code, OpeningBalance.balance)
+                    .where(
+                        and_(
+                            OpeningBalance.ledger_id == ledger_id,
+                            OpeningBalance.account_code.like(f"{root_code}%"),
+                            OpeningBalance.year == year,
+                            OpeningBalance.month <= month_int,
+                        )
+                    )
+                    .order_by(OpeningBalance.account_code, OpeningBalance.month.desc())
+                )).all()
+                latest = {}
+                for r in ob_rows:
+                    if r.account_code not in latest:
+                        latest[r.account_code] = float(r.balance or 0)
+                if root_code in latest and abs(latest[root_code]) > 1e-9:
+                    return latest[root_code]
+                return sum(v for k, v in latest.items() if k != root_code)
+
+            # AR balance (opening + YTD 1122%)
             ar_stmt = (
                 select(
                     func.coalesce(func.sum(JournalEntry.debit) - func.sum(JournalEntry.credit), 0).label("bal")
@@ -33,9 +56,9 @@ class DashboardRepository:
                 )
             )
             ar_result = await session.execute(ar_stmt)
-            ar_bal = ar_result.scalar() or 0
+            ar_bal = round((await _prefix_opening("1122")) + float(ar_result.scalar() or 0), 2)
 
-            # AP balance (account_code LIKE '2202%')
+            # AP balance (opening + YTD 2202%)
             ap_stmt = (
                 select(
                     func.coalesce(func.sum(JournalEntry.credit) - func.sum(JournalEntry.debit), 0).label("bal")
@@ -52,9 +75,9 @@ class DashboardRepository:
                 )
             )
             ap_result = await session.execute(ap_stmt)
-            ap_bal = ap_result.scalar() or 0
+            ap_bal = round((await _prefix_opening("2202")) + float(ap_result.scalar() or 0), 2)
 
-            # Bank balance (account_code LIKE '1002%')
+            # Bank balance (opening + YTD 1002%)
             bank_stmt = (
                 select(
                     func.coalesce(func.sum(JournalEntry.debit) - func.sum(JournalEntry.credit), 0).label("bal")
@@ -71,7 +94,7 @@ class DashboardRepository:
                 )
             )
             bank_result = await session.execute(bank_stmt)
-            bank_bal = bank_result.scalar() or 0
+            bank_bal = round((await _prefix_opening("1002")) + float(bank_result.scalar() or 0), 2)
 
             # Monthly revenue
             rev_stmt = (
@@ -88,13 +111,15 @@ class DashboardRepository:
                         Voucher.status == "posted",
                         func.substr(Voucher.date, 1, 4) == year_str,
                         func.cast(func.substr(Voucher.date, 6, 2), db_integer()) == month_int,
+                        (Voucher.description.is_(None) | ~Voucher.description.like("%结转%")),
+                        ~Voucher.voucher_no.like("%-CLOSE"),
                     )
                 )
             )
             rev_result = await session.execute(rev_stmt)
             month_revenue = rev_result.scalar() or 0
 
-            # Monthly expense
+            # Monthly expense (exclude closing entries to match income statement & charts)
             exp_stmt = (
                 select(
                     func.coalesce(func.sum(JournalEntry.debit) - func.sum(JournalEntry.credit), 0).label("total")
@@ -109,6 +134,8 @@ class DashboardRepository:
                         Voucher.status == "posted",
                         func.substr(Voucher.date, 1, 4) == year_str,
                         func.cast(func.substr(Voucher.date, 6, 2), db_integer()) == month_int,
+                        (Voucher.description.is_(None) | ~Voucher.description.like("%结转%")),
+                        ~Voucher.voucher_no.like("%-CLOSE"),
                     )
                 )
             )
@@ -186,6 +213,8 @@ class DashboardRepository:
                         JournalEntry.ledger_id == ledger_id,
                         Voucher.status == "posted",
                         Account.category.in_(["收入", "费用"]),
+                        (Voucher.description.is_(None) | ~Voucher.description.like("%结转%")),
+                        ~Voucher.voucher_no.like("%-CLOSE"),
                     )
                 )
                 .group_by(func.substr(Voucher.date, 1, 4), func.substr(Voucher.date, 6, 2))
@@ -227,6 +256,8 @@ class DashboardRepository:
                         Voucher.status == "posted",
                         func.substr(Voucher.date, 1, 4) == year_str,
                         func.cast(func.substr(Voucher.date, 6, 2), db_integer()) == month_int,
+                        (Voucher.description.is_(None) | ~Voucher.description.like("%结转%")),
+                        ~Voucher.voucher_no.like("%-CLOSE"),
                     )
                 )
                 .group_by(Account.sub_category)

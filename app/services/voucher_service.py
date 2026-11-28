@@ -139,18 +139,17 @@ class VoucherService:
     @staticmethod
     def reverse(voucher_no, reason="", user_id=None, operator_name=None):
         """冲销 — 仅已过账状态的凭证可冲销"""
+        from app.services.ledger_service import LedgerService
+
         # 需要ledger_id来查询，尝试从所有ledger中查找
         voucher = None
-        try:
-            ledgers = LedgerService.get_all()
-            for ledger in ledgers:
-                lid = ledger.get("id") if isinstance(ledger, dict) else getattr(ledger, "id", None)
-                v = to_dict(run_async(_voucher_repo.get_with_entries(lid, voucher_no)))
-                if v:
-                    voucher = v
-                    break
-        except Exception:
-            pass
+        ledgers = LedgerService.get_all()
+        for ledger in ledgers:
+            lid = ledger.get("id") if isinstance(ledger, dict) else getattr(ledger, "id", None)
+            v = to_dict(run_async(_voucher_repo.get_with_entries(lid, voucher_no)))
+            if v:
+                voucher = v
+                break
         if not voucher:
             raise FileNotFoundError(f"凭证 {voucher_no} 不存在")
         current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)

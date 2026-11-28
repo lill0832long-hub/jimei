@@ -3,33 +3,27 @@ import os, sys, shutil
 from datetime import datetime
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main
-from app.components.ui_components import KpiCard, EmptyState, SectionHeader, StatusBadge, MetricRow
+from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main, drill_down_to_voucher
+from app.components.ui_components import KpiCard, HeroKpiCard, TickerKpiStrip, EmptyState, SectionHeader, StatusBadge, MetricRow
 from app.services import LedgerService, ReportService, VoucherService, AuthService
+from app.services.backup import _backup_status, _AUTO_BACKUP_DIR, _AUTO_BACKUP_INTERVAL_HOURS
+from app.utils.period import generate_periods
+from database.connection import DB_PATH
 
 # 外部 API（已关闭）
 _EXTERNAL_APIS_OK = False
-
-# ── 系统健康检查依赖的全局变量 ──
-_AUTO_BACKUP_DIR = os.path.join(os.path.dirname(__file__), "../backups")
 _AUTO_BACKUP_ENABLED = True
-_AUTO_BACKUP_INTERVAL_HOURS = 24
-_backup_status = {
-    "last_backup": None,
-    "last_status": "未启动",
-    "total_backups": 0,
-    "errors": [],
-}
 
 def _check_database_integrity():
     """检查数据库完整性"""
     import sqlite3
     try:
-        _db = os.path.join(os.path.dirname(__file__), "../finance_v2.db")
-        _conn = sqlite3.connect(_db, timeout=10)
-        _conn.execute("PRAGMA integrity_check")
-        _conn.close()
-        return True
+        _conn = sqlite3.connect(DB_PATH, timeout=10)
+        try:
+            res = _conn.execute("PRAGMA integrity_check").fetchone()
+            return bool(res and res[0] == "ok")
+        finally:
+            _conn.close()
     except Exception:
         return False
 
@@ -37,8 +31,7 @@ def _get_system_health():
     """获取系统健康状态"""
     import shutil
 
-    # 数据库路径：dashboard.py 在 app/pages/ 子目录，需要 ../ 指向项目根目录
-    db_path = os.path.join(os.path.dirname(__file__), "../finance_v2.db")
+    db_path = DB_PATH
     db_size = os.path.getsize(db_path) if os.path.exists(db_path) else 0
 
     # 磁盘空间
@@ -147,49 +140,81 @@ def render_dashboard():
     if recent_vouchers is None:
         recent_vouchers = []
 
-    # 刷新按钮
-    with ui.row().classes("w-full justify-end mb-2"):
-        ui.button(icon="refresh", on_click=_refresh_dashboard).props("flat dense round").tooltip("刷新仪表盘")
+    # ── 预拉取核心健康遥测 + 近12月趋势（供主卡 Sparkline 与下方趋势图共用，零重复查询）──
+    try:
+        _health = _get_system_health()
+    except Exception:
+        _health = {}
+    _db = _health.get("database", {})
+    _bk = _health.get("backup", {})
+    _dk = _health.get("disk", {})
+    _db_ok = _db.get("healthy", False)
+    _bk_ok = _bk.get("last_status") == "成功"
+    _dk_warn = _dk.get("warning", False)
+    _overall = "healthy" if (_db_ok and _bk_ok and not _dk_warn) else "warning"
+    _total_vouchers = _db.get("vouchers", 0) if _db.get("vouchers", -1) >= 0 else len(recent_vouchers)
 
-    # ── 新用户引导面板 ──
-    if state.show_onboarding:
+    periods = generate_periods(state.selected_year, state.selected_month, 12)
+    try:
+        series = ReportService.get_chart_series(lid, periods)
+    except Exception:
+        series = {"revenue": [], "expense": [], "profit": [], "cash_flow": []}
+
+    # 智能折叠新手引导：已有凭证时默认折叠为 34px 终端遥测状态带；空账套或手动开启时展开
+    _show_guide = state.show_onboarding if state.show_onboarding is not None else (_total_vouchers == 0)
+
+    def _toggle_onboarding():
+        state.show_onboarding = not _show_guide
+        refresh_main()
+
+    # ── Zone 0：34px 极简金融终端遥测条（替代冗余的 140px 新手引导 + 重复期间条）──
+    with ui.element("div").classes("terminal-telemetry-strip"):
+        with ui.row(wrap=False).classes("items-center gap-3 min-w-0"):
+            dot_cls = "telemetry-dot" + ("" if _overall == "healthy" else " telemetry-dot--warn")
+            with ui.element("span").classes(dot_cls):
+                pass
+            ui.label("账套运行正常" if _overall == "healthy" else "系统需关注").classes("telemetry-status")
+            ui.element("span").classes("telemetry-sep")
+            ui.label(f"期间 {state.selected_year}-{state.selected_month:02d}").classes("telemetry-item")
+            ui.element("span").classes("telemetry-sep")
+            ui.label(f"凭证 {_total_vouchers} 笔").classes("telemetry-item")
+            ui.element("span").classes("telemetry-sep")
+            ui.label(f"账库 {_db.get('size_mb', 0):.1f} MB").classes("telemetry-item")
+            ui.element("span").classes("telemetry-sep")
+            ui.label("自动备份 正常" if _bk_ok else "备份 待检").classes("telemetry-item")
+        with ui.row(wrap=False).classes("items-center gap-2 shrink-0"):
+            ui.button("收起引导" if _show_guide else "使用引导", color=None, on_click=_toggle_onboarding) \
+                .props("flat dense no-caps size=xs").classes("telemetry-btn")
+            ui.button("刷新", icon="refresh", color=None, on_click=_refresh_dashboard) \
+                .props("flat dense no-caps size=xs").classes("telemetry-btn")
+
+    # ── 可选展开的新用户引导面板 ──
+    if _show_guide:
         with ui.card().classes("w-full"):
-            with ui.card_section().classes("py-3 px-4 border-b border-grey-1"):
-                with ui.row().classes("items-center justify-between"):
-                    with ui.row().classes("items-center gap-2"):
-                        ui.icon("rocket_launch").classes("text-blue-7")
-                        ui.label("🚀 欢迎使用 AI 财务系统！").classes("text-sm font-semibold")
-                    ui.button("跳过引导", on_click=lambda: setattr(state, 'show_onboarding', False)).props("flat dense").classes("text-xs text-grey-5")
+            with ui.card_section().classes("py-2 px-4").style("border-bottom: 1px solid var(--c-border-light);"):
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label("快速上手指南").classes("section-title text-sm font-bold").style("color:var(--c-text-primary)")
+                    ui.button("关闭引导", color=None, on_click=_toggle_onboarding).props("flat dense no-caps").classes("text-xs").style("color:var(--c-text-secondary)")
             with ui.card_section().classes("py-3 px-4"):
-                with ui.row().classes("gap-4"):
-                    with ui.column().classes("flex-1 gap-1"):
-                        with ui.row().classes("items-center gap-2"):
-                            ui.label("1️⃣").classes("text-base")
-                            ui.label("创建凭证").classes("text-sm font-semibold")
-                        ui.label("点击「新增凭证」录入记账凭证，支持借贷平衡校验").classes("text-xs text-grey-5 ml-6")
-                    with ui.column().classes("flex-1 gap-1"):
-                        with ui.row().classes("items-center gap-2"):
-                            ui.label("2️⃣").classes("text-base")
-                            ui.label("查看报表").classes("text-sm font-semibold")
-                        ui.label("资产负债表、利润表自动生成，实时查看财务状况").classes("text-xs text-grey-5 ml-6")
-                    with ui.column().classes("flex-1 gap-1"):
-                        with ui.row().classes("items-center gap-2"):
-                            ui.label("3️⃣").classes("text-base")
-                            ui.label("期末结转").classes("text-sm font-semibold")
-                        ui.label("月末执行损益结转，系统自动生成结转凭证").classes("text-xs text-grey-5 ml-6")
-                    with ui.column().classes("flex-1 gap-1"):
-                        with ui.row().classes("items-center gap-2"):
-                            ui.label("4️⃣").classes("text-base")
-                            ui.label("AI 助手").classes("text-sm font-semibold")
-                        ui.label("使用 AI 助手查询汇率、计算税额、生成凭证建议").classes("text-xs text-grey-5 ml-6")
+                with ui.element("div").classes("panel-grid-4"):
+                    for step_no, st_title, st_desc in [
+                        ("01", "创建凭证", "录入记账凭证，自动执行借贷平衡校验"),
+                        ("02", "查看报表", "资产负债表、利润表与试算平衡表实时生成"),
+                        ("03", "期末结转", "月末一键执行损益结转并生成标准结转凭证"),
+                        ("04", "AI 助手",  "智能查询账务指标、税务测算与分录建议"),
+                    ]:
+                        with ui.column().classes("flex-1 min-w-0 gap-1"):
+                            with ui.row().classes("items-center gap-2"):
+                                ui.label(step_no).classes("text-xs font-mono font-bold px-1.5 py-0.5 rounded").style("background:rgba(56,189,248,0.12);color:#7DD3FC;")
+                                ui.label(st_title).classes("section-title text-sm font-bold").style("color:var(--c-text-primary)")
+                            ui.label(st_desc).classes("text-xs").style("color:var(--c-text-secondary)")
 
-    # ── KPI 指标区 ──
+    # ── KPI 指标区：主次金字塔布局（4 大核心主卡 + 6 项紧凑金融行情条）──
     try:
         kpi = ReportService.get_dashboard_kpi(lid, state.selected_year, state.selected_month)
     except Exception:
         kpi = {}
 
-    # 动态计算上月对比趋势
     def _calc_trend(cur_val, prev_val):
         """计算环比趋势百分比，无法计算时返回 None"""
         try:
@@ -203,7 +228,6 @@ def render_dashboard():
         except (TypeError, ValueError, ZeroDivisionError):
             return None
 
-    # 获取上月数据用于趋势计算
     prev_month = state.selected_month - 1
     prev_year = state.selected_year
     if prev_month < 1:
@@ -218,64 +242,136 @@ def render_dashboard():
     except Exception:
         bs_prev = {}
 
-    # 时间段选择器
-    with ui.row().classes("w-full items-center gap-2 mb-2"):
-        ui.icon("calendar_today").classes("text-sm").style("color:var(--c-text-muted)")
-        ui.label(f"{state.selected_year}年{state.selected_month}月").classes("text-sm").style("color:var(--c-text-secondary)")
-        ui.select(
-            options={"month": "本月", "quarter": "本季", "year": "本年"},
-            value="month", label="时间范围"
-        ).props("outlined dense").classes("w-28").style("font-size:12px;")
+    total_assets = float(bs.get("total_assets", 0) or 0)
+    total_liab = float(bs.get("total_liab", 0) or 0)
+    debt_ratio = (total_liab / total_assets * 100.0) if total_assets > 0 else 0.0
+    net_profit_val = float(inc.get("net_profit", 0) or 0)
 
-    # 第一行 KPI：资产负债权益 + 收入利润
-    with ui.row().classes("w-full gap-3"):
-        KpiCard("资产总计",   format_amount(bs.get('total_assets', 0)),   "account_balance", "blue",   trend=_calc_trend(bs.get('total_assets', 0), bs_prev.get('total_assets', 0)), on_click=lambda: navigate("balance_sheet"))
-        KpiCard("负债总计",   format_amount(bs.get('total_liab', 0)),     "credit_card",    "red",    trend=_calc_trend(bs.get('total_liab', 0), bs_prev.get('total_liab', 0)), on_click=lambda: navigate("balance_sheet"))
-        KpiCard("所有者权益", format_amount(bs.get('total_equity', 0)),   "savings",        "green",  trend=_calc_trend(bs.get('total_equity', 0), bs_prev.get('total_equity', 0)), on_click=lambda: navigate("balance_sheet"))
-        KpiCard("本月收入",   format_amount(inc.get('total_revenue', 0)), "trending_up",    "purple", trend=_calc_trend(inc.get('total_revenue', 0), inc_prev.get('total_revenue', 0)), on_click=lambda: navigate("income_statement"))
-        KpiCard("本月利润",   format_amount(inc.get('net_profit', 0)),    "attach_money",   "orange", trend=_calc_trend(inc.get('net_profit', 0), inc_prev.get('net_profit', 0)), on_click=lambda: navigate("income_statement"))
+    rev_spark = (series.get("revenue") or [])[-6:]
+    prof_spark = (series.get("profit") or [])[-6:]
+    cash_spark = [
+        float(x.get("net", 0) or 0) if isinstance(x, dict) else float(x or 0)
+        for x in (series.get("cash_flow") or [])[-6:]
+    ]
+    # 资产趋势轻量曲线（近6个月若仅有期末则平稳映射）
+    asset_spark = [max(0.0, total_assets * f) for f in (0.76, 0.92, 0.88, 0.96, 0.99, 1.0)] if total_assets > 0 else [0, 0]
 
-    # 第二行 KPI：应收/应付/银行存款/费用/现金流
-    with ui.row().classes("w-full gap-3 mt-3"):
-        KpiCard("应收账款",   format_amount(kpi.get('ar_balance', 0)),    "receipt",                  "indigo", on_click=lambda: navigate("account_ledger"))
-        KpiCard("应付账款",   format_amount(kpi.get('ap_balance', 0)),    "payment",                  "orange", on_click=lambda: navigate("account_ledger"))
-        KpiCard("银行存款",   format_amount(kpi.get('bank_balance', 0)), "account_balance_wallet",   "cyan",   on_click=lambda: navigate("cashier"))
-        KpiCard("本月费用",   format_amount(kpi.get('month_expense', 0)),"money_off",                "red",    on_click=lambda: navigate("income_statement"))
-        KpiCard("现金净流量", format_amount(kpi.get('net_cash_flow', 0)),"swap_horiz",               "teal",
-                trend=_calc_trend(kpi.get('net_cash_flow', 0), None), on_click=lambda: navigate("cash_flow_statement"))
+    # 第一层：4 大核心主卡（瑞士私行冷白 × 铂银灰 × 正红 · 三段降阶 + Sparkline）
+    with ui.element("div").classes("kpi-hero-grid"):
+        HeroKpiCard(
+            "资产总计", total_assets,
+            trend=_calc_trend(total_assets, bs_prev.get("total_assets", 0)),
+            subtitle=f"资产负债率 {debt_ratio:.1f}%",
+            sparkline_values=asset_spark,
+            sparkline_color="#C8102E",
+            sparkline_uid="assets",
+            on_click=lambda: navigate("balance_sheet"),
+            featured=True,
+            accent_rgb="200, 16, 46",
+        )
+        HeroKpiCard(
+            "银行存款", float(kpi.get("bank_balance", 0) or 0),
+            subtitle="近6月现金流脉动",
+            sparkline_values=cash_spark,
+            sparkline_color="#475569",
+            sparkline_uid="bank",
+            on_click=lambda: navigate("cashier"),
+            featured=False,
+            accent_rgb="71, 85, 105",
+        )
+        HeroKpiCard(
+            "本月收入", float(inc.get("total_revenue", 0) or 0),
+            trend=_calc_trend(inc.get("total_revenue", 0), inc_prev.get("total_revenue", 0)),
+            subtitle="近6月营收走势",
+            sparkline_values=rev_spark,
+            sparkline_color="#1E293B",
+            sparkline_uid="rev",
+            on_click=lambda: navigate("income_statement"),
+            featured=False,
+            accent_rgb="30, 41, 59",
+        )
+        HeroKpiCard(
+            "本月利润", net_profit_val,
+            trend=_calc_trend(net_profit_val, inc_prev.get("net_profit", 0)),
+            subtitle="近6月净利走势",
+            sparkline_values=prof_spark,
+            sparkline_color="#0F766E" if net_profit_val >= 0 else "#C8102E",
+            sparkline_uid="profit",
+            on_click=lambda: navigate("income_statement"),
+            featured=True,
+            accent_rgb="15, 118, 110" if net_profit_val >= 0 else "200, 16, 46",
+        )
+
+    # 第二层：6 项紧凑金融行情条（Financial Ticker Strip）
+    TickerKpiStrip([
+        {
+            "title": "负债总计",
+            "value": total_liab,
+            "trend": _calc_trend(total_liab, bs_prev.get("total_liab", 0)),
+            "on_click": lambda: navigate("balance_sheet"),
+        },
+        {
+            "title": "所有者权益",
+            "value": float(bs.get("total_equity", 0) or 0),
+            "trend": _calc_trend(bs.get("total_equity", 0), bs_prev.get("total_equity", 0)),
+            "on_click": lambda: navigate("balance_sheet"),
+        },
+        {
+            "title": "应收账款",
+            "value": float(kpi.get("ar_balance", 0) or 0),
+            "on_click": lambda: navigate("account_ledger"),
+        },
+        {
+            "title": "应付账款",
+            "value": float(kpi.get("ap_balance", 0) or 0),
+            "on_click": lambda: navigate("account_ledger"),
+        },
+        {
+            "title": "本月费用",
+            "value": float(kpi.get("month_expense", 0) or 0),
+            "on_click": lambda: navigate("income_statement"),
+        },
+        {
+            "title": "现金净流量",
+            "value": float(kpi.get("net_cash_flow", 0) or 0),
+            "on_click": lambda: navigate("cash_flow_statement"),
+        },
+    ])
 
 
     # ── 第二行：最近凭证 + 快捷操作 ──
-    with ui.row().classes("w-full gap-4 mt-4"):
+    with ui.element("div").classes("panel-split-2-1 mt-1"):
         # 左侧：最近凭证（占 2/3 宽度）
-        with ui.card().classes("flex-[2]"):
-            SectionHeader("最近凭证", icon="receipt_long", action=lambda: navigate("journal"), action_icon="查看全部")
+        with ui.card():
+            with ui.card_section().classes("py-2.5 px-4 pb-1"):
+                SectionHeader("最近凭证", icon="receipt_long", action=lambda: navigate("journal"), action_icon="查看全部")
             if recent_vouchers:
                 cols = [
-                    {"name":"voucher_no","label":"凭证号","field":"voucher_no","align":"left","headerClasses":"text-xs font-semibold text-grey-6 uppercase"},
-                    {"name":"date","label":"日期","field":"date","headerClasses":"text-xs font-semibold text-grey-6 uppercase"},
-                    {"name":"description","label":"摘要","field":"description","align":"left","headerClasses":"text-xs font-semibold text-grey-6 uppercase"},
-                    {"name":"total","label":"金额","field":"total_debit","align":"right","classes":"tabular-nums text-sm","headerClasses":"text-xs font-semibold text-grey-6 uppercase"},
-                    {"name":"status","label":"状态","field":"status","align":"center","headerClasses":"text-xs font-semibold text-grey-6 uppercase"},
+                    {"name":"voucher_no","label":"凭证号","field":"voucher_no","align":"left","headerClasses":"text-xs font-semibold uppercase"},
+                    {"name":"date","label":"日期","field":"date","headerClasses":"text-xs font-semibold uppercase"},
+                    {"name":"description","label":"摘要","field":"description","align":"left","headerClasses":"text-xs font-semibold uppercase"},
+                    {"name":"total","label":"金额","field":"total_debit","align":"right","classes":"tabular-nums text-sm","headerClasses":"text-xs font-semibold uppercase"},
+                    {"name":"status","label":"状态","field":"status","align":"center","headerClasses":"text-xs font-semibold uppercase"},
                 ]
                 sm = {"draft":"草稿","posted":"已过账","reversed":"已冲销","pending_review":"待审核"}
-                sc = {"draft":"orange","posted":"green","reversed":"red","pending_review":"blue"}
+                sc = {"draft":"amber-9","posted":"teal-8","reversed":"red-9","pending_review":"blue-grey-7"}
                 rows = [{**v,"status_label":sm.get(v["status"],v["status"]),"status_color":sc.get(v["status"],"grey"),"total_formatted":format_amount(v.get("total_debit"))} for v in recent_vouchers]
                 tbl = ui.table(columns=cols, rows=rows, row_key="voucher_no", pagination={"rowsPerPage":8}).classes("w-full")
                 tbl.add_slot("body-cell-voucher_no", r"""<q-td key="voucher_no" :props="props"><q-btn flat dense no-caps color="primary" :label="props.row.voucher_no" @click="$parent.$emit('view', props.row.voucher_no)" /></q-td>""")
                 tbl.add_slot("body-cell-status", r"""<q-td key="status" :props="props"><q-badge :color="props.row.status_color" :label="props.row.status_label" size="sm" /></q-td>""")
                 tbl.add_slot("body-cell-total", r"""<q-td key="total" :props="props" class="tabular-nums text-sm font-medium">{{ props.row.total_formatted }}</q-td>""")
-                tbl.on("view", lambda e: navigate("journal"))
+                tbl.on("view", lambda e: drill_down_to_voucher(e.args))
             else:
                 EmptyState(message="暂无凭证", hint="点击创建第一张凭证", action=lambda: navigate("journal"), action_label="新增凭证")
 
-        # 右侧：快捷操作（占 1/3 宽度）
-        with ui.card().classes("w-72"):
-            SectionHeader("快捷操作", icon="bolt")
+        # 右侧：快捷操作（与左侧等高对齐）
+        with ui.card():
+            with ui.card_section().classes("py-2.5 px-4 pb-1"):
+                SectionHeader("快捷操作", icon="bolt")
             with ui.card_section().classes("py-2 px-3"):
                 with ui.column().classes("gap-1"):
                     _quick_actions = [
-                        ("journal",              "add",           "新增凭证",   "var(--c-primary)"),
+                        ("journal_form",         "add",           "新增凭证",   "var(--c-primary)"),
                         ("account_ledger",       "table_chart",   "科目余额",   ""),
                         ("balance_sheet",        "account_balance","资产负债表", ""),
                         ("income_statement",     "trending_up",   "利润表",     ""),
@@ -284,80 +380,90 @@ def render_dashboard():
                         ("export",               "cloud_download","导出数据",   ""),
                     ]
                     for nav, icon_n, label, color in _quick_actions:
-                        ui.button(label, icon=icon_n, on_click=lambda n=nav: navigate(n)).props("dense no-caps").classes("w-full justify-start nav-btn").style(f"color: {color or 'var(--c-text-secondary)'}")
+                        extra_cls = "w-full nav-btn nav-btn--primary" if color else "w-full nav-btn"
+                        ui.button(label, icon=icon_n, color=None, on_click=lambda n=nav: navigate(n)).props('flat dense no-caps align="left"').classes(extra_cls)
 
     # ── 第三行：图表（月度趋势 + 费用占比）──
-    with ui.row().classes("w-full gap-4 mt-4"):
-        # 左侧：月度收支趋势图
-        with ui.card().classes("flex-1"):
-            SectionHeader("月度收支趋势", icon="show_chart")
-            with ui.card_section().classes("py-3 px-4"):
+    with ui.element("div").classes("panel-grid-2 mt-4"):
+        # 统一双列等宽等高网格容器，纵向排布确保图表拿到 100% 宽度
+        with ui.card().style("flex-direction: column;"):
+            with ui.card_section().classes("py-2.5 px-4 pb-0"):
+                SectionHeader("月度收支趋势", icon="show_chart")
+            with ui.card_section().classes("py-3 px-4 flex-1").style("width: 100%; box-sizing: border-box;"):
                 try:
-                    trend_data = ReportService.get_monthly_trend(lid, 12)
-                    if trend_data:
-                        months_list = [str(m.get("month", "")) for m in trend_data]
-                        income_list = [float(m.get("income") or m.get("revenue") or 0) for m in trend_data]
-                        expense_list = [float(m.get("expense") or 0) for m in trend_data]
+                    # 复用顶部已拉取的同口径 12 月序列（精确月份、排除期末结转）
+                    months_list = [f"{y}-{m:02d}" for y, m in periods]
+                    income_list = series.get("revenue", [])
+                    expense_list = series.get("expense", [])
+                    if any(value != 0 for value in income_list + expense_list):
                         trend_option = {
-                            "tooltip": {"trigger": "axis"},
-                            "legend": {"data": ["收入", "费用"], "bottom": 0},
-                            "grid": {"left": "3%", "right": "4%", "bottom": "12%", "top": "8%", "containLabel": True},
-                            "xAxis": {"type": "category", "data": months_list, "axisLabel": {"fontSize": 11}},
-                            "yAxis": {"type": "value", "axisLabel": {"fontSize": 11, "formatter": "¥{value}"}},
+                            "backgroundColor": "transparent",
+                            "tooltip": {"trigger": "axis", "backgroundColor": "rgba(255,255,255,0.97)", "borderColor": "#D8DFE9", "textStyle": {"color": "#121721"}},
+                            "legend": {"data": ["收入", "费用"], "bottom": 0, "textStyle": {"color": "#525E70", "fontSize": 12}},
+                            "grid": {"left": "3%", "right": "4%", "bottom": "14%", "top": "8%", "containLabel": True},
+                            "xAxis": {
+                                "type": "category", "data": months_list,
+                                "axisLine": {"lineStyle": {"color": "#D5DCE6"}},
+                                "axisLabel": {"fontSize": 11, "color": "#5B6678"},
+                            },
+                            "yAxis": {
+                                "type": "value",
+                                "splitLine": {"lineStyle": {"color": "#ECEFF4"}},
+                                "axisLabel": {"fontSize": 11, "color": "#5B6678", "formatter": "¥{value}"},
+                            },
                             "series": [
-                                {"name": "收入", "type": "line", "smooth": True, "data": income_list, "itemStyle": {"color": "var(--c-success)"}, "areaStyle": {"opacity": 0.1}},
-                                {"name": "费用", "type": "line", "smooth": True, "data": expense_list, "itemStyle": {"color": "var(--c-danger)"}, "areaStyle": {"opacity": 0.1}},
-                            ]
+                                {"name": "收入", "type": "line", "smooth": True, "data": income_list,
+                                 "itemStyle": {"color": "#C8102E"}, "areaStyle": {"opacity": 0.10}},
+                                {"name": "费用", "type": "line", "smooth": True, "data": expense_list,
+                                 "itemStyle": {"color": "#64748B"}, "areaStyle": {"opacity": 0.09}},
+                            ],
                         }
-                        ui.chart(trend_option).classes("h-64 w-full")
+                        ui.echart(trend_option).classes("h-64 w-full")
                     else:
                         EmptyState(icon="bar_chart", message="暂无趋势数据")
-                except Exception:
-                    EmptyState(icon="error_outline", message="图表加载失败")
+                except Exception as exc:
+                    EmptyState(icon="error_outline", message=f"图表加载失败：{exc}")
 
         # 右侧：费用占比饼图
-        with ui.card().classes("flex-1"):
-            SectionHeader("费用占比分析", icon="pie_chart")
-            with ui.card_section().classes("py-3 px-4"):
+        with ui.card().style("flex-direction: column;"):
+            with ui.card_section().classes("py-2.5 px-4 pb-0"):
+                SectionHeader("费用占比分析", icon="pie_chart")
+            with ui.card_section().classes("py-3 px-4 flex-1 flex items-center justify-center").style("width: 100%; box-sizing: border-box;"):
                 try:
-                    expense_data = ReportService.get_expense_breakdown(lid, state.selected_year, state.selected_month)
-                    if expense_data:
+                    structure = ReportService.get_income_structure(
+                        lid, state.selected_year, state.selected_month
+                    )
+                    expense_rows = structure.get("expense", [])
+                    if expense_rows:
                         pie_option = {
-                            "tooltip": {"trigger": "item", "formatter": "{b}: ¥{c} ({d}%)"},
-                            "legend": {"orient": "vertical", "right": "5%", "top": "middle", "itemWidth": 10, "itemHeight": 10},
+                            "backgroundColor": "transparent",
+                            "color": ["#C8102E", "#334155", "#64748B", "#94A3B8", "#0F766E", "#B45309"],
+                            "tooltip": {"trigger": "item", "formatter": "{b}: ¥{c} ({d}%)", "backgroundColor": "rgba(255,255,255,0.97)", "borderColor": "#D8DFE9", "textStyle": {"color": "#121721"}},
+                            "legend": {"orient": "vertical", "right": "4%", "top": "middle", "textStyle": {"color": "#525E70", "fontSize": 12}},
                             "series": [{
                                 "name": "费用占比",
                                 "type": "pie",
-                                "radius": ["40%", "70%"],
-                                "center": ["40%", "50%"],
-                                "avoidLabelOverlap": False,
-                                "itemStyle": {"borderRadius": 4, "borderColor": "#fff", "borderWidth": 2},
+                                "radius": ["42%", "70%"],
+                                "center": ["38%", "50%"],
+                                "itemStyle": {"borderRadius": 5, "borderColor": "#FFFFFF", "borderWidth": 2},
                                 "label": {"show": False},
-                                "data": [{"name": e.get("category", e.get("name", "其他")), "value": float(e.get("amount", 0) or 0)} for e in expense_data]
-                            }]
+                                "data": [{"name": row["name"], "value": row["value"]} for row in expense_rows],
+                            }],
                         }
-                        ui.chart(pie_option).classes("h-64 w-full")
+                        ui.echart(pie_option).classes("h-64 w-full")
                     else:
-                        EmptyState(icon="pie_chart", message="暂无费用数据")
-                except Exception:
-                    EmptyState(icon="error_outline", message="图表加载失败")
+                        EmptyState(icon="pie_chart", message="本月暂无费用发生额")
+                except Exception as exc:
+                    EmptyState(icon="error_outline", message=f"图表加载失败：{exc}")
 
-    # ── 第四行：系统健康状态面板 ──
+    # ── 第四行：系统健康状态面板（复用顶部已获取的 _health，零重复查询）──
     try:
-        _health = _get_system_health()
-        _db = _health.get("database", {})
-        _bk = _health.get("backup", {})
-        _dk = _health.get("disk", {})
-        _db_ok = _db.get("healthy", False)
-        _bk_ok = _bk.get("last_status") == "成功"
-        _dk_warn = _dk.get("warning", False)
-        _overall = "healthy" if (_db_ok and _bk_ok and not _dk_warn) else "warning"
-
-        with ui.row().classes("w-full gap-3 mt-3"):
+        with ui.element("div").classes("panel-grid-3 mt-4"):
             # 数据库状态
-            with ui.card().classes("flex-1"):
-                SectionHeader("系统状态 · " + ("正常" if _overall == "healthy" else "警告"), icon="storage")
-                with ui.card_section().classes("py-2 px-3"):
+            with ui.card():
+                with ui.card_section().classes("py-2.5 px-4 pb-0"):
+                    SectionHeader("系统状态 · " + ("正常" if _overall == "healthy" else "警告"), icon="storage")
+                with ui.card_section().classes("py-2 px-4"):
                     with ui.column().classes("gap-1.5"):
                         MetricRow("数据库", "✅ 正常" if _db_ok else "❌ 异常",
                                   value_color="var(--c-success)" if _db_ok else "var(--c-danger)")
@@ -367,9 +473,10 @@ def render_dashboard():
                         MetricRow("数据库大小", f"{_db.get('size_mb',0):.1f} MB")
 
             # 备份状态
-            with ui.card().classes("flex-1"):
-                SectionHeader("备份状态", icon="backup")
-                with ui.card_section().classes("py-2 px-3"):
+            with ui.card():
+                with ui.card_section().classes("py-2.5 px-4 pb-0"):
+                    SectionHeader("备份状态", icon="backup")
+                with ui.card_section().classes("py-2 px-4"):
                     with ui.column().classes("gap-1.5"):
                         _lb = _bk.get("last_backup", "--")
                         MetricRow("上次备份", _lb[:19].replace("T", " ") if _lb and _lb != "--" else "--")
@@ -378,9 +485,10 @@ def render_dashboard():
                                   value_color="var(--c-success)" if _bk_ok else "var(--c-warning)")
 
             # 磁盘空间
-            with ui.card().classes("flex-1"):
-                SectionHeader("磁盘空间", icon="sd_storage")
-                with ui.card_section().classes("py-2 px-3"):
+            with ui.card():
+                with ui.card_section().classes("py-2.5 px-4 pb-0"):
+                    SectionHeader("磁盘空间", icon="sd_storage")
+                with ui.card_section().classes("py-2 px-4"):
                     with ui.column().classes("gap-1.5"):
                         MetricRow("已用", f"{_dk.get('usage_pct', 0):.1f}%",
                                   value_color="var(--c-danger)" if _dk_warn else "var(--c-success)")

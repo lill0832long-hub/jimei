@@ -1,13 +1,12 @@
 """报表服务层 — 使用 Repository 模式"""
 from app.services._utils import run_async, to_dict
 from app.repository.report_repository import ReportRepository
-from app.repository.invoice_repository import InvoiceRepository
 from app.repository.cash_flow_repository import CashFlowRepository
 from app.repository.dashboard_repository import DashboardRepository
 from .budget_service import BudgetService
+from .invoice_service import InvoiceService
 
 _report_repo = ReportRepository()
-_invoice_repo = InvoiceRepository()
 _cash_flow_repo = CashFlowRepository()
 _dashboard_repo = DashboardRepository()
 
@@ -74,6 +73,14 @@ class ReportService:
         return to_dict(run_async(_report_repo.get_monthly_trend(ledger_id, months=months)))
 
     @staticmethod
+    def get_chart_series(ledger_id, periods):
+        return run_async(_report_repo.get_chart_series(ledger_id, periods))
+
+    @staticmethod
+    def get_income_structure(ledger_id, year, month):
+        return run_async(_report_repo.get_income_structure(ledger_id, year, month))
+
+    @staticmethod
     def get_expense_breakdown(ledger_id, year, month):
         return run_async(_dashboard_repo.get_expense_breakdown(ledger_id, year, month))
 
@@ -94,26 +101,31 @@ class ReportService:
     def get_budget_summary(ledger_id, year):
         return BudgetService.get_summary(ledger_id, year)
 
-    # ── 发票 ──
+    # ── 发票（兼容旧调用，业务逻辑统一收敛到 InvoiceService）──
     @staticmethod
     def get_invoices(ledger_id, **kwargs):
-        return to_dict(run_async(_invoice_repo.get_by_ledger(ledger_id, **kwargs)))
+        return InvoiceService.get_all(ledger_id, **kwargs)
 
     @staticmethod
-    def add_invoice(ledger_id, **kwargs):
-        return to_dict(run_async(_invoice_repo.create(ledger_id=ledger_id, **kwargs)))
+    def add_invoice(ledger_id, invoice_type=None, invoice_no=None, **kwargs):
+        return InvoiceService.create(
+            ledger_id,
+            invoice_type=invoice_type,
+            invoice_no=invoice_no,
+            **kwargs,
+        )
 
     @staticmethod
     def link_invoice_voucher(ledger_id, invoice_id, voucher_no):
-        return run_async(_invoice_repo.link_voucher(ledger_id, invoice_id, voucher_no))
+        return InvoiceService.link_voucher(ledger_id, invoice_id, voucher_no)
 
     @staticmethod
     def get_invoice_vouchers(ledger_id, invoice_id):
-        return run_async(_invoice_repo.get_vouchers(ledger_id, invoice_id))
+        return InvoiceService.get_vouchers(ledger_id, invoice_id)
 
     @staticmethod
     def get_invoice_summary(ledger_id, year=None, month=None):
-        return run_async(_invoice_repo.get_summary(ledger_id, year=year, month=month))
+        return InvoiceService.get_summary(ledger_id, year=year, month=month)
 
     @staticmethod
     def ocr_recognize_invoice(file_path):

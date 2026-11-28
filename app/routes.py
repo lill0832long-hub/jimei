@@ -162,7 +162,11 @@ def register_routes(app):
     @app.get("/api/v3/bank/{bank_id}/reconciliation")
     @api_error_handler
     async def api_v3_bank_reconciliation(bank_id: int, period: str = None):
-        return {"success": True, "data": AccountService.get_bank_reconciliation(bank_id, period)}
+        yr, mn = None, None
+        if period and "-" in period:
+            parts = period.split("-", 1)
+            yr, mn = int(parts[0]), int(parts[1])
+        return {"success": True, "data": AccountService.get_bank_reconciliation(None, bank_id, yr, mn)}
 
     @app.get("/api/v3/aux/list")
     @api_error_handler
@@ -277,7 +281,7 @@ def register_routes(app):
     async def _bank_reconcile(request: Request):
         p = request.path_params
         bank_id = _validate_positive_integer(p.get("bank_id"), "bank_id")
-        matched = AccountService.auto_match(bank_id)
+        matched = AccountService.auto_match(None, bank_id)
         return JSONResponse({"success": True, "matched": matched})
 
     @app.post("/api/v3/aux/create")

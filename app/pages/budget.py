@@ -20,20 +20,20 @@ def render_budget():
     summary = BudgetService.get_summary(lid, year, month) or {}
 
     # ── 顶部：预算汇总卡片 ──
-    with ui.row().classes("w-full gap-3"):
-        with ui.card().classes("flex-1"):
+    with ui.element("div").classes("kpi-grid-4"):
+        with ui.card():
             with ui.card_section().classes("py-3 px-4"):
                 with ui.column().classes("items-center gap-1"):
                     ui.label("预算总额").classes("text-xs").style("color:var(--c-text-muted)")
                     ui.label(f"¥{summary.get('total_budget', 0):,.2f}").classes("text-xl font-bold").style("color:var(--c-primary)")
 
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-3 px-4"):
                 with ui.column().classes("items-center gap-1"):
                     ui.label("实际支出").classes("text-xs").style("color:var(--c-text-muted)")
                     ui.label(f"¥{summary.get('total_actual', 0):,.2f}").classes("text-xl font-bold").style("color:var(--c-text-primary)")
 
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-3 px-4"):
                 with ui.column().classes("items-center gap-1"):
                     ui.label("差异").classes("text-xs").style("color:var(--c-text-muted)")
@@ -42,7 +42,7 @@ def render_budget():
                         f"color:{'var(--c-danger)' if var > 0 else 'var(--c-success)'}"
                     )
 
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-3 px-4"):
                 with ui.column().classes("items-center gap-1"):
                     ui.label("超预算科目").classes("text-xs").style("color:var(--c-text-muted)")
@@ -51,8 +51,8 @@ def render_budget():
                     )
 
     # ── 下部：预算编制 + 执行追踪 ──
-    with ui.row().classes("w-full gap-3 mt-1"):
-        with ui.card().classes("flex-1"):
+    with ui.element("div").classes("panel-grid-2 mt-2"):
+        with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                 SectionHeader("预算编制", icon="edit_note", action=lambda: _show_add_budget_dialog(lid, year, month))
 
@@ -69,7 +69,7 @@ def render_budget():
             else:
                 EmptyState(icon="edit_note", message="暂无预算数据", hint="点击「添加预算科目」按钮创建", action=lambda: _show_add_budget_dialog(lid, year, month), action_label="添加预算科目")
 
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                 SectionHeader("执行追踪", icon="monitoring")
 

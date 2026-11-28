@@ -56,17 +56,20 @@ def render_voucher_detail(voucher_no):
                     ui.label(f"📅 {detail.get('date', '')}")
                     ui.label(f"📝 {detail.get('description', '')}")
 
-        # ── 分录明细 ──
+        # ── 分录明细（紧凑 3 列合并科目代码+名称，杜绝窄栏贷方金额裁切）──
         entries = detail.get("entries", [])
         cols = [
-            {"name": "account_code", "label": "代码", "field": "account_code"},
-            {"name": "account_name", "label": "科目", "field": "account_name"},
-            {"name": "debit", "label": "借方", "field": "debit", "align": "right"},
-            {"name": "credit", "label": "贷方", "field": "credit", "align": "right"},
+            {"name": "account", "label": "科目", "field": "account", "align": "left"},
+            {"name": "debit", "label": "借方", "field": "debit", "align": "right", "classes": "tabular-nums"},
+            {"name": "credit", "label": "贷方", "field": "credit", "align": "right", "classes": "tabular-nums"},
         ]
-        rows = [{**e, "debit": f'{e["debit"]:,.2f}' if e["debit"] else "",
-                      "credit": f'{e["credit"]:,.2f}' if e["credit"] else ""} for e in entries]
-        ui.table(columns=cols, rows=rows, row_key="id", pagination=False).classes("w-full text-sm")
+        rows = [{
+            **e,
+            "account": f'{e.get("account_code", "")} {e.get("account_name", "")}'.strip(),
+            "debit": f'{e["debit"]:,.2f}' if e.get("debit") else "",
+            "credit": f'{e["credit"]:,.2f}' if e.get("credit") else "",
+        } for e in entries]
+        ui.table(columns=cols, rows=rows, row_key="id", pagination=False).props("dense flat").classes("w-full text-xs voucher-detail-table")
 
         # ── 合计行 ──
         with ui.card_section().classes("py-1 px-3"):

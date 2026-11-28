@@ -23,9 +23,9 @@ def render_multi_currency():
 
     base_ccy = _get_base_currency(lid)
 
-    with ui.row().classes("w-full gap-3"):
+    with ui.element("div").classes("panel-grid-2"):
         # ── 左侧：币种管理 ──
-        with ui.card().classes("w-1/2"):
+        with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                 with ui.row().classes("items-center justify-between"):
                     SectionHeader("币种管理", icon="currency_exchange", action=lambda: _show_add_currency_dialog())
@@ -58,7 +58,7 @@ def render_multi_currency():
                     ui.label("暂无币种数据，系统已默认创建CNY/USD/EUR").classes("text-sm py-4 text-center").style("color:var(--c-text-muted)")
 
         # ── 右侧：汇率管理 ──
-        with ui.card().classes("w-1/2"):
+        with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                 SectionHeader("汇率管理", icon="show_chart", action=lambda: _show_add_rate_dialog(lid), action_color="blue")
 

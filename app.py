@@ -78,6 +78,7 @@ from app.pages.cash_flow import render_cash_flow
 from app.pages.budget import render_budget
 from app.pages.scheduled_vouchers import render_scheduled_vouchers
 from app.pages.invoices import render_invoices
+from app.pages.payroll import render_payroll
 from app.pages.multi_currency import render_multi_currency
 from app.pages.audit_log import render_audit_log
 from app.pages.setup_wizard import render_setup_wizard
@@ -113,6 +114,7 @@ register_page("cash_flow", render_cash_flow)
 register_page("budget", render_budget)
 register_page("scheduled_vouchers", render_scheduled_vouchers)
 register_page("invoices", render_invoices)
+register_page("payroll", render_payroll)
 register_page("multi_currency", render_multi_currency)
 register_page("setup_wizard", render_setup_wizard)
 register_page("voucher_template", render_voucher_template)
@@ -145,6 +147,16 @@ def render_page():
 @ui.page("/")
 def index():
     import os as _os, time as _time
+    # 同步 Quasar / NiceGUI 原生主题色为「瑞士私行 · 冷白 × 银灰 × 正红」，彻底清除默认 #5898d4 浅蓝
+    ui.colors(
+        primary="#C8102E",
+        secondary="#475569",
+        accent="#C8102E",
+        positive="#0F766E",
+        negative="#C8102E",
+        info="#475569",
+        warning="#B45309",
+    )
     # 注入全局 CSS & JS（内联到 head，确保每次页面加载都生效）
     _static_dir = _os.path.join(_os.path.dirname(__file__), "app", "static")
     _css_dir = _os.path.join(_static_dir, "style")
@@ -167,16 +179,24 @@ def index():
     ui.add_head_html(
         '<link rel="preconnect" href="https://fonts.googleapis.com">'
         '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-        '<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700&display=swap" rel="stylesheet">'
+        '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">'
     )
 
     # 从 cookie 恢复 session（登录后页面刷新，Python 内存状态丢失）
     import json as _json
+    import urllib.parse as _urlparse
     from nicegui import context
     try:
-        session_cookie = context.client.cookies.get("sess")
+        # NiceGUI 3.x 的 Client 没有 .cookies（只有 .request.cookies），
+        # 旧写法会抛 AttributeError 并被吞掉，导致刷新后永远停回登录页。
+        _client = context.client
+        _cookies = getattr(getattr(_client, "request", None), "cookies", None)
+        if _cookies is None:
+            _cookies = getattr(_client, "cookies", None)  # 兼容旧版 NiceGUI
+        session_cookie = _cookies.get("sess") if _cookies else None
         if session_cookie:
-            data = _json.loads(session_cookie)
+            # auth.py 写入时用 encodeURIComponent 编码，读取需先解码
+            data = _json.loads(_urlparse.unquote(session_cookie))
             state.current_user = {
                 "id": data.get("id", 0),
                 "username": data.get("username", data.get("u", "")),
@@ -212,17 +232,16 @@ def index():
         render_header()
         with ui.row(wrap=False).classes("w-full main-row"):
             render_sidebar()
-            with ui.column().classes("main-content-area flex-grow gap-3") as state.main_content:
-                # Tab 系统容器
-                # Tab 栏容器 + 初始化当前页 tab
-                with ui.row().classes("w-full items-center gap-2 tab-bar-row") as state._tab_bar_container:
+            with ui.column().classes("main-content-area flex-1 min-w-0 items-stretch gap-3") as state.main_content:
+                # Tab 栏容器（单行横向滚动，绝不折行遮挡首屏内容）+ 初始化当前页 tab
+                with ui.row(wrap=False).classes("w-full items-center gap-2 tab-bar-row") as state._tab_bar_container:
                     _pg = state.current_page
                     if not state.tabs or state.tabs[0]["key"] != _pg:
                         state.tabs = [{"key": _pg, "label": state.get_tab_label(_pg)}]
                         state.active_tab_idx = 0
                     from app.components.ui_helpers import _rebuild_tab_bar
                     _rebuild_tab_bar()
-                with ui.column().classes("w-full flex-grow") as state._tab_contents:
+                with ui.column().classes("w-full flex-grow items-stretch min-w-0") as state._tab_contents:
                     render_page()
 
 
@@ -232,7 +251,8 @@ def index():
 # ── 启动 ──
 if __name__ == "__main__":
     ui.run(
-        title=f"AI 财务系统 {VERSION_NAME} v{VERSION}",
+        title=f"Nivo {VERSION_NAME} v{VERSION}",
+        favicon=_os.path.join(_STATIC_DIR, "icons", "finance-logo.svg"),
         port=8090,
         host="0.0.0.0",
         reload=False,

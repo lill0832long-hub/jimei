@@ -34,23 +34,24 @@ def render_reports_center():
         ui.label("报表中心").classes("text-h6 text-weight-bold")
         ui.space()
         with ui.row().classes("items-center gap-2"):
-            year_sel = ui.select(
-                {str(y): str(y) for y in range(2020, 2031)},
-                value=str(state.selected_year), label="年度"
-            ).props("outlined dense").classes("w-24")
-            month_sel = ui.select(
-                {str(m): str(m) + "月" for m in range(1, 13)},
-                value=str(state.selected_month), label="月份"
-            ).props("outlined dense").classes("w-20")
-            ui.button("刷新", icon="refresh", color="primary",
-                      on_click=lambda: refresh_main()).props("dense no-caps")
-
-            def _on_change():
+            def _on_period_change():
                 state.selected_year = int(year_sel.value)
                 state.selected_month = int(month_sel.value)
+                state._dashboard_cache = None
+                refresh_main()
 
-            year_sel.on("update:value", lambda e: _on_change())
-            month_sel.on("update:value", lambda e: _on_change())
+            year_sel = ui.select(
+                {str(y): str(y) + "年" for y in range(2020, 2031)},
+                value=str(state.selected_year), label="年度",
+                on_change=lambda e: _on_period_change()
+            ).props("outlined dense").style("min-width: 132px;")
+            month_sel = ui.select(
+                {str(m): str(m) + "月" for m in range(1, 13)},
+                value=str(state.selected_month), label="月份",
+                on_change=lambda e: _on_period_change()
+            ).props("outlined dense").style("min-width: 100px;")
+            ui.button("刷新", icon="refresh", color="primary",
+                      on_click=lambda: refresh_main()).props("dense no-caps")
 
     # Excel风格标签页
     with ui.tabs().classes("w-full reports-tabs") as tabs:

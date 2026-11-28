@@ -17,11 +17,13 @@ server_out.log
 .env
 .claude/settings.local.json
 
-# ── 数据库 ──
+# ── 数据库与运行备份 ──
 finance_v2.db
 finance_v2.db-shm
 finance_v2.db-wal
 data/
+app/backups/
+tmp_test.json
 
 # ── 依赖 ──
 node_modules/
@@ -81,6 +83,7 @@ start_*.ps1
 start_server.py
 test_*.js
 test_*.py
+!tests/test_*.py
 
 # ── 其他 ──
 ReadTemp/

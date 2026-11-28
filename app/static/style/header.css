@@ -1,6 +1,6 @@
 /* ============================================================
-   Header — AI财务系统「量子」主题顶部栏
-   玻璃拟态 + 紫色渐变 + 64px高度
+   Header — AI 财务系统「瑞士私行 · 冷白 × 银灰 × 正红」顶部栏
+   瓷白磨砂玻璃 + 正红精密表圈底线 + 银灰控件胶囊 + 60px 高密度布局
    ============================================================ */
 
 .header-bar {
@@ -14,30 +14,39 @@
     max-height: var(--header-h);
     padding: 0 var(--header-padding-x);
     transition: background var(--transition-base), box-shadow var(--transition-base);
-    position: relative;
+    position: sticky !important;
+    top: 0 !important;
+    z-index: 200 !important;
     overflow: hidden;
+    color: var(--header-text-primary) !important;
 }
-/* 底部紫色渐变发光条 */
+/* 顶部极细 2px 瑞银正红建筑标识线（仅左段点睛，渐隐入银灰） */
+.header-bar::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 320px;
+    height: 2px;
+    background: linear-gradient(90deg, #C8102E 0%, rgba(200, 16, 46, 0.45) 55%, transparent 100%);
+    pointer-events: none;
+    z-index: 2;
+}
+/* 底部精钢银灰 × 正红微光分隔线 */
 .header-bar::after {
     content: '';
     position: absolute;
     bottom: 0;
     left: 0;
     right: 0;
-    height: 2px;
-    background: linear-gradient(90deg, transparent 0%, #7C3AED 20%, #A78BFA 50%, #7C3AED 80%, transparent 100%);
-    opacity: 0.6;
-}
-/* 左侧紫色渐变背景 */
-.header-bar::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 400px;
-    height: 100%;
-    background: linear-gradient(90deg, rgba(124,58,237,0.05) 0%, transparent 100%);
-    pointer-events: none;
+    height: 1px;
+    background: linear-gradient(
+        90deg,
+        rgba(200, 16, 46, 0.36) 0%,
+        rgba(148, 163, 184, 0.32) 28%,
+        rgba(148, 163, 184, 0.22) 75%,
+        transparent 100%
+    );
 }
 
 /* ── 三栏网格布局 ── */
@@ -47,7 +56,7 @@
     align-items: center;
     width: 100%;
     height: 100%;
-    gap: 24px;
+    gap: 16px;
 }
 .header-left { justify-self: start; }
 .header-center { justify-self: center; }
@@ -65,71 +74,187 @@
     font-family: var(--font-stack) !important;
 }
 
-/* ── 左区：Logo + 账套选择 ── */
+/* ── 左区：瑞士红徽章 Logo + 微软雅黑标题 + 银灰账套胶囊 ── */
 .header-left {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 12px;
+    flex-wrap: nowrap;
+}
+.header-brand-svg {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 6px rgba(200, 16, 46, 0.22));
+    transition: transform var(--transition-fast);
+}
+.header-brand-svg:hover {
+    transform: scale(1.06);
 }
 .header-logo-icon {
-    font-size: 26px;
+    font-size: 24px;
     color: var(--header-accent);
     flex-shrink: 0;
-    filter: drop-shadow(0 0 8px rgba(167,139,250,0.4));
 }
-/* 标题渐变 */
-.header-title {
-    font-size: 22px;
-    font-weight: 800;
-    background: linear-gradient(135deg, #E8E4F0 0%, #A78BFA 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-    letter-spacing: -0.3px;
+.header-bar .header-title {
+    font-family: "Inter", "Microsoft YaHei", "微软雅黑", sans-serif !important;
+    font-size: 19px;
+    font-weight: 700 !important;
+    color: #121721 !important;
+    letter-spacing: 0.04em;
     white-space: nowrap;
     line-height: 1;
 }
-/* 版本号 */
 .header-version {
+    font-family: var(--font-mono) !important;
     font-size: 10px;
     font-weight: 700;
-    color: #fff;
-    background: var(--gradient-primary);
-    padding: 2px 8px;
+    color: #C8102E;
+    background: rgba(200, 16, 46, 0.08);
+    border: 1px solid rgba(200, 16, 46, 0.24);
+    padding: 2px 7px;
     border-radius: 6px;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.06em;
     flex-shrink: 0;
-    line-height: 1.4;
-    box-shadow: 0 2px 8px rgba(124,58,237,0.3);
+    line-height: 1.3;
 }
 .header-divider {
     width: 1px;
-    height: 22px;
-    background: var(--c-border);
-    margin: 0 8px;
+    height: 20px;
+    background: #D5DCE6;
+    margin: 0 2px;
     flex-shrink: 0;
-}
-.header-ledger-icon {
-    font-size: 16px;
-    color: var(--header-text-secondary);
-    flex-shrink: 0;
-}
-.header-select .q-field__control,
-.header-select .q-field__native {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--header-text-primary);
-}
-.header-select {
-    min-width: 110px;
-    max-width: 180px;
 }
 
-/* ── 中区：年月选择器 ── */
+/* ── 顶栏银灰拉丝胶囊容器（账套 / 会计期间 — 统一 34px 精密中轴线） ── */
+.header-pill-group {
+    display: inline-flex !important;
+    align-items: center !important;
+    flex-wrap: nowrap !important;
+    gap: 6px;
+    padding: 0 10px 0 12px;
+    height: 34px;
+    box-sizing: border-box;
+    border-radius: 10px;
+    background: #EFF2F6;
+    border: 1px solid #D8DFE9;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    transition: border-color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
+}
+.header-pill-group:hover,
+.header-pill-group:focus-within {
+    border-color: rgba(200, 16, 46, 0.34);
+    background: #FFFFFF;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+.header-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #0F766E;
+    box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.16);
+    flex-shrink: 0;
+    align-self: center;
+}
+.header-ledger-icon {
+    font-size: 15px;
+    color: #64748B;
+    flex-shrink: 0;
+}
+
+/* 彻底消除 Quasar dense q-select 内部 40px 高度/上下留白导致的文字与下拉箭头偏斜 */
+.header-select,
+.header-year-select,
+.header-month-select {
+    display: inline-flex !important;
+    align-items: center !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+}
+.header-select .q-field__inner,
+.header-select .q-field__control,
+.header-select .q-field__control-container,
+.header-select .q-field__native,
+.header-select .q-field__marginal,
+.header-select .q-field__append,
+.header-year-select .q-field__inner,
+.header-year-select .q-field__control,
+.header-year-select .q-field__control-container,
+.header-year-select .q-field__native,
+.header-year-select .q-field__marginal,
+.header-year-select .q-field__append,
+.header-month-select .q-field__inner,
+.header-month-select .q-field__control,
+.header-month-select .q-field__control-container,
+.header-month-select .q-field__native,
+.header-month-select .q-field__marginal,
+.header-month-select .q-field__append {
+    height: 32px !important;
+    min-height: 32px !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    margin: 0 !important;
+    display: flex !important;
+    align-items: center !important;
+    background: transparent !important;
+    line-height: 1 !important;
+}
+.header-select .q-field__append,
+.header-year-select .q-field__append,
+.header-month-select .q-field__append {
+    padding-left: 1px !important;
+    padding-right: 0 !important;
+}
+.header-select .q-select__dropdown-icon,
+.header-year-select .q-select__dropdown-icon,
+.header-month-select .q-select__dropdown-icon {
+    font-size: 17px !important;
+    width: 17px !important;
+    height: 17px !important;
+    line-height: 17px !important;
+    color: #64748B !important;
+    margin: 0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+}
+.header-select .q-field__native > span,
+.header-year-select .q-field__native > span,
+.header-month-select .q-field__native > span {
+    display: inline-flex !important;
+    align-items: center !important;
+    line-height: 1 !important;
+    white-space: nowrap !important;
+}
+.header-select .q-field__native,
+.header-select .q-field__native > span {
+    font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", var(--font-stack) !important;
+    font-size: 13.5px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.03em;
+    color: #1E293B !important;
+}
+.header-select .q-field__control::before,
+.header-select .q-field__control::after,
+.header-year-select .q-field__control::before,
+.header-year-select .q-field__control::after,
+.header-month-select .q-field__control::before,
+.header-month-select .q-field__control::after {
+    border: none !important;
+}
+.header-select {
+    min-width: 92px;
+    max-width: 176px;
+}
+
+/* ── 中区：年月选择器胶囊（瑞士精密表盘比例，全元素共轴垂直居中） ── */
 .header-center {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
 }
 .header-center > .row,
 .header-center > .nicegui-row {
@@ -139,42 +264,64 @@
     flex-wrap: nowrap !important;
     align-items: center !important;
 }
-.header-year-select,
-.header-month-select {
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--c-text-primary);
+.header-period-pill {
+    padding: 0 6px !important;
+    gap: 2px !important;
 }
-.header-year-select { width: 90px; }
-.header-month-select { width: 66px; }
-.header-year-select .q-field__control,
+.header-period-step {
+    color: #5B6678 !important;
+    width: 24px !important;
+    height: 24px !important;
+    min-width: 24px !important;
+    min-height: 24px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    transition: color var(--transition-fast), background var(--transition-fast);
+}
+.header-period-step:hover {
+    color: #C8102E !important;
+    background: rgba(200, 16, 46, 0.08) !important;
+}
+.header-year-select { width: 62px; }
+.header-month-select { width: 42px; }
 .header-year-select .q-field__native,
+.header-year-select .q-field__native > span,
 .header-year-select input,
-.header-month-select .q-field__control,
 .header-month-select .q-field__native,
+.header-month-select .q-field__native > span,
 .header-month-select input {
     text-align: center !important;
     justify-content: center !important;
     font-weight: 700 !important;
-    color: var(--c-text-primary) !important;
-    font-family: var(--font-stack) !important;
-    font-size: 15px !important;
+    color: #121721 !important;
+    font-family: var(--font-mono) !important;
+    font-variant-numeric: tabular-nums !important;
+    font-size: 13.5px !important;
+    letter-spacing: 0.01em;
 }
 .header-period-label {
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--c-primary);
-    margin: 0 2px;
+    font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif !important;
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+    color: #64748B !important;
+    line-height: 1 !important;
+    height: 32px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    padding: 0 3px 0 0 !important;
+    margin: 0 !important;
+    user-select: none;
 }
 
 /* ── 右区：搜索 + 通知 + 用户 + 操作 ── */
 .header-right {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
+    flex-wrap: nowrap;
 }
 
-/* 搜索按钮 */
 .header-search-btn {
     color: var(--header-text-muted);
     min-height: 32px;
@@ -191,7 +338,7 @@
     display: inline-flex;
 }
 .header-notif-icon {
-    font-size: 20px;
+    font-size: 19px;
     color: var(--header-text-secondary);
     cursor: pointer;
     transition: color var(--transition-fast);
@@ -201,48 +348,48 @@
 }
 .header-notif-dot {
     position: absolute;
-    top: 0;
-    right: 0;
-    width: 8px;
-    height: 8px;
-    background: var(--c-danger);
+    top: -1px;
+    right: -1px;
+    width: 7px;
+    height: 7px;
+    background: #C8102E;
     border-radius: 50%;
-    border: 1.5px solid var(--header-bg);
-    animation: pulse 2s infinite;
-    box-shadow: 0 0 6px rgba(239,68,68,0.5);
+    border: 1.5px solid #FFFFFF;
+    animation: pulse 2.4s infinite;
+    box-shadow: 0 0 6px rgba(200, 16, 46, 0.45);
 }
 @keyframes pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
-    50%      { opacity: 0.6; transform: scale(0.85); }
+    50%      { opacity: 0.55; transform: scale(0.86); }
 }
 
-/* 用户信息 */
+/* 用户头像 — 瑞银正红漆面印章 */
 .header-avatar {
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    background: var(--gradient-primary);
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #D21232 0%, #A60B24 100%);
+    border: 1px solid rgba(164, 11, 36, 0.30);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 700;
-    color: #ffffff;
+    color: #FFFFFF;
     text-transform: uppercase;
     flex-shrink: 0;
     transition: transform var(--transition-fast), box-shadow var(--transition-fast);
-    box-shadow: 0 2px 8px rgba(124,58,237,0.3);
+    box-shadow: 0 2px 8px rgba(200, 16, 46, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 .header-avatar:hover {
-    transform: scale(1.1);
-    box-shadow: 0 4px 16px rgba(124,58,237,0.4);
+    transform: scale(1.06);
+    box-shadow: 0 4px 14px rgba(200, 16, 46, 0.34);
 }
 .header-username {
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     color: var(--header-text-primary);
     line-height: 1.2;
-    font-family: var(--font-stack) !important;
 }
 .header-role {
     font-size: 10px;
@@ -250,20 +397,39 @@
     color: var(--header-text-muted);
     line-height: 1.2;
     letter-spacing: 0.2px;
-    font-family: var(--font-stack) !important;
 }
 
-/* 图标按钮 */
+/* 图标按钮与顶栏功能按钮（中性钢灰，悬停点亮正红） */
+.header-bar .q-btn.text-primary,
+.header-bar .hamburger-btn,
+.header-bar .header-period-step,
+.header-bar .header-search-icon-btn,
+.header-bar .header-icon-btn {
+    color: #525E70 !important;
+}
+.header-bar .q-btn.text-primary:hover,
+.header-bar .hamburger-btn:hover,
+.header-bar .header-period-step:hover,
+.header-bar .header-search-icon-btn:hover,
+.header-bar .header-icon-btn:hover {
+    color: #C8102E !important;
+    background: rgba(200, 16, 46, 0.08) !important;
+}
 .header-icon-btn {
-    color: var(--header-text-secondary);
-    min-height: 32px;
-    min-width: 32px;
+    color: var(--header-text-secondary) !important;
+    min-height: 30px;
+    min-width: 30px;
     transition: color var(--transition-fast), background var(--transition-fast);
     border-radius: var(--radius-sm);
 }
 .header-icon-btn:hover {
-    color: var(--header-accent);
-    background: var(--c-bg-hover);
+    color: #C8102E !important;
+    background: rgba(200, 16, 46, 0.08) !important;
+}
+.header-icon-btn.is-active {
+    color: #C8102E !important;
+    background: rgba(200, 16, 46, 0.10) !important;
+    box-shadow: inset 0 0 0 1px rgba(200, 16, 46, 0.26);
 }
 
 /* ── Connection Lost 提示美化 ── */
@@ -279,13 +445,13 @@
     padding: 6px 14px !important;
     font-size: 11px !important;
     border-radius: 16px !important;
-    opacity: 0.6 !important;
+    opacity: 0.85 !important;
     z-index: 9999 !important;
     pointer-events: none !important;
     transform: none !important;
-    background: rgba(13,17,23,0.9) !important;
-    backdrop-filter: blur(12px) !important;
-    border: 1px solid var(--c-border) !important;
+    background: #1A202C !important;
+    color: #F8FAFC !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
 }
 #popup.nicegui-error-popup span {
     font-size: 11px !important;
@@ -302,52 +468,78 @@
     padding: 2px 8px !important;
     font-size: 10px !important;
     border-radius: 4px !important;
-    opacity: 0.5 !important;
+    opacity: 0.72 !important;
     z-index: 9999 !important;
-    background: rgba(13,17,23,0.9) !important;
+    background: #1A202C !important;
+    color: #F8FAFC !important;
 }
 
-
-/* ===== Inline Search Box ===== */
+/* ===== Inline Search Box + Ctrl K 银灰胶囊 ===== */
 .header-search-box {
     display: flex;
     align-items: center;
-    background: rgba(255,255,255,0.06);
-    border: 1px solid var(--c-border);
-    border-radius: 20px;
-    padding: 0 4px 0 12px;
-    height: 36px;
-    transition: all 0.2s ease;
+    background: #EFF2F6;
+    border: 1px solid #D8DFE9;
+    border-radius: 10px;
+    padding: 0 4px 0 11px;
+    height: 34px;
+    gap: 4px;
+    transition: all 0.2s var(--anim-smooth);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 .header-search-box:focus-within {
-    border-color: var(--c-primary);
-    box-shadow: 0 0 0 2px var(--c-primary-light);
+    border-color: rgba(200, 16, 46, 0.42);
+    background: #FFFFFF;
+    box-shadow: 0 0 0 3px rgba(200, 16, 46, 0.08);
 }
 .header-search-input {
-    width: 180px;
+    width: 156px;
+    transition: width 0.22s var(--anim-smooth);
 }
-.header-search-input .q-field__control {
+.header-search-box:focus-within .header-search-input {
+    width: 184px;
+}
+.header-search-input .q-field__inner,
+.header-search-input .q-field__control,
+.header-search-input .q-field__control-container,
+.header-search-input .q-field__marginal {
     height: 32px !important;
     min-height: 32px !important;
     padding: 0 !important;
+    display: flex !important;
+    align-items: center !important;
     background: transparent !important;
 }
 .header-search-input .q-field__native {
-    font-size: 13px !important;
+    font-size: 12.5px !important;
     padding: 0 !important;
+    height: 32px !important;
+    line-height: 32px !important;
     color: var(--c-text-primary) !important;
 }
-.header-search-input .q-field__control::before {
-    border: none !important;
-}
+.header-search-input .q-field__control::before,
 .header-search-input .q-field__control::after {
     border: none !important;
 }
+.header-kbd-hint {
+    font-family: var(--font-mono) !important;
+    font-size: 10px;
+    font-weight: 600;
+    color: #717E91;
+    background: #FFFFFF;
+    border: 1px solid #D5DCE6;
+    border-radius: 5px;
+    padding: 1px 5px;
+    line-height: 1.4;
+    white-space: nowrap;
+    pointer-events: none;
+    flex-shrink: 0;
+}
 .header-search-icon-btn {
     color: var(--c-text-muted) !important;
-    min-width: 32px !important;
-    min-height: 32px !important;
+    min-width: 28px !important;
+    min-height: 28px !important;
 }
 .header-search-icon-btn:hover {
-    color: var(--c-primary) !important;
+    color: #C8102E !important;
 }

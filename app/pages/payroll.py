@@ -1,0 +1,161 @@
+"""工资统计表。"""
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
+
+from nicegui import ui
+
+from app.components.state import state
+from app.components.ui_components import EmptyState, SectionHeader
+from app.services import LedgerService, PayrollService
+
+
+def _yuan(value):
+    return f"¥{int(value or 0) / 100:,.2f}"
+
+
+def render_payroll():
+    if not state.selected_ledger_id:
+        ledgers = LedgerService.get_all()
+        if ledgers:
+            state.selected_ledger_id = ledgers[0]["id"]
+    ledger_id = state.selected_ledger_id
+    if not ledger_id:
+        return
+
+    current_period = f"{date.today().year}{date.today().month:02d}"
+    periods = PayrollService.get_periods(ledger_id)
+    start_default = min(periods) if periods else f"{date.today().year}01"
+    end_default = max(periods) if periods else current_period
+
+    with ui.card().classes("w-full"):
+        with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
+            with ui.row().classes("w-full items-center justify-between"):
+                SectionHeader("工资统计表", icon="payments")
+                ui.button("员工与工资录入", icon="person_add", on_click=lambda: _show_entry_dialog(ledger_id)).props("dense color=primary")
+
+        with ui.card_section().classes("py-2 px-4"):
+            with ui.row().classes("items-center gap-2"):
+                start_period = ui.input("开始期间", value=start_default).props("outlined dense mask=######").classes("w-36")
+                end_period = ui.input("结束期间", value=end_default).props("outlined dense mask=######").classes("w-36")
+                ui.button("查询", icon="search", on_click=lambda: _refresh_summary(
+                    ledger_id,
+                    start_period.value,
+                    end_period.value,
+                    table,
+                )).props("dense color=primary")
+
+        columns = [
+            {"name": "department", "label": "部门", "field": "department", "align": "left"},
+            {"name": "employee_count", "label": "人数", "field": "employee_count", "align": "right"},
+            {"name": "gross_salary", "label": "应发工资", "field": "gross_salary", "align": "right"},
+            {"name": "employee_deductions", "label": "代扣个人款项", "field": "employee_deductions", "align": "right"},
+            {"name": "employer_contributions", "label": "公司承担款项", "field": "employer_contributions", "align": "right"},
+            {"name": "individual_income_tax", "label": "个税", "field": "individual_income_tax", "align": "right"},
+            {"name": "net_salary", "label": "实发工资", "field": "net_salary", "align": "right"},
+            {"name": "employee_cost", "label": "员工成本", "field": "employee_cost", "align": "right"},
+        ]
+        rows = _summary_rows(ledger_id, start_default, end_default)
+        table = ui.table(columns=columns, rows=rows, row_key="department", pagination={"rowsPerPage": 20}).classes("w-full")
+        if not rows:
+            EmptyState(icon="payments", message="暂无工资记录", hint="录入员工和月度工资后将自动形成部门统计")
+
+
+def _summary_rows(ledger_id, start_period, end_period):
+    return [{
+        **row,
+        "gross_salary": _yuan(row["gross_salary"]),
+        "employee_deductions": _yuan(row["employee_deductions"]),
+        "employer_contributions": _yuan(row["employer_contributions"]),
+        "individual_income_tax": _yuan(row["individual_income_tax"]),
+        "net_salary": _yuan(row["net_salary"]),
+        "employee_cost": _yuan(row["employee_cost"]),
+    } for row in PayrollService.get_department_summary(ledger_id, start_period, end_period)]
+
+
+def _refresh_summary(ledger_id, start_period, end_period, table):
+    try:
+        table.rows = _summary_rows(ledger_id, start_period, end_period)
+        table.update()
+        ui.notify("工资统计已更新", type="positive")
+    except Exception as exc:
+        ui.notify(str(exc), type="negative")
+
+
+def _show_entry_dialog(ledger_id):
+    employees = PayrollService.get_employees(ledger_id)
+    options = {
+        employee["id"]: f"{employee['employee_no']} {employee['name']} · {employee.get('department') or '未分配部门'}"
+        for employee in employees
+    }
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[600px] max-w-full"):
+        with ui.card_section():
+            ui.label("员工与工资录入").classes("text-lg font-bold")
+        with ui.tabs().classes("w-full") as tabs:
+            ui.tab("月度工资")
+            ui.tab("新增员工")
+        with ui.tab_panels(tabs, value="月度工资"):
+            with ui.tab_panel("月度工资"):
+                employee = ui.select(options=options, label="员工").props("outlined dense").classes("w-full")
+                period = ui.input("工资期间", value=f"{date.today().year}{date.today().month:02d}").props("outlined dense mask=######").classes("w-full")
+                gross = ui.number("应发工资（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
+                deductions = ui.number("个人扣款及社保（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
+                employer = ui.number("公司承担社保公积金（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
+                tax = ui.number("个人所得税（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
+                ui.button("保存工资记录", color="primary", on_click=lambda: _save_record(
+                    dialog,
+                    ledger_id,
+                    employee.value,
+                    period.value,
+                    gross.value,
+                    deductions.value,
+                    employer.value,
+                    tax.value,
+                )).classes("mt-2")
+            with ui.tab_panel("新增员工"):
+                employee_no = ui.input("员工编号").props("outlined dense").classes("w-full")
+                employee_name = ui.input("姓名").props("outlined dense").classes("w-full")
+                department = ui.input("部门", value="未分配部门").props("outlined dense").classes("w-full")
+                ui.button("保存员工", color="primary", on_click=lambda: _save_employee(
+                    dialog,
+                    ledger_id,
+                    employee_no.value,
+                    employee_name.value,
+                    department.value,
+                )).classes("mt-2")
+        with ui.card_section().classes("row justify-end"):
+            ui.button("关闭", on_click=dialog.close).props("flat")
+    dialog.open()
+
+
+def _to_cents(value):
+    amount = Decimal(str(value or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return int(amount * 100)
+
+
+def _save_record(dialog, ledger_id, employee_id, period, gross, deductions, employer, tax):
+    try:
+        if not employee_id:
+            raise ValueError("请选择员工")
+        PayrollService.save_record(
+            ledger_id,
+            employee_id,
+            period,
+            _to_cents(gross),
+            _to_cents(deductions),
+            _to_cents(employer),
+            _to_cents(tax),
+        )
+        ui.notify("工资记录已保存", type="positive")
+        dialog.close()
+    except Exception as exc:
+        ui.notify(str(exc), type="negative")
+
+
+def _save_employee(dialog, ledger_id, employee_no, employee_name, department):
+    try:
+        PayrollService.create_employee(ledger_id, employee_no, employee_name, department)
+        ui.notify("员工已创建", type="positive")
+        dialog.close()
+    except Exception as exc:
+        ui.notify(str(exc), type="negative")

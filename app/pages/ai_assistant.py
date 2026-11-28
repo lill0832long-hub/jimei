@@ -106,7 +106,7 @@ def _save_history(lid, history):
 def _append_user_msg(container, content):
     with container:
         with ui.row().classes("w-full justify-end"):
-            with ui.card().classes("bg-blue-600 text-white max-w-[75%]"):
+            with ui.card().classes("max-w-[75%]").style("background: linear-gradient(135deg, #D21232 0%, #A90B24 100%) !important; color: #FFFFFF !important; border: none !important;"):
                 ui.label(content).classes("text-sm p-3 whitespace-pre-wrap")
 
 def _append_ai_msg(container, content):

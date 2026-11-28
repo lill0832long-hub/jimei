@@ -87,30 +87,39 @@ def render_cash_flow_statement():
         return
 
     with ui.card().classes("w-full"):
-        with ui.card_section().classes("py-2 px-4 bg-grey-5 border-b border-grey-2"):
+        with ui.card_section().classes("py-2 px-4").style("border-bottom: 1px solid var(--c-border-light);"):
             with ui.row().classes("items-center gap-3"):
-                ui.label("💧 现金流量表").classes("text-base font-bold")
+                ui.label("💧 现金流量表").classes("section-title text-base font-bold")
                 ui.separator().props("vertical")
-                cf_year_sel = ui.select(options=list(range(2020, 2031)), value=state.selected_year, label="年度").props("dense outlined").classes("w-28")
-                cf_month_sel = ui.select(options=list(range(1, 13)), value=state.selected_month, label="月份").props("dense outlined").classes("w-24")
+                def _on_cf_period():
+                    state.selected_year = int(cf_year_sel.value)
+                    state.selected_month = int(cf_month_sel.value)
+                    state._dashboard_cache = None
+                    refresh_main()
+
+                cf_year_sel = ui.select(
+                    options=list(range(2020, 2031)), value=state.selected_year, label="年度",
+                    on_change=lambda e: _on_cf_period()
+                ).props("dense outlined").style("min-width: 112px;")
+                cf_month_sel = ui.select(
+                    options=list(range(1, 13)), value=state.selected_month, label="月份",
+                    on_change=lambda e: _on_cf_period()
+                ).props("dense outlined").style("min-width: 92px;")
                 ui.separator().props("vertical")
+                cur_method = getattr(state, "_cf_method", "direct")
+                def _on_cf_method(e):
+                    state._cf_method = e.value
+                    refresh_main()
                 cf_method = ui.toggle(
                     options={"direct": "直接法", "indirect": "间接法"},
-                    value="direct"
+                    value=cur_method,
+                    on_change=_on_cf_method
                 ).props("dense").classes("text-xs")
                 ui.separator().props("vertical")
                 ui.button("📥 导出Excel", color="green",
                           on_click=lambda: _export_cash_flow_excel(cf_method.value)).props("dense").classes("text-xs")
                 ui.button("📄 导出PDF", color="blue",
                           on_click=lambda: _export_cash_flow_pdf(cf_method.value)).props("dense").classes("text-xs")
-
-                def _on_cf_period():
-                    state.selected_year = cf_year_sel.value
-                    state.selected_month = cf_month_sel.value
-                    refresh_main()
-
-                cf_year_sel.on("update:value", lambda e: _on_cf_period())
-                cf_month_sel.on("update:value", lambda e: _on_cf_period())
 
     # 获取现金流数据
     try:

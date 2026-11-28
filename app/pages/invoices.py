@@ -1,188 +1,402 @@
-"""发票管理 P2-3"""
+"""发票管理：台账、本地核验、风险分析和凭证联动。"""
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
+
+from app.components.ui_components import EmptyState, SectionHeader
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
-from app.services import ReportService, LedgerService
+from app.components.ui_helpers import refresh_main, show_toast
+from app.services import AccountService, InvoiceService, LedgerService, ReportService
+
+
+_STATUS_META = {
+    "unverified": ("待核验", "orange"),
+    "verified": ("已核验", "green"),
+    "cancelled": ("已作废", "red"),
+}
+_RISK_META = {
+    "none": ("未发现异常", "green"),
+    "low": ("低风险", "blue"),
+    "medium": ("中风险", "orange"),
+    "high": ("高风险", "red"),
+}
 
 
 def render_invoices():
-    """发票管理主页面"""
+    """发票管理主页面。"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
             state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
-    if not lid:
+    ledger_id = state.selected_ledger_id
+    if not ledger_id:
         return
 
-    summary = ReportService.get_invoice_summary(lid)
-    # summary may be list or dict
-    if isinstance(summary, list):
-        summary = summary[0] if summary else {}
-    elif not isinstance(summary, dict):
-        summary = {}
+    summary = InvoiceService.get_summary(ledger_id)
 
-    # ── 顶部：发票汇总卡片 ──
-    with ui.row().classes("w-full gap-3"):
-        with ui.card().classes("flex-1"):
-            with ui.card_section().classes("py-3 px-4"):
-                with ui.column().classes("items-center gap-1"):
-                    ui.label("进项发票").classes("text-xs").style("color:var(--c-text-muted)")
-                    ui.label(f"{summary.get('input_count', 0)} 张").classes("text-xl font-bold").style("color:var(--c-primary)")
-                    ui.label(f"¥{summary.get('input_total', 0):,.2f}").classes("text-xs").style("color:var(--c-text-muted)")
+    with ui.element("div").classes("kpi-grid-3"):
+        _summary_card("进项发票", summary.get("input_count", 0), summary.get("input_total", 0), "var(--c-primary)")
+        _summary_card("销项发票", summary.get("output_count", 0), summary.get("output_total", 0), "var(--c-success)")
+        _summary_card("未核验", summary.get("unverified_count", 0), None, "var(--c-warning)", subtitle="待处理")
 
-        with ui.card().classes("flex-1"):
-            with ui.card_section().classes("py-3 px-4"):
-                with ui.column().classes("items-center gap-1"):
-                    ui.label("销项发票").classes("text-xs").style("color:var(--c-text-muted)")
-                    ui.label(f"{summary.get('output_count', 0)} 张").classes("text-xl font-bold").style("color:var(--c-success)")
-                    ui.label(f"¥{summary.get('output_total', 0):,.2f}").classes("text-xs").style("color:var(--c-text-muted)")
-
-        with ui.card().classes("flex-1"):
-            with ui.card_section().classes("py-3 px-4"):
-                with ui.column().classes("items-center gap-1"):
-                    ui.label("未核验").classes("text-xs").style("color:var(--c-text-muted)")
-                    _unverified = summary.get('unverified_count', 0)
-                    ui.label(f"{_unverified} 张").classes("text-xl font-bold").style(
-                        f"color:{'var(--c-warning)' if _unverified > 0 else 'var(--c-text-primary)'}"
-                    )
-                    ui.label("待处理").classes("text-xs").style("color:var(--c-text-muted)")
-
-    # ── 发票台账 + 操作 ──
-    with ui.card().classes("w-full mt-1"):
+    with ui.card().classes("w-full mt-2"):
         with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
             with ui.row().classes("items-center justify-between"):
                 SectionHeader("发票台账", icon="receipt")
                 with ui.row().classes("gap-2"):
-                    ui.button("📷 OCR识别", color="blue", on_click=lambda: _show_ocr_dialog(lid)).props("dense outline")
-                    ui.button("➕ 手动录入", color="primary", on_click=lambda: _show_add_invoice_dialog(lid)).props("dense")
+                    ui.button("OCR识别", color="blue", on_click=lambda: _show_ocr_dialog(ledger_id)).props("dense outline icon=camera_alt")
+                    ui.button("手动录入", color="primary", on_click=lambda: _show_add_invoice_dialog(ledger_id)).props("dense icon=add")
 
-        # 筛选 tabs
         with ui.tabs().classes("w-full") as tabs:
             ui.tab("全部")
             ui.tab("进项发票")
             ui.tab("销项发票")
             ui.tab("未核验")
 
-        with ui.tab_panels(tabs, value="全部"):
-            for tab_label, filter_type in [("全部", None), ("进项发票", "input"), ("销项发票", "output"), ("未核验", "unverified")]:
+        with ui.tab_panels(tabs, value="全部").classes("w-full"):
+            filters = [
+                ("全部", None),
+                ("进项发票", "input"),
+                ("销项发票", "output"),
+                ("未核验", "unverified"),
+            ]
+            for tab_label, filter_type in filters:
                 with ui.tab_panel(tab_label):
-                    _render_invoice_table(lid, invoice_type=filter_type if filter_type in ("input","output") else None,
-                                          status=filter_type if filter_type == "unverified" else None)
+                    _render_invoice_table(
+                        ledger_id,
+                        invoice_type=filter_type if filter_type in {"input", "output"} else None,
+                        status=filter_type if filter_type == "unverified" else None,
+                    )
+
+
+def _summary_card(title, count, amount, color, subtitle=None):
+    with ui.card():
+        with ui.card_section().classes("py-3 px-4"):
+            with ui.column().classes("items-center gap-1"):
+                ui.label(title).classes("text-xs").style("color:var(--c-text-muted)")
+                ui.label(f"{int(count or 0)} 张").classes("text-xl font-bold").style(f"color:{color}")
+                detail = subtitle if amount is None else f"¥{float(amount or 0):,.2f}"
+                ui.label(detail or "").classes("text-xs").style("color:var(--c-text-muted)")
 
 
 def _render_invoice_table(ledger_id: int, invoice_type: str = None, status: str = None):
-    """渲染发票表格"""
-    invoices = ReportService.get_invoices(ledger_id, invoice_type=invoice_type, status=status)
+    invoices = InvoiceService.get_all(ledger_id, invoice_type=invoice_type, status=status)
     if not invoices:
         with ui.card_section():
             EmptyState(icon="receipt", message="暂无发票数据", hint="点击上方按钮录入发票")
         return
 
-    cols = [
-        {"name":"invoice_no","label":"发票号码","field":"invoice_no","align":"left","headerClasses":"table-header-cell text-uppercase","style":"width:140px"},
-        {"name":"date","label":"开票日期","field":"invoice_date","align":"center","headerClasses":"table-header-cell text-uppercase","style":"width:100px"},
-        {"name":"type","label":"类型","field":"invoice_type","align":"center","headerClasses":"table-header-cell text-uppercase","style":"width:80px"},
-        {"name":"seller","label":"销售方","field":"seller_name","align":"left","headerClasses":"table-header-cell text-uppercase"},
-        {"name":"amount","label":"金额","field":"total_amount","align":"right","headerClasses":"table-header-cell text-uppercase","style":"width:110px"},
-        {"name":"tax","label":"税额","field":"tax_amount","align":"right","headerClasses":"table-header-cell text-uppercase","style":"width:100px"},
-        {"name":"total","label":"价税合计","field":"total_with_tax","align":"right","headerClasses":"table-header-cell text-uppercase","style":"width:120px"},
-        {"name":"status","label":"状态","field":"status","align":"center","headerClasses":"table-header-cell text-uppercase","style":"width:80px"},
+    columns = [
+        {"name": "invoice_no", "label": "发票号码", "field": "invoice_no", "align": "left", "style": "width:140px"},
+        {"name": "invoice_date", "label": "开票日期", "field": "invoice_date", "align": "center", "style": "width:100px"},
+        {"name": "invoice_type", "label": "类型", "field": "invoice_type", "align": "center", "style": "width:70px"},
+        {"name": "counterparty", "label": "交易对方", "field": "counterparty", "align": "left"},
+        {"name": "total_amount", "label": "金额", "field": "total_amount", "align": "right", "style": "width:110px"},
+        {"name": "tax_amount", "label": "税额", "field": "tax_amount", "align": "right", "style": "width:100px"},
+        {"name": "total_with_tax", "label": "价税合计", "field": "total_with_tax", "align": "right", "style": "width:120px"},
+        {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:80px"},
+        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:250px"},
     ]
     rows = []
-    for inv in invoices:
+    for invoice in invoices:
+        status_label, status_color = _STATUS_META.get(invoice.get("status"), ("未知", "grey"))
+        counterparty = invoice.get("seller_name") if invoice.get("invoice_type") == "input" else invoice.get("buyer_name")
         rows.append({
-            "id": inv["id"],
-            "invoice_no": inv.get("invoice_no","—"),
-            "date": inv.get("invoice_date","—"),
-            "type": "进项" if inv.get("invoice_type") == "input" else "销项",
-            "seller": inv.get("seller_name","—"),
-            "amount": f"¥{inv.get('total_amount',0):,.2f}",
-            "tax": f"¥{inv.get('tax_amount',0):,.2f}",
-            "total": f"¥{inv.get('total_with_tax',0):,.2f}",
-            "status": {"unverified":"待核验","verified":"已核验","cancelled":"已作废"}.get(inv.get("status",""),"—"),
+            "id": invoice["id"],
+            "invoice_no": invoice.get("invoice_no") or "—",
+            "invoice_date": invoice.get("invoice_date") or "—",
+            "invoice_type": "进项" if invoice.get("invoice_type") == "input" else "销项",
+            "counterparty": counterparty or "—",
+            "total_amount": f"¥{float(invoice.get('total_amount') or 0):,.2f}",
+            "tax_amount": f"¥{float(invoice.get('tax_amount') or 0):,.2f}",
+            "total_with_tax": f"¥{float(invoice.get('total_with_tax') or 0):,.2f}",
+            "status": status_label,
+            "status_color": status_color,
         })
-    ui.table(columns=cols, rows=rows, row_key="id",
-             pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+
+    table = ui.table(
+        columns=columns,
+        rows=rows,
+        row_key="id",
+        pagination={"rowsPerPage": 10},
+    ).classes("w-full text-sm")
+    table.add_slot("body-cell-status", r"""
+        <q-td key="status" :props="props">
+            <q-badge :color="props.row.status_color" :label="props.row.status" />
+        </q-td>
+    """)
+    table.add_slot("body-cell-actions", r"""
+        <q-td key="actions" :props="props">
+            <div class="row items-center justify-center gap-1">
+                <q-btn flat dense no-caps color="green" icon="fact_check" label="核验"
+                       @click="$parent.$emit('verify', props.row.id)" size="sm" />
+                <q-btn flat dense no-caps color="orange" icon="policy" label="风险"
+                       @click="$parent.$emit('risk', props.row.id)" size="sm" />
+                <q-btn flat dense no-caps color="primary" icon="receipt_long" label="生成凭证"
+                       @click="$parent.$emit('voucher', props.row.id)" size="sm" />
+            </div>
+        </q-td>
+    """)
+    table.on("verify", lambda event: _verify_invoice(ledger_id, _event_arg(event)))
+    table.on("risk", lambda event: _show_risk_dialog(ledger_id, _event_arg(event)))
+    table.on("voucher", lambda event: _show_generate_voucher_dialog(ledger_id, _event_arg(event)))
+
+
+def _event_arg(event):
+    args = event.args
+    if isinstance(args, (list, tuple)) and len(args) == 1:
+        return args[0]
+    return args
+
+
+def _verify_invoice(ledger_id: int, invoice_id: int):
+    try:
+        result = InvoiceService.verify(ledger_id, int(invoice_id))
+        if result["verified"]:
+            warning_count = len([item for item in result["issues"] if item["severity"] != "low"])
+            suffix = f"，另有 {warning_count} 项提示" if warning_count else ""
+            show_toast(f"本地核验通过{suffix}", "success")
+            refresh_main()
+        else:
+            high_risk = [item["message"] for item in result["issues"] if item["severity"] == "high"]
+            show_toast("；".join(high_risk) or "核验未通过", "warning")
+    except Exception as exc:
+        show_toast(str(exc), "error")
+
+
+def _show_risk_dialog(ledger_id: int, invoice_id: int):
+    try:
+        result = InvoiceService.analyze(ledger_id, int(invoice_id))
+    except Exception as exc:
+        show_toast(str(exc), "error")
+        return
+
+    level_label, level_color = _RISK_META[result["risk_level"]]
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[580px] max-w-full"):
+        with ui.card_section().classes("row items-center justify-between"):
+            ui.label("发票风险分析").classes("text-lg font-bold")
+            ui.badge(f"{level_label} · {result['risk_score']} 分", color=level_color)
+        with ui.card_section().classes("gap-2"):
+            ui.label(result["summary"]).classes("text-sm text-grey-7")
+            if result["issues"]:
+                for item in result["issues"]:
+                    _, color = _RISK_META.get(item["severity"], ("", "grey"))
+                    with ui.row().classes("w-full items-start gap-2 no-wrap"):
+                        ui.icon("error_outline", color=color).classes("mt-1")
+                        with ui.column().classes("gap-0"):
+                            ui.label(item["message"]).classes("text-sm")
+                            ui.label(item["code"]).classes("text-xs text-grey-5")
+            else:
+                ui.label("号码、日期、金额、税额和重复入账规则均通过检查。")
+        with ui.card_section().classes("row justify-end"):
+            ui.button("关闭", on_click=dialog.close).props("flat")
+    dialog.open()
+
+
+def _show_generate_voucher_dialog(ledger_id: int, invoice_id: int):
+    invoice = InvoiceService.get(ledger_id, int(invoice_id))
+    if not invoice:
+        show_toast("发票不存在", "error")
+        return
+
+    accounts = AccountService.get_all(ledger_id) or []
+    account_names = {
+        str(account.get("code")): account.get("name") or str(account.get("code"))
+        for account in accounts
+        if account.get("code")
+    }
+    defaults = (
+        ("6602", "管理费用", "2202", "应付账款")
+        if invoice.get("invoice_type") == "input"
+        else ("6001", "主营业务收入", "1122", "应收账款")
+    )
+    primary_code, primary_name, settlement_code, settlement_name = defaults
+    account_names.setdefault(primary_code, primary_name)
+    account_names.setdefault(settlement_code, settlement_name)
+    account_options = {code: f"{code} {name}" for code, name in sorted(account_names.items())}
+
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[560px] max-w-full"):
+        with ui.card_section():
+            ui.label("由发票生成凭证").classes("text-lg font-bold")
+            ui.label(f"发票号码：{invoice.get('invoice_no')}").classes("text-sm text-grey-7")
+        with ui.card_section().classes("gap-3"):
+            primary = ui.select(
+                options=account_options,
+                value=primary_code,
+                label="费用/收入科目",
+            ).props("outlined dense use-input input-debounce=0").classes("w-full")
+            settlement = ui.select(
+                options=account_options,
+                value=settlement_code,
+                label="结算科目",
+            ).props("outlined dense use-input input-debounce=0").classes("w-full")
+            deductible = ui.checkbox(
+                "进项税可抵扣",
+                value=invoice.get("invoice_type") == "input",
+            )
+            if invoice.get("invoice_type") != "input":
+                deductible.set_visibility(False)
+            ui.label("系统将按进销项方向自动拆分不含税金额、进项/销项税额和价税合计，并生成草稿凭证。") \
+                .classes("text-xs text-grey-6")
+        with ui.card_section().classes("row justify-end gap-2"):
+            ui.button("取消", on_click=dialog.close).props("flat")
+            ui.button(
+                "生成草稿凭证",
+                color="primary",
+                on_click=lambda: _do_generate_voucher(
+                    dialog,
+                    ledger_id,
+                    int(invoice_id),
+                    primary.value,
+                    settlement.value,
+                    account_names,
+                    bool(deductible.value),
+                ),
+            )
+    dialog.open()
+
+
+def _do_generate_voucher(
+    dialog,
+    ledger_id,
+    invoice_id,
+    primary_code,
+    settlement_code,
+    account_names,
+    deductible_tax,
+):
+    try:
+        result = InvoiceService.generate_voucher(
+            ledger_id,
+            invoice_id,
+            primary_account_code=primary_code,
+            primary_account_name=account_names.get(primary_code, primary_code),
+            settlement_account_code=settlement_code,
+            settlement_account_name=account_names.get(settlement_code, settlement_code),
+            deductible_tax=deductible_tax,
+        )
+        show_toast(f"草稿凭证 {result['voucher_no']} 已生成并关联", "success")
+        dialog.close()
+        refresh_main()
+    except Exception as exc:
+        show_toast(str(exc), "error")
 
 
 def _show_add_invoice_dialog(ledger_id: int):
-    """手动录入发票对话框"""
-    d = ui.dialog()
-    with d, ui.card().classes("w-[520px]"):
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[620px] max-w-full"):
         with ui.card_section():
-            ui.label("➕ 录入发票").classes("text-lg font-bold")
+            ui.label("录入发票").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2"):
-            with ui.row().classes("gap-2"):
-                inv_type = ui.select(options={"input": "进项发票", "output": "销项发票"}, value="input", label="发票类型").props("outlined dense").classes("w-40")
-                inv_no = ui.input("发票号码", placeholder="请输入发票号码").props("outlined dense").classes("flex-1")
-            inv_date = ui.input("开票日期", placeholder="YYYY-MM-DD").props("outlined dense").classes("w-full")
-            seller = ui.input("销售方名称").props("outlined dense").classes("w-full")
-            seller_tax = ui.input("销售方税号").props("outlined dense").classes("w-full")
-            with ui.row().classes("gap-2"):
-                amount = ui.number(label="金额", value=0, format="%.2f").props("outlined dense").classes("flex-1")
+            with ui.row().classes("w-full gap-2"):
+                invoice_type = ui.select(
+                    options={"input": "进项发票", "output": "销项发票"},
+                    value="input",
+                    label="发票类型",
+                ).props("outlined dense").classes("w-40")
+                invoice_code = ui.input("发票代码", placeholder="选填").props("outlined dense").classes("flex-1")
+                invoice_no = ui.input("发票号码").props("outlined dense").classes("flex-1")
+            invoice_date = ui.input("开票日期", placeholder="YYYY-MM-DD").props("outlined dense").classes("w-full")
+            with ui.row().classes("w-full gap-2"):
+                seller = ui.input("销售方名称").props("outlined dense").classes("flex-1")
+                seller_tax_no = ui.input("销售方税号").props("outlined dense").classes("flex-1")
+            with ui.row().classes("w-full gap-2"):
+                buyer = ui.input("购买方名称").props("outlined dense").classes("flex-1")
+                buyer_tax_no = ui.input("购买方税号").props("outlined dense").classes("flex-1")
+            with ui.row().classes("w-full gap-2"):
+                amount = ui.number(label="不含税金额", value=0, format="%.2f").props("outlined dense").classes("flex-1")
                 tax_amount = ui.number(label="税额", value=0, format="%.2f").props("outlined dense").classes("flex-1")
                 total = ui.number(label="价税合计", value=0, format="%.2f").props("outlined dense").classes("flex-1")
             remark = ui.input("备注", placeholder="选填").props("outlined dense").classes("w-full")
-        with ui.card_section():
-            with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("✅ 保存", color="primary", on_click=lambda: _do_add_invoice(
-                    d, ledger_id, inv_type.value, inv_no.value,
-                    inv_date.value, seller.value, seller_tax.value,
-                    float(amount.value if amount.value is not None else 0),
-                    float(tax_amount.value if tax_amount.value is not None else 0),
-                    float(total.value if total.value is not None else 0),
-                    remark.value or ""
-                ))
-    d.open()
+        with ui.card_section().classes("row justify-end gap-2"):
+            ui.button("取消", on_click=dialog.close).props("flat")
+            ui.button(
+                "保存",
+                color="primary",
+                on_click=lambda: _do_add_invoice(
+                    dialog,
+                    ledger_id,
+                    invoice_type.value,
+                    invoice_code.value,
+                    invoice_no.value,
+                    invoice_date.value,
+                    seller.value,
+                    seller_tax_no.value,
+                    buyer.value,
+                    buyer_tax_no.value,
+                    amount.value,
+                    tax_amount.value,
+                    total.value,
+                    remark.value,
+                ),
+            )
+    dialog.open()
 
 
-def _do_add_invoice(d, ledger_id, inv_type, inv_no, inv_date, seller, seller_tax, amount, tax, total, remark):
-    if not inv_no:
-        show_toast("请输入发票号码", "warning")
-        return
+def _do_add_invoice(
+    dialog,
+    ledger_id,
+    invoice_type,
+    invoice_code,
+    invoice_no,
+    invoice_date,
+    seller,
+    seller_tax_no,
+    buyer,
+    buyer_tax_no,
+    amount,
+    tax,
+    total,
+    remark,
+):
     try:
-        ReportService.add_invoice(ledger_id, inv_type, inv_no,
-                    invoice_date=inv_date or None, seller_name=seller or "",
-                    seller_tax_no=seller_tax or "", total_amount=amount,
-                    tax_amount=tax, total_with_tax=total, remark=remark)
-        show_toast(f"✅ 发票 {inv_no} 录入成功", "success")
-        d.close()
+        InvoiceService.create(
+            ledger_id,
+            invoice_type=invoice_type,
+            invoice_no=invoice_no,
+            invoice_code=invoice_code,
+            invoice_date=invoice_date,
+            seller_name=seller or "",
+            seller_tax_no=seller_tax_no or "",
+            buyer_name=buyer or "",
+            buyer_tax_no=buyer_tax_no or "",
+            total_amount=float(amount if amount is not None else 0),
+            tax_amount=float(tax if tax is not None else 0),
+            total_with_tax=float(total if total is not None else 0),
+            remark=remark or "",
+        )
+        show_toast(f"发票 {invoice_no} 录入成功", "success")
+        dialog.close()
         refresh_main()
-    except Exception as e:
-        show_toast(f"❌ {e}", "error")
+    except Exception as exc:
+        show_toast(str(exc), "error")
 
 
 def _show_ocr_dialog(ledger_id: int):
-    """OCR识别发票对话框（预留接口）"""
-    d = ui.dialog()
-    with d, ui.card().classes("w-[480px]"):
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[480px] max-w-full"):
         with ui.card_section():
-            ui.label("📷 OCR识别发票").classes("text-lg font-bold")
+            ui.label("OCR识别发票").classes("text-lg font-bold")
         with ui.card_section().classes("gap-3"):
-            ui.label("上传发票图片或PDF，系统自动识别发票信息").classes("text-sm").style("color:var(--c-text-secondary)")
-            ui.upload(label="选择文件", on_upload=lambda e: _do_ocr_upload(d, ledger_id, e)).props("accept=.jpg,.jpeg,.png,.pdf").classes("w-full")
+            ui.label("上传发票图片或 PDF，系统读取后进入本地核验流程。") \
+                .classes("text-sm").style("color:var(--c-text-secondary)")
+            ui.upload(
+                label="选择文件",
+                on_upload=lambda event: _do_ocr_upload(dialog, ledger_id, event),
+            ).props("accept=.jpg,.jpeg,.png,.pdf").classes("w-full")
             ui.separator()
-            ui.label("💡 支持的发票类型").classes("text-sm font-semibold")
-            with ui.column().classes("gap-1"):
-                ui.label("• 增值税专用发票").classes("text-xs").style("color:var(--c-text-muted)")
-                ui.label("• 增值税普通发票").classes("text-xs").style("color:var(--c-text-muted)")
-                ui.label("• 电子发票").classes("text-xs").style("color:var(--c-text-muted)")
-                ui.label("• 机动车销售统一发票").classes("text-xs").style("color:var(--c-text-muted)")
-        with ui.card_section():
-            with ui.row().classes("justify-end"):
-                ui.button("关闭", on_click=d.close)
-    d.open()
+            ui.label("支持增值税专票、普票、电子发票和机动车销售统一发票。") \
+                .classes("text-xs").style("color:var(--c-text-muted)")
+        with ui.card_section().classes("row justify-end"):
+            ui.button("关闭", on_click=dialog.close).props("flat")
+    dialog.open()
 
 
-def _do_ocr_upload(d, ledger_id, upload_event):
-    """处理OCR上传（预留）"""
-    result = ReportService.ocr_recognize_invoice(upload_event.name)
+def _do_ocr_upload(dialog, ledger_id, upload_event):
+    result = ReportService.ocr_recognize_invoice(upload_event.file.name)
     if result.get("status") == "mock":
-        show_toast(f"📷 {result['message']}", "info")
+        show_toast(result["message"], "info")
     else:
-        show_toast("✅ OCR识别成功", "success")
-    d.close()
+        show_toast("OCR识别成功", "success")
+    dialog.close()
     refresh_main()

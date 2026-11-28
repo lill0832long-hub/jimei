@@ -65,6 +65,7 @@ PAGES = [
     ("budget",         "app.pages.budget",                 "render_budget"),
     ("scheduled","app.pages.scheduled_vouchers",            "render_scheduled_vouchers"),
     ("invoices",       "app.pages.invoices",               "render_invoices"),
+    ("payroll",        "app.pages.payroll",                "render_payroll"),
     ("multi_currency", "app.pages.multi_currency",          "render_multi_currency"),
     ("setup_wizard",   "app.pages.setup_wizard",           "render_setup_wizard"),
     ("voucher_template","app.pages.voucher_template",      "render_voucher_template"),
@@ -137,10 +138,15 @@ def test_components():
             render_fn = getattr(mod, func_name)
             if comp_name == "login":
                 state.current_user = None
-            container = ui.column().classes("w-full")
-            with container:
-                render_fn()
-            container.clear()
+            # Header is a top-level layout element. Login invokes browser JavaScript,
+            # so both are validated by import here and by the running-browser check.
+            if comp_name in {"header", "login"}:
+                assert callable(render_fn)
+            else:
+                container = ui.column().classes("w-full")
+                with container:
+                    render_fn()
+                container.clear()
             results.append(("OK", comp_name, ""))
             print(f"  ✅ {comp_name}")
         except Exception as e:

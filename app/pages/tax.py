@@ -19,8 +19,8 @@ def render_tax():
     year, month = state.selected_year, state.selected_month
 
     # ── 顶部：纳税人信息 + 税率配置 ──
-    with ui.row().classes("w-full gap-3"):
-        with ui.card().classes("flex-1"):
+    with ui.element("div").classes("panel-grid-2"):
+        with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                 SectionHeader("纳税人信息", icon="receipt", action=lambda: _save_tax_config(lid, tp_type.value, tp_rate.value), action_icon="保存")
             with ui.card_section().classes("py-2 px-3"):
@@ -35,7 +35,7 @@ def render_tax():
                         format="%.2f", step=0.01
                     ).props("outlined dense").classes("w-32")
 
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                 SectionHeader("税率设置", icon="percent", action=lambda: _show_add_rate_dialog(lid), action_icon="添加", action_color="blue")
             with ui.card_section().classes("py-2 px-3"):
@@ -54,23 +54,23 @@ def render_tax():
     # ── 中部：增值税汇总 + 申报表 ──
     summary = TaxService.get_summary(lid, year, month)
 
-    with ui.row().classes("w-full gap-3 mt-1"):
+    with ui.element("div").classes("kpi-grid-4 mt-2"):
         # 进项/销项/应纳税额 卡片
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-3 px-4"):
                 with ui.column().classes("items-center gap-1"):
                     ui.label("进项税额").classes("text-xs").style("color:var(--c-text-muted)")
                     ui.label(f"¥{summary.get('input_tax', 0):,.2f}").classes("text-xl font-bold").style("color:var(--c-primary)")
                     ui.label(f"{year}年{month}月").classes("text-xs").style("color:var(--c-text-muted)")
 
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-3 px-4"):
                 with ui.column().classes("items-center gap-1"):
                     ui.label("销项税额").classes("text-xs").style("color:var(--c-text-muted)")
                     ui.label(f"¥{summary.get('output_tax', 0):,.2f}").classes("text-xl font-bold").style("color:var(--c-danger)")
                     ui.label(f"{year}年{month}月").classes("text-xs").style("color:var(--c-text-muted)")
 
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-3 px-4"):
                 with ui.column().classes("items-center gap-1"):
                     payable = summary.get('tax_payable', 0)
@@ -80,7 +80,7 @@ def render_tax():
                     )
                     ui.label("销项 - 进项").classes("text-xs").style("color:var(--c-text-muted)")
 
-        with ui.card().classes("flex-1"):
+        with ui.card():
             with ui.card_section().classes("py-3 px-4"):
                 with ui.column().classes("items-center gap-1"):
                     ui.label("纳税人类型").classes("text-xs").style("color:var(--c-text-muted)")
@@ -88,7 +88,7 @@ def render_tax():
                     ui.label(f"默认税率 {(summary.get('default_rate', 0) or 0)*100:.0f}%").classes("text-xs").style("color:var(--c-text-muted)")
 
     # ── 下部：进项/销项明细 Tab ──
-    with ui.card().classes("w-full mt-1"):
+    with ui.card().classes("w-full mt-2"):
         with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
             ui.label("📋 税额明细").classes("text-sm font-semibold")
 
@@ -96,7 +96,7 @@ def render_tax():
             ui.tab("进项税额明细")
             ui.tab("销项税额明细")
 
-        with ui.tab_panels(tabs, value="进项税额明细"):
+        with ui.tab_panels(tabs, value="进项税额明细").classes("w-full"):
             with ui.tab_panel("进项税额明细"):
                 _render_tax_detail(lid, year, month, "input")
             with ui.tab_panel("销项税额明细"):

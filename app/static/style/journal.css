@@ -9,29 +9,33 @@
 }
 
 /* ============================================================
-   Voucher Form — 记账凭证表格（v5 传统凭证格式）
+   Voucher Form — 记账凭证表格（冷白纸质账页 × 银灰精线 × 正红印签）
    ============================================================ */
 
 /* ── 表格本体 ── */
 .vctable {
     width: 100%;
     border-collapse: collapse;
-    border: 2px solid #1a1a1a;
-    font-size: 14px;
+    border: 1px solid #CFD7E3;
+    background: #FFFFFF;
+    font-size: 13.5px;
     margin: 0;
     table-layout: fixed;
+    border-radius: 10px;
+    overflow: hidden;
 }
 
 /* ── 表头 ── */
 .vcth {
-    border: 1px solid #1a1a1a;
-    padding: 8px 6px;
-    background: #f5f0ea;
+    border: 1px solid #D8DFE9;
+    padding: 9px 8px;
+    background: #EEF1F6;
     font-weight: 700;
     text-align: center;
     white-space: nowrap;
-    font-size: 13px;
-    color: var(--c-text-primary);
+    font-size: 12.5px;
+    color: #3E4858;
+    letter-spacing: 0.02em;
 }
 .vcth-seq    { width: 44px; }
 .vcth-summary { width: 24%; }
@@ -42,14 +46,16 @@
 
 /* ── 单元格 ── */
 .vctd {
-    border: 1px solid #999;
-    padding: 2px 4px;
+    border: 1px solid #E3E8F0;
+    padding: 3px 6px;
     vertical-align: middle;
     font-size: 13px;
+    color: var(--c-text-primary);
 }
 .vctd-seq {
     text-align: center;
     color: var(--c-text-muted);
+    font-family: var(--font-mono);
     font-size: 12px;
 }
 .vctd-num {
@@ -59,22 +65,27 @@
     text-align: center;
 }
 
-/* ── 表格内输入框（去边框，融入单元格）── */
+/* ── 表格内输入框（去边框，融入冷白单元格）── */
 .vctd-inp {
     width: 100%;
     border: none !important;
     box-shadow: none !important;
     background: transparent !important;
-    padding: 4px 6px !important;
+    color: #121721 !important;
+    padding: 5px 6px !important;
     font-size: 13px !important;
     font-family: var(--font-stack) !important;
     outline: none !important;
     border-radius: 0 !important;
 }
+.vctd-inp::placeholder {
+    color: #9AA5B6;
+}
 .vctd-inp:focus {
-    outline: 2px solid var(--c-primary) !important;
-    outline-offset: -2px;
-    border-radius: 2px;
+    outline: 1.5px solid var(--c-primary) !important;
+    outline-offset: -1.5px;
+    background: rgba(200, 16, 46, 0.035) !important;
+    border-radius: 4px;
 }
 
 /* ── 表格内 select ── */
@@ -82,16 +93,22 @@
     width: 100%;
     border: none !important;
     background: transparent !important;
-    padding: 4px 2px !important;
+    color: #121721 !important;
+    padding: 5px 4px !important;
     font-size: 13px !important;
     font-family: var(--font-stack) !important;
     outline: none !important;
     cursor: pointer;
 }
+.vctd-sel option {
+    background: #FFFFFF;
+    color: #121721;
+}
 .vctd-sel:focus {
-    outline: 2px solid var(--c-primary) !important;
-    outline-offset: -2px;
-    border-radius: 2px;
+    outline: 1.5px solid var(--c-primary) !important;
+    outline-offset: -1.5px;
+    background: rgba(200, 16, 46, 0.035) !important;
+    border-radius: 4px;
 }
 
 /* ── 数字输入右对齐 ── */
@@ -120,7 +137,7 @@
 
 /* ── 行 hover ── */
 #vcBody tr:hover {
-    background: var(--c-primary-light) !important;
+    background: rgba(200, 16, 46, 0.035) !important;
 }
 #vcBody tr:hover .vctd-inp,
 #vcBody tr:hover .vctd-sel {
@@ -129,19 +146,20 @@
 
 /* ── 合计行 ── */
 .vctfoot-total {
-    background: #faf6f0;
+    background: #F4F6FA;
     font-weight: 700;
-    border-top: 2px solid #1a1a1a;
+    border-top: 1.5px solid rgba(200, 16, 46, 0.35);
 }
 .vctfoot-total .vctd {
-    border: 1px solid #1a1a1a;
-    padding: 8px 6px;
-    font-size: 14px;
+    border: 1px solid #D8DFE9;
+    padding: 8px 8px;
+    font-size: 13.5px;
+    color: #121721;
 }
 .vctfoot-label {
     text-align: right;
     padding-right: 12px !important;
-    color: var(--c-text-primary);
+    color: #3E4858;
 }
 
 /* ── 借贷平衡提示 ── */
@@ -184,7 +202,7 @@
 .vcheader {
     text-align: center;
     padding: 16px 20px 14px;
-    border-bottom: 2px solid #1a1a1a;
+    border-bottom: 2px solid #C8102E;
 }
 
 /* ── 凭证字选择框 ── */
@@ -211,7 +229,7 @@
 /* ── 元信息区域 ── */
 .vcsection-meta {
     padding: 10px 20px;
-    border-bottom: 1px solid #1a1a1a;
+    border-bottom: 1px solid var(--c-border);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -220,8 +238,8 @@
 /* ── 模板区域 ── */
 .vcsection-tpl {
     padding: 8px 20px;
-    background: var(--c-warning-light);
-    border-bottom: 1px solid #FDE68A;
+    background: rgba(245, 158, 11, 0.10);
+    border-bottom: 1px solid rgba(245, 158, 11, 0.25);
     display: flex;
     align-items: center;
     gap: 8px;
@@ -235,7 +253,7 @@
 /* ── 签章区域 ── */
 .vcsection-footer {
     padding: 12px 20px;
-    border-top: 1px solid #1a1a1a;
+    border-top: 1px solid var(--c-border);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -261,49 +279,71 @@
 .vc-vno-badge {
     background: var(--c-primary-light) !important;
     color: var(--c-primary) !important;
+    border: 1px solid rgba(200, 16, 46, 0.24);
+    font-family: var(--font-mono) !important;
 }
 
 /* ── 凭证号（对话框版）── */
 .vc-vno-text {
     font-size: 14px !important;
     font-weight: 700 !important;
-    font-family: Consolas, monospace !important;
-    color: #1a1a1a !important;
+    font-family: var(--font-mono) !important;
+    color: #C8102E !important;
 }
 
 /* ── 凭证大标题 ── */
 .vc-doc-title {
-    font-size: 24px !important;
-    font-weight: 900 !important;
-    letter-spacing: 8px !important;
-    color: #1a1a1a !important;
+    font-size: 22px !important;
+    font-weight: 800 !important;
+    letter-spacing: 6px !important;
+    color: #121721 !important;
     margin-bottom: 8px;
 }
 
 /* ── 字段标签 ── */
 .vc-field-label {
     font-size: 13px !important;
-    color: #333 !important;
+    color: var(--c-text-secondary) !important;
 }
 .vc-field-label-bold {
     font-weight: 600 !important;
-    color: #1a1a1a !important;
+    color: var(--c-text-primary) !important;
 }
 
 /* ── 模板区域 ── */
 .vc-tpl-icon {
-    color: #D97706 !important;
+    color: #B45309 !important;
 }
 .vc-tpl-label {
     font-size: 12px !important;
     font-weight: 600 !important;
-    color: #D97706 !important;
+    color: #B45309 !important;
 }
 
 /* ── 签章标签 ── */
 .vc-sign-label {
     font-size: 12px !important;
-    color: #666 !important;
+    color: var(--c-text-muted) !important;
+}
+
+/* ── 记账凭证右侧详情卡片平滑展开 + 紧凑分录表（Phase 3） ── */
+.voucher-detail-panel {
+    animation: voucherDetailReveal 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+    transform-origin: top center;
+}
+.voucher-detail-table th,
+.voucher-detail-table td {
+    padding: 6px 8px !important;
+    font-size: 12px !important;
+    white-space: nowrap;
+}
+.voucher-detail-table td:first-child {
+    white-space: normal;
+    word-break: break-all;
+}
+@keyframes voucherDetailReveal {
+    from { opacity: 0; transform: translateY(8px) scale(0.985); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 /* ── 底部操作按钮 ── */

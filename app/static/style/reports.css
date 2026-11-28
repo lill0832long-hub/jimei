@@ -348,15 +348,15 @@
 }
 
 .period-status-banner--closed {
-    background: #ecfdf5;
-    color: #059669;
-    border: 1px solid #a7f3d0;
+    background: rgba(15, 118, 110, 0.09);
+    color: #0F766E;
+    border: 1px solid rgba(15, 118, 110, 0.26);
 }
 
 .period-status-banner--open {
-    background: #fffbeb;
-    color: #d97706;
-    border: 1px solid #fde68a;
+    background: rgba(180, 83, 9, 0.08);
+    color: #B45309;
+    border: 1px solid rgba(180, 83, 9, 0.26);
 }
 
 /* ===== 检查清单 ===== */
@@ -386,13 +386,13 @@
 }
 
 .checklist__icon--pass {
-    background: #ecfdf5;
-    color: #059669;
+    background: rgba(15, 118, 110, 0.12);
+    color: #0F766E;
 }
 
 .checklist__icon--fail {
-    background: #fef2f2;
-    color: #dc2626;
+    background: rgba(200, 16, 46, 0.10);
+    color: #C8102E;
 }
 
 .checklist__text {
@@ -880,9 +880,9 @@
 }
 
 .tb-clean-row-total {
-    background: linear-gradient(90deg, #d4edda 0%, #c3e6cb 100%);
-    border-top: 3px solid #10b981;
-    border-bottom: 3px solid #10b981;
+    background: linear-gradient(90deg, rgba(16, 185, 129, 0.16) 0%, rgba(16, 185, 129, 0.08) 100%);
+    border-top: 2px solid rgba(16, 185, 129, 0.55);
+    border-bottom: 2px solid rgba(16, 185, 129, 0.55);
 }
 
 .tb-clean-td {
@@ -1959,70 +1959,84 @@
     }
 }
 
-/* ===== 左右网格布局 ===== */
+/* ===== 左右网格布局（深色金融终端适配，消除白底与暗字不可读） ===== */
 .tb-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
     width: 100%;
     align-items: start;
 }
 
 .tb-grid-card {
-    background: #fff;
-    border-radius: 12px;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-    border: 1px solid #e5e7eb;
+    background: var(--glass-bg) !important;
+    border-radius: 12px !important;
+    box-shadow: var(--shadow-md) !important;
+    border: 1px solid var(--glass-border) !important;
     overflow: hidden;
-    flex: 0 1 calc(50% - 8px);
-    min-width: 380px;
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100%;
+    min-width: 0;
 }
 
 .tb-grid-card__header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 16px;
-    background: #f9fafb;
-    border-bottom: 1px solid #e5e7eb;
+    width: 100%;
+    padding: 12px 16px;
+    background: #EEF1F6 !important;
+    border-bottom: 1px solid #D8DFE9 !important;
 }
 
 .tb-grid-card__title {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
-    color: #1f2937;
+    color: var(--c-text-primary) !important;
 }
 
 .tb-grid-card__count {
-    font-size: 12px;
-    color: #6b7280;
-    background: #e5e7eb;
+    font-size: 11px;
+    color: #525E70 !important;
+    background: #E2E7F0 !important;
     padding: 2px 8px;
-    border-radius: 10px;
+    border-radius: 999px;
 }
 
 .tb-grid-card__balance {
+    font-family: var(--font-mono);
     font-size: 13px;
-    font-weight: 600;
-    color: #4f46e5;
+    font-weight: 700;
+    color: #C8102E !important;
+    font-variant-numeric: tabular-nums;
 }
 
 .tb-grid-card__content {
     padding: 0;
-    max-height: 400px;
+    width: 100%;
+    max-height: 420px;
     overflow-y: auto;
+    overflow-x: auto;
 }
 
 /* 紧凑表格 */
 .tb-compact-table {
     width: 100%;
-    border-collapse: collapse; table-layout: auto;
-    font-size: 13px;
+    border-collapse: collapse;
+    table-layout: auto;
+    font-size: 12px;
 }
 
 .tb-compact-th {
-    padding: 6px 8px; text-align: left; font-weight: 600; font-size: 11px; color: #4b5563; background: #f3f4f6;
-    border-bottom: 1px solid #e5e7eb;
+    padding: 7px 5px;
+    text-align: left;
+    font-weight: 600;
+    font-size: 11px;
+    color: #4B5565 !important;
+    background: #F4F6FA !important;
+    border-bottom: 1px solid #D8DFE9 !important;
+    white-space: nowrap;
     position: sticky;
     top: 0;
     z-index: 1;
@@ -2033,36 +2047,54 @@
 }
 
 .tb-compact-row {
-    border-bottom: 1px solid #f3f4f6;
+    border-bottom: 1px solid var(--c-border-light) !important;
     transition: background 0.15s ease;
 }
 
 .tb-compact-row:hover {
-    background: #f9fafb;
+    background: rgba(200, 16, 46, 0.038) !important;
 }
 
 .tb-compact-row-subtotal {
-    background: #f0fdf4;
-    border-top: 2px solid #bbf7d0;
+    background: rgba(200, 16, 46, 0.045) !important;
+    border-top: 1px solid rgba(200, 16, 46, 0.24) !important;
 }
 
 .tb-compact-td {
-    padding: 5px 8px;
-    color: #1f2937;
+    padding: 6px 5px;
+    color: #1F2633 !important;
 }
 
-.tb-compact-td-code { font-family: 'Consolas', monospace; font-size: 11px; color: #6b7280; white-space: nowrap; }
+.tb-compact-td-code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #6B778C !important;
+    white-space: nowrap;
+}
 
-.tb-compact-td-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+.tb-compact-td-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 96px;
+    color: #121721 !important;
+    font-weight: 500;
+}
 
-.tb-compact-td-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tb-compact-td-num {
+    text-align: right;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    font-size: 11.5px;
+}
 
 .tb-td-debit {
-    color: #ef4444;
+    color: #C8102E !important;
 }
 
 .tb-td-credit {
-    color: #3b82f6;
+    color: #334155 !important;
 }
 
 /* 合计行 */
@@ -2070,17 +2102,21 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 16px 20px;
-    background: #fff;
+    width: 100%;
+    padding: 14px 20px;
+    background: #EEF1F6 !important;
+    border: 1px solid #D5DCE6 !important;
+    color: var(--c-text-primary) !important;
+    font-family: var(--font-mono);
     border-radius: 12px;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-    margin-top: 16px;
+    box-shadow: var(--shadow-sm);
+    margin-top: 14px;
 }
 
-/* 响应式 */
-@media (max-width: 1200px) {
+/* 响应式：<=1340px 单列展示，避免 6 列试算表在 1280px 视口裁切「期末」列 */
+@media (max-width: 1340px) {
     .tb-grid {
-        grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+        grid-template-columns: 1fr;
     }
 }
 
@@ -2369,4 +2405,71 @@
     .bs-layout {
         grid-template-columns: 1fr;
     }
+}
+
+/* ===== Phase 1 曜石金融终端兜底：统一清除历史 .lemon-* / .rc-* 浅色泄漏 ===== */
+.lemon-layout,
+.lemon-content,
+.rc-layout,
+.rc-main {
+    background: transparent !important;
+    color: var(--c-text-primary) !important;
+}
+.lemon-sidebar,
+.lemon-toolbar,
+.lemon-card,
+.rc-nav,
+.rc-toolbar,
+.rc-card {
+    background: var(--glass-bg) !important;
+    border-color: var(--glass-border) !important;
+    color: var(--c-text-primary) !important;
+}
+.lemon-card__footer,
+.rc-card__footer {
+    background: #F4F6FA !important;
+    border-top-color: var(--c-border-light) !important;
+}
+.lemon-sidebar__title,
+.lemon-toolbar__title,
+.lemon-category__title,
+.lemon-card__title,
+.rc-nav__title,
+.rc-toolbar__title,
+.rc-category__title,
+.rc-card__title {
+    color: var(--c-text-primary) !important;
+}
+.lemon-sidebar__subtitle,
+.lemon-toolbar__hint,
+.lemon-card__desc,
+.rc-nav__subtitle,
+.rc-toolbar__hint,
+.rc-card__desc {
+    color: var(--c-text-secondary) !important;
+}
+.lemon-sidebar__item,
+.rc-nav__item {
+    color: var(--c-text-secondary) !important;
+}
+.lemon-sidebar__item:hover,
+.rc-nav__item:hover {
+    background: var(--c-bg-hover) !important;
+    color: var(--c-text-primary) !important;
+}
+.lemon-sidebar__item--active,
+.rc-nav__item--active {
+    background: var(--c-primary-light) !important;
+    color: var(--c-primary) !important;
+}
+.lemon-card__icon,
+.rc-card__icon {
+    background: var(--c-primary-light) !important;
+    color: var(--c-primary) !important;
+}
+.lemon-card__action,
+.lemon-card__arrow,
+.rc-card__action,
+.rc-card__arrow {
+    color: var(--c-primary) !important;
 }

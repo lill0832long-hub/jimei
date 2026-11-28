@@ -1,130 +1,150 @@
 /* ============================================================
-   Design Tokens — AI财务系统「量子」主题
-   深空蓝 + 量子紫 + 玻璃拟态 + 数据流光
+   Design Tokens — AI 财务系统「瑞士私行 · 冷白 × 银灰 × 正红」主题
+   Cool Porcelain White + Brushed Platinum Silver + Swiss Crimson
+   90% 冷白与铂银留白 · 8% 精钢灰与深墨结构 · 2% 仪式感正红锚点
    ============================================================ */
 
 :root {
-    /* ── 字体 ── */
-    --font-stack: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
-                  "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
-    --font-mono: "JetBrains Mono", "SF Mono", "Consolas", "Monaco", monospace;
+    /* ── 三轨字体架构（私行典雅思源宋体菜单 + 微软雅黑加粗标题 + 金融等宽数据） ── */
+    --font-stack:      "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+                       "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
+    --font-display:    "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    --font-serif-menu: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", "宋体", serif;
+    --font-mono:       "JetBrains Mono", "SF Mono", "Consolas", "Monaco", monospace;
 
-    /* ── 全局色板（量子紫系） ── */
-    --c-primary:       #7C3AED;   /* 量子紫 — 主色调 */
-    --c-primary-light: rgba(124,58,237,0.12);   /* 浅紫 — 背景高亮 */
-    --c-primary-hover: #6D28D9;   /* 深紫 — 悬停态 */
-    --c-primary-glow:  rgba(124,58,237,0.25);   /* 紫色辉光 */
-    --c-success:       #10B981;   /* 翡翠绿 */
-    --c-success-light: rgba(16,185,129,0.12);
-    --c-danger:        #EF4444;   /* 警示红 */
-    --c-danger-light:  rgba(239,68,68,0.12);
-    --c-warning:       #F59E0B;   /* 琥珀黄 */
-    --c-warning-light: rgba(245,158,11,0.12);
-    --c-info:          #3B82F6;   /* 电光蓝 */
-    --c-info-light:    rgba(59,130,246,0.12);
+    /* ── 全局色板（瑞银正红 / 深松石绿 / 沉稳琥珀 / 精钢银灰） ── */
+    --c-primary:       #C8102E;                   /* 瑞士正红主锚点（端正高贵、零荧光） */
+    --c-primary-deep:  #A40B24;                   /* 漆面深正红（实底按钮 / 强焦点） */
+    --c-primary-light: rgba(200, 16, 46, 0.075);  /* 极淡朱砂丝雾底 */
+    --c-primary-hover: #B00D26;
+    --c-primary-glow:  rgba(200, 16, 46, 0.24);
+    --c-success:       #0F766E;                   /* 克制深松石绿（正收益 / 已过账） */
+    --c-success-light: rgba(15, 118, 110, 0.09);
+    --c-danger:        #C8102E;                   /* 正红警示 / 冲销 / 下降 */
+    --c-danger-light:  rgba(200, 16, 46, 0.08);
+    --c-warning:       #B45309;                   /* 沉稳琥珀褐（草稿 / 提醒） */
+    --c-warning-light: rgba(180, 83, 9, 0.09);
+    --c-info:          #475569;                   /* 冷钛银灰信息色 */
+    --c-info-light:    rgba(71, 85, 105, 0.09);
 
-    /* ── 页面背景（深空蓝黑） ── */
-    --c-bg-page:       #0A0E1A;   /* 深空蓝黑 — 页面背景 */
-    --c-bg-card:       rgba(255,255,255,0.04);   /* 玻璃卡片背景 */
-    --c-bg-card-solid: rgba(15,18,35,0.85);      /* 不透明卡片备选 */
-    --c-bg-hover:      rgba(255,255,255,0.06);   /* 悬停背景 */
-    --c-bg-elevated:   rgba(255,255,255,0.08);   /* 抬升层 */
-    --c-border:        rgba(255,255,255,0.08);   /* 主边框 */
-    --c-border-light:  rgba(255,255,255,0.04);   /* 淡边框 */
-    --c-border-glow:   rgba(124,58,237,0.30);    /* 紫色发光边框 */
-    --c-text-primary:  #E8E4F0;   /* 浅紫白 — 主文本 */
-    --c-text-secondary:#9B92AC;   /* 中灰紫 — 副文本 */
-    --c-text-muted:    #5E5674;   /* 暗灰紫 — 弱化文本 */
-    --c-text-inverse:  #0A0E1A;   /* 深色 — 浅色底上的文字 */
+    /* ── 页面与表面色阶（冷白瓷釉 → 银雾画布 → 拉丝铂银） ── */
+    --c-bg:            #F3F5F8;                   /* 冷白微银建筑画布 */
+    --c-bg-page:       #F3F5F8;
+    --c-bg-muted:      #ECEFF4;                   /* 拉丝银灰辅表面 */
+    --c-bg-subtotal:   rgba(200, 16, 46, 0.045);  /* 小计行轻红微雾 */
+    --c-bg-total:      rgba(15, 23, 42, 0.055);   /* 合计行精钢银灰 */
+    --c-bg-card:       rgba(255, 255, 255, 0.94); /* 瓷釉冷白卡片 */
+    --c-bg-card-solid: #FFFFFF;
+    --c-bg-hover:      rgba(15, 23, 42, 0.042);
+    --c-bg-elevated:   #FFFFFF;
+    --c-border:        #D8DFE9;                   /* 精钢银灰标准边框 */
+    --c-border-light:  #E6EBF2;                   /* 极细银灰发丝线 */
+    --c-border-glow:   rgba(200, 16, 46, 0.30);   /* 正红聚焦细边 */
+    --c-text-primary:  #121721;                   /* 深曜石墨黑（高可读油墨主文） */
+    --c-text-secondary:#525E70;                   /* 冷钢银灰（次级文案与表头） */
+    --c-text-muted:    #8C97A8;                   /* 雾银灰（小数降阶与弱提示） */
+    --c-text-inverse:  #FFFFFF;
 
-    /* ── 阴影（冷色辉光） ── */
-    --shadow-sm:  0 1px 3px rgba(0,0,0,0.3), 0 0 1px rgba(124,58,237,0.1);
-    --shadow-md:  0 4px 12px rgba(0,0,0,0.4), 0 0 1px rgba(124,58,237,0.15);
-    --shadow-lg:  0 8px 32px rgba(0,0,0,0.5), 0 0 2px rgba(124,58,237,0.2);
-    --shadow-glow: 0 0 20px rgba(124,58,237,0.15), 0 0 60px rgba(124,58,237,0.05);
+    /* ── 阴影（通透冷银漫反射，零浑浊黑灰） ── */
+    --shadow-sm:   0 1px 2px rgba(15, 23, 42, 0.045), 0 2px 6px rgba(15, 23, 42, 0.03);
+    --shadow-md:   0 2px 6px rgba(15, 23, 42, 0.045), 0 10px 26px rgba(15, 23, 42, 0.05);
+    --shadow-lg:   0 8px 24px rgba(15, 23, 42, 0.08), 0 20px 48px rgba(15, 23, 42, 0.07);
+    --shadow-glow: 0 4px 18px rgba(200, 16, 46, 0.14), 0 1px 4px rgba(15, 23, 42, 0.05);
 
     /* ── 圆角 ── */
     --radius-sm: 8px;
     --radius-md: 12px;
-    --radius-lg: 16px;
-    --radius-xl: 20px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
 
     /* ── 过渡 ── */
-    --transition-fast: 0.15s ease;
-    --transition-base: 0.25s cubic-bezier(0.4,0,0.2,1);
-    --transition-slow: 0.35s cubic-bezier(0.4,0,0.2,1);
+    --transition-fast: 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+    --transition-base: 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    --transition-slow: 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 
-    /* ── 玻璃拟态 ── */
-    --glass-bg:          rgba(255,255,255,0.04);
-    --glass-bg-medium:   rgba(255,255,255,0.07);
-    --glass-bg-deep:     rgba(255,255,255,0.10);
-    --glass-border:      rgba(255,255,255,0.10);
-    --glass-blur:        12px;
+    /* ── 瓷白磨砂玻璃拟态 ── */
+    --glass-bg:          rgba(255, 255, 255, 0.94);
+    --glass-bg-medium:   rgba(255, 255, 255, 0.97);
+    --glass-bg-deep:     #FFFFFF;
+    --glass-border:      #E0E5EE;
+    --glass-rim:         rgba(255, 255, 255, 0.92);
+    --glass-blur:        14px;
     --glass-blur-heavy:  20px;
 
-    /* ── 侧边栏专属（量子深色） ── */
-    --sidebar-bg:           #0D1117;   /* 深蓝黑 — 侧边栏背景 */
-    --sidebar-bg-hover:     rgba(124,58,237,0.08);
-    --sidebar-bg-active:    rgba(124,58,237,0.15);
-    --sidebar-accent:       #A78BFA;   /* 亮紫 — 强调色 */
-    --sidebar-accent-light: #C4B5FD;   /* 浅紫 — 选中态文字 */
-    --sidebar-accent-glow:  rgba(124,58,237,0.25);
-    --sidebar-text-primary:  rgba(232,228,240,0.90);
-    --sidebar-text-secondary:rgba(232,228,240,0.50);
-    --sidebar-text-muted:    rgba(232,228,240,0.28);
-    --sidebar-text-disabled: rgba(232,228,240,0.15);
-    --sidebar-divider:       rgba(255,255,255,0.06);
-    --sidebar-logo-text:     #E8E4F0;
-    --sidebar-logo-icon:     #A78BFA;
-    --sidebar-width:         260px;
-    --sidebar-width-collapsed: 64px;
-    --sidebar-logo-h:        60px;
-    --sidebar-group-h:       40px;
-    --sidebar-item-h:        42px;
+    /* ── 侧边栏专属（拉丝铂银灰） ── */
+    --sidebar-bg:             #ECEFF4;
+    --sidebar-bg-hover:       rgba(255, 255, 255, 0.62);
+    --sidebar-bg-active:      #FFFFFF;
+    --sidebar-accent:         #C8102E;
+    --sidebar-accent-light:   rgba(200, 16, 46, 0.08);
+    --sidebar-accent-glow:    rgba(200, 16, 46, 0.22);
+    --sidebar-text-primary:   #1F2633;
+    --sidebar-text-secondary: #5B6678;
+    --sidebar-text-muted:     #8A95A6;
+    --sidebar-text-disabled:  #B6C0CE;
+    --sidebar-divider:        #D6DCE6;
+    --sidebar-logo-text:      #121721;
+    --sidebar-logo-icon:      #C8102E;
+    --sidebar-width:          224px;
+    --sidebar-width-collapsed: 60px;
+    --sidebar-logo-h:         52px;
+    --sidebar-group-h:        32px;
+    --sidebar-item-h:         36px;
 
-    /* ── 顶部栏专属（深色玻璃） ── */
-    --header-bg:             rgba(13,17,23,0.80);
-    --header-bg-scrolled:    rgba(13,17,23,0.95);
-    --header-border:         rgba(255,255,255,0.06);
-    --header-shadow:         0 2px 16px rgba(0,0,0,0.4);
-    --header-text-primary:   #E8E4F0;
-    --header-text-secondary: #9B92AC;
-    --header-text-muted:     #5E5674;
-    --header-accent:         #A78BFA;
-    --header-h:              64px;
-    --header-padding-x:      24px;
+    /* ── 顶部栏专属（磨砂冷白玻璃） ── */
+    --header-bg:             rgba(255, 255, 255, 0.90);
+    --header-bg-scrolled:    rgba(255, 255, 255, 0.97);
+    --header-border:         #DCE2EB;
+    --header-shadow:         0 2px 14px rgba(15, 23, 42, 0.055);
+    --header-text-primary:   #121721;
+    --header-text-secondary: #525E70;
+    --header-text-muted:     #8894A5;
+    --header-accent:         #C8102E;
+    --header-h:              60px;
+    --header-padding-x:      20px;
 
-    /* ── 渐变色 ── */
-    --gradient-primary:  linear-gradient(135deg, #7C3AED 0%, #A78BFA 100%);
-    --gradient-success:  linear-gradient(135deg, #10B981 0%, #34D399 100%);
-    --gradient-danger:   linear-gradient(135deg, #EF4444 0%, #F87171 100%);
-    --gradient-sidebar:  linear-gradient(180deg, #0D1117 0%, #111827 100%);
-    --gradient-header:   linear-gradient(90deg, rgba(124,58,237,0.06) 0%, transparent 100%);
-    --gradient-space:    linear-gradient(135deg, #0A0E1A 0%, #111827 50%, #0F172A 100%);
-    --gradient-glow:     radial-gradient(ellipse at 50% 0%, rgba(124,58,237,0.15) 0%, transparent 60%);
+    /* ── 渐变色（瑞银漆面正红 / 拉丝铂银 / 冷白建筑光雾） ── */
+    --gradient-primary:  linear-gradient(135deg, #D21232 0%, #A90B24 100%);
+    --gradient-success:  linear-gradient(135deg, #0F766E 0%, #14B8A6 100%);
+    --gradient-danger:   linear-gradient(135deg, #C8102E 0%, #9E0A22 100%);
+    --gradient-sidebar:  linear-gradient(180deg, #EDF0F5 0%, #E7EBF1 100%);
+    --gradient-header:   linear-gradient(90deg, rgba(200, 16, 46, 0.04) 0%, transparent 100%);
+    --gradient-space:    radial-gradient(ellipse 70% 45% at 18% -8%, rgba(255, 255, 255, 0.92), transparent 65%),
+                         radial-gradient(ellipse 46% 38% at 92% 90%, rgba(200, 16, 46, 0.03), transparent 65%),
+                         linear-gradient(165deg, #F6F8FB 0%, #F1F4F8 52%, #EDF0F5 100%);
+    --gradient-glow:     radial-gradient(ellipse at 50% 0%, rgba(200, 16, 46, 0.08) 0%, transparent 60%);
 
-    /* ── 增强阴影 ── */
-    --shadow-card:       0 2px 8px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.05);
-    --shadow-card-hover: 0 8px 32px rgba(0,0,0,0.4), 0 0 20px rgba(124,58,237,0.1);
-    --shadow-kpi:        0 2px 12px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.05);
-    --shadow-kpi-hover:  0 12px 40px rgba(0,0,0,0.4), 0 0 30px rgba(124,58,237,0.15);
-    --shadow-header:     0 4px 20px rgba(0,0,0,0.4);
+    /* ── 卡片与 KPI 阴影 ── */
+    --shadow-card:       0 1px 3px rgba(15, 23, 42, 0.04), 0 8px 22px rgba(15, 23, 42, 0.042), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --shadow-card-hover: 0 6px 20px rgba(15, 23, 42, 0.075), 0 0 0 1px rgba(200, 16, 46, 0.16), inset 0 1px 0 rgba(255, 255, 255, 1);
+    --shadow-kpi:        0 1px 3px rgba(15, 23, 42, 0.04), 0 8px 22px rgba(15, 23, 42, 0.045), inset 0 1px 0 rgba(255, 255, 255, 1);
+    --shadow-kpi-hover:  0 12px 30px rgba(15, 23, 42, 0.085), 0 0 0 1px rgba(200, 16, 46, 0.20), inset 0 1px 0 rgba(255, 255, 255, 1);
+    --shadow-header:     0 2px 14px rgba(15, 23, 42, 0.055);
 
-    /* ── 动画时间 ── */
+    /* ── 动画曲线 ── */
     --anim-bounce:       cubic-bezier(0.34, 1.56, 0.64, 1);
-    --anim-smooth:       cubic-bezier(0.4, 0, 0.2, 1);
-    --anim-elastic:      cubic-bezier(0.68, -0.55, 0.265, 1.55);
+    --anim-smooth:       cubic-bezier(0.22, 1, 0.36, 1);
+    --anim-elastic:      cubic-bezier(0.68, -0.45, 0.265, 1.45);
     --duration-fast:     0.15s;
-    --duration-normal:   0.3s;
-    --duration-slow:     0.5s;
+    --duration-normal:   0.28s;
+    --duration-slow:     0.45s;
 
     /* ── KPI 卡片 ── */
-    --kpi-radius:        16px;
-    --kpi-icon-size:     48px;
-    --kpi-value-size:    24px;
+    --kpi-radius:        14px;
+    --kpi-icon-size:     38px;
+    --kpi-value-size:    18.5px;
 
-    /* ── 数据流光效果 ── */
-    --flow-color:        rgba(124,58,237,0.3);
-    --flow-speed:        3s;
-    --particle-color:    rgba(167,139,250,0.6);
+    /* ── 流光与微动效 ── */
+    --flow-color:        rgba(200, 16, 46, 0.36);
+    --flow-speed:        6s;
+    --particle-color:    rgba(200, 16, 46, 0.55);
+
+    /* ── Quasar 主题色同步覆盖 ── */
+    --q-primary:         #C8102E;
+    --q-secondary:       #475569;
+    --q-accent:          #C8102E;
+    --q-positive:        #0F766E;
+    --q-negative:        #C8102E;
+    --q-warning:         #B45309;
+    --q-info:            #475569;
 }

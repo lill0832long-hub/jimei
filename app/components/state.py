@@ -1,81 +1,24 @@
-"""全局状态"""
+"""全局状态 — 按 NiceGUI Client 隔离的每标签页独立状态代理
+
+彻底修复多标签页/多客户端共享单一全局容器引用导致的「菜单栏点击无回应」问题：
+每个浏览器标签页（context.client.id）拥有独立的 State 实例（含各自独立的
+_sidebar_container / _tab_bar_container / _tab_contents / tabs / current_page / _navigate_timer），
+在测试或启动阶段（无 NiceGUI client 上下文）自动回退到进程级默认实例，保持 100% API 兼容。
+"""
+from collections import OrderedDict
 from datetime import datetime
 from app.services import LedgerService
+
 
 def _get_ledgers():
     return LedgerService.get_all()
 
+
 def _get_ledger(ledger_id):
     return LedgerService.get_by_id(ledger_id)
 
+
 class State:
-    current_page = "dashboard"  # 默认首页
-    selected_ledger_id = None
-    selected_year = datetime.now().year
-    selected_month = datetime.now().month
-
-    def _init_period(self):
-        """???????????"""
-        try:
-            import sqlite3, os
-            db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'finance_v2.db')
-            if not os.path.exists(db_path):
-                db_path = 'finance_v2.db'
-            conn = sqlite3.connect(db_path)
-            c = conn.cursor()
-            # ???????????
-            lid = self.selected_ledger_id or 1
-            c.execute(
-                "SELECT DISTINCT substr(v.date,1,4) as yr, substr(v.date,6,2) as mn "
-                "FROM vouchers v WHERE v.ledger_id=? AND v.status='posted' "
-                "ORDER BY yr DESC, mn DESC LIMIT 1",
-                (lid,)
-            )
-            row = c.fetchone()
-            if not row:
-                # ??????????????
-                c.execute("SELECT DISTINCT ledger_id FROM vouchers WHERE status='posted' ORDER BY ledger_id LIMIT 1")
-                alt = c.fetchone()
-                if alt:
-                    self.selected_ledger_id = alt[0]
-                    c.execute(
-                        "SELECT DISTINCT substr(v.date,1,4) as yr, substr(v.date,6,2) as mn "
-                        "FROM vouchers v WHERE v.ledger_id=? AND v.status='posted' "
-                        "ORDER BY yr DESC, mn DESC LIMIT 1",
-                        (alt[0],)
-                    )
-                    row = c.fetchone()
-            conn.close()
-            if row:
-                self.selected_year = int(row[0])
-                self.selected_month = int(row[1])
-        except Exception:
-            pass
-    selected_voucher_no = None
-    main_content = None
-    sidebar_content = None  # sidebar 容器（兼容旧引用）
-    current_user = None
-    sidebar_collapsed = False
-    sidebar_group_expanded = None  # 懒加载：首次 render_sidebar() 时初始化为 dict
-    _sidebar_container = None  # sidebar 容器引用（避免重复创建）
-    compare_months = 6  # 默认对比6个月
-    show_onboarding = True  # 新用户引导面板
-    onboarding_step = 0  # 当前引导步骤 (0=未开始, 1-5=引导中, 6=已完成)
-    _header_css_added = False  # header选择框CSS是否已注入
-    _dashboard_cache = None  # Dashboard 数据缓存 (bs, inc, recent_vouchers)
-    _dashboard_cache_key = None  # 缓存键 (lid, year, month)
-    dismissed_tips = set()  # 已关闭的功能提示集合
-    show_shortcut_help = False  # 快捷键帮助面板显示状态
-    recent_pages = []  # 最近访问的页面（最多3个）
-    voucher_status_filter = "all"  # 凭证状态筛选：all/draft/pending_review/posted/reversed
-    drill_down_account_code = None  # 报表钻取：目标科目编码（用于总账/明细账筛选）
-    drill_down_voucher_no = None    # 报表钻取：目标凭证号
-
-    # ── Tab 系统 ──
-    _tabs = None  # [{"key": "dashboard", "label": "仪表盘"}]
-    _active_tab_idx = 0  # 当前激活 tab 索引
-    _tab_bar_container = None  # tab 栏容器引用
-    _tab_contents = None  # tab 内容容器引用（ui.column）
     # 页面 key -> 中文标签映射（与 sidebar 菜单一致）
     _tab_labels = {
         "dashboard": "仪表盘",
@@ -101,6 +44,7 @@ class State:
         "budget": "预算管理",
         "scheduled_vouchers": "定时凭证",
         "invoices": "发票管理",
+        "payroll": "工资管理",
         "multi_currency": "多币种",
         "audit_log": "审计日志",
         "setup_wizard": "设置向导",
@@ -113,6 +57,72 @@ class State:
         "journal_form": "凭证录入",
     }
 
+    def __init__(self, base=None):
+        self.current_page = "dashboard"
+        self.selected_ledger_id = base.selected_ledger_id if base else None
+        self.selected_year = base.selected_year if base else datetime.now().year
+        self.selected_month = base.selected_month if base else datetime.now().month
+        self.selected_voucher_no = None
+        self.main_content = None
+        self.sidebar_content = None
+        self.current_user = None
+        self.sidebar_collapsed = False
+        self.sidebar_group_expanded = None
+        self._sidebar_container = None
+        self.compare_months = 6
+        self.show_onboarding = None  # None=自动（空账套展开、有凭证时收折为34px遥测带）
+        self.onboarding_step = 0
+        self._header_css_added = False
+        self._dashboard_cache = None
+        self._dashboard_cache_key = None
+        self.dismissed_tips = set()
+        self.show_shortcut_help = False
+        self.recent_pages = []
+        self.voucher_status_filter = "all"
+        self.drill_down_account_code = None
+        self.drill_down_voucher_no = None
+        self._tabs = None
+        self._active_tab_idx = 0
+        self._tab_bar_container = None
+        self._tab_contents = None
+        self._navigate_timer = None
+        self._loading_dialog = None
+
+    def _init_period(self):
+        """初始化默认账套与有已过账凭证的最新期间"""
+        try:
+            import sqlite3
+            from database.connection import DB_PATH
+            conn = sqlite3.connect(DB_PATH)
+            try:
+                c = conn.cursor()
+                lid = self.selected_ledger_id or 1
+                c.execute(
+                    "SELECT DISTINCT substr(v.date,1,4) as yr, substr(v.date,6,2) as mn "
+                    "FROM vouchers v WHERE v.ledger_id=? AND v.status='posted' "
+                    "ORDER BY yr DESC, mn DESC LIMIT 1",
+                    (lid,),
+                )
+                row = c.fetchone()
+                if not row:
+                    c.execute("SELECT DISTINCT ledger_id FROM vouchers WHERE status='posted' ORDER BY ledger_id LIMIT 1")
+                    alt = c.fetchone()
+                    if alt:
+                        self.selected_ledger_id = alt[0]
+                        c.execute(
+                            "SELECT DISTINCT substr(v.date,1,4) as yr, substr(v.date,6,2) as mn "
+                            "FROM vouchers v WHERE v.ledger_id=? AND v.status='posted' "
+                            "ORDER BY yr DESC, mn DESC LIMIT 1",
+                            (alt[0],),
+                        )
+                        row = c.fetchone()
+                if row:
+                    self.selected_year = int(row[0])
+                    self.selected_month = int(row[1])
+            finally:
+                conn.close()
+        except Exception:
+            pass
 
     # ── Tab 管理 ──
 
@@ -162,7 +172,56 @@ class State:
             self.selected_ledger_id = ledgers[0]["id"]
         return ledgers[0] if ledgers else None
 
-state = State()
+
+class _ClientStateProxy:
+    """按 NiceGUI context.client.id 路由读写到独立 State 实例，杜绝多标签页互相劫持。"""
+
+    _MAX_CLIENTS = 64
+
+    def __init__(self):
+        object.__setattr__(self, "_default", State())
+        object.__setattr__(self, "_clients", OrderedDict())
+
+    def _current(self) -> State:
+        cid = None
+        try:
+            # 必须直接读取 Slot.get_stack()，避免导入期访问 context.client 触发 NiceGUI script_mode
+            # 倒序扫描栈帧，防止容器 .clear() 同步清理当前子元素后栈顶 slot 失效
+            from nicegui.slot import Slot
+            stack = Slot.get_stack()
+            for slot in reversed(stack):
+                try:
+                    client = slot.parent.client
+                    cid = getattr(client, "id", None) if client is not None else None
+                    if cid:
+                        break
+                except Exception:
+                    continue
+        except Exception:
+            cid = None
+        if not cid:
+            return object.__getattribute__(self, "_default")
+
+        clients = object.__getattribute__(self, "_clients")
+        st = clients.get(cid)
+        if st is None:
+            default_st = object.__getattribute__(self, "_default")
+            st = State(base=default_st)
+            clients[cid] = st
+            while len(clients) > self._MAX_CLIENTS:
+                clients.popitem(last=False)
+        else:
+            clients.move_to_end(cid)
+        return st
+
+    def __getattr__(self, name):
+        return getattr(self._current(), name)
+
+    def __setattr__(self, name, value):
+        setattr(self._current(), name, value)
+
+
+state = _ClientStateProxy()
 state._init_period()
 
 

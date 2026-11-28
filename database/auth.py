@@ -1,5 +1,6 @@
 """Database module: auth domain"""
 
+import sqlite3
 from .connection import get_conn, transaction, DB_PATH, clear_query_cache
 
 # ── 角色常量 ──

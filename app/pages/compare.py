@@ -25,9 +25,9 @@ def render_compare():
                     on_change=lambda e: [setattr(state,'selected_year',e.value), refresh_main()]
                 ).props("dense outlined").classes("w-20")
                 ui.label("对比月数：").classes("text-sm")
-                ui.select([3,6,12], value=6,
+                ui.select([3,6,12], value=state.compare_months,
                     on_change=lambda e: [setattr(state,'compare_months',e.value), refresh_main()]
-                ).props("dense outlined").classes("w-16")
+                ).props("dense outlined").classes("w-20")
 
     # 生成对比期间列表
     periods = generate_periods(state.selected_year, state.selected_month, state.compare_months)

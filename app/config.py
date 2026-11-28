@@ -12,7 +12,7 @@ PAGES = [
     "import", "export", "settings",
     "fixed_assets", "cashier", "auxiliary",
     "tax", "cash_flow", "budget", "scheduled_vouchers",
-    "invoices", "multi_currency", "audit_log",
+    "invoices", "payroll", "multi_currency", "audit_log",
     "setup_wizard", "voucher_template", "account_ledger",
     "bank_reconciliation", "cash_flow_statement",
 ]

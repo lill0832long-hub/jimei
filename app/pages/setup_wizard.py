@@ -37,7 +37,7 @@ def render_setup_wizard():
                         "display:flex; align-items:center; justify-content:center;"
                     ):
                         ui.icon("account_balance").style("font-size:40px; color:var(--c-primary);")
-                    ui.label("欢迎使用 AI 财务系统").classes("text-2xl font-bold text-grey-8")
+                    ui.label("欢迎使用 Nivo").classes("text-2xl font-bold text-grey-8")
                     ui.label("只需几步，即可完成账套初始化").classes("text-base text-grey-5")
                     with ui.column().classes("gap-2 mt-4"):
                         with ui.row().classes("items-center gap-2"):
@@ -238,16 +238,19 @@ def render_setup_wizard():
         try:
             lid = wizard_state.get("ledger_id")
             if lid and wizard_state["opening_balances"]:
+                cat_map = {a[0]: a[2] for a in (wizard_state.get("imported_accounts") or []) if len(a) >= 3}
                 for code, bal in wizard_state["opening_balances"].items():
                     if bal["debit"] != 0 or bal["credit"] != 0:
-                        LedgerService.set_opening_balance(lid, code, wizard_state["enable_year"], wizard_state["enable_month"], bal["debit"] - bal["credit"])
+                        cat = cat_map.get(code, "资产")
+                        signed_ob = (bal["debit"] - bal["credit"]) if cat in ("资产", "费用") else (bal["credit"] - bal["debit"])
+                        LedgerService.set_opening_balance(lid, code, wizard_state["enable_year"], wizard_state["enable_month"], signed_ob)
 
             state.selected_ledger_id = wizard_state.get("ledger_id")
             state.current_page = "dashboard"
             state.show_onboarding = False
             if dialog_ref[0]:
                 dialog_ref[0].close()
-            show_toast("🎉 欢迎开始使用 AI 财务系统！", "success")
+            show_toast("🎉 欢迎开始使用 Nivo！", "success")
             refresh_main()
         except Exception as e:
             show_toast(f"❌ 初始化失败：{e}", "error")

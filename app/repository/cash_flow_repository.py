@@ -165,23 +165,25 @@ class CashFlowRepository(BaseRepository):
                 # 1. Net profit
                 np_stmt = (
                     select(
-                        func.coalesce(
-                            func.sum(
-                                case(
-                                    (Account.category == "收入", JournalEntry.credit - JournalEntry.debit),
-                                    else_=0,
-                                )
-                            ),
-                            0,
-                        )
-                        - func.coalesce(
-                            func.sum(
-                                case(
-                                    (Account.category == "费用", JournalEntry.debit - JournalEntry.credit),
-                                    else_=0,
-                                )
-                            ),
-                            0,
+                        (
+                            func.coalesce(
+                                func.sum(
+                                    case(
+                                        (Account.category == "收入", JournalEntry.credit - JournalEntry.debit),
+                                        else_=0,
+                                    )
+                                ),
+                                0,
+                            )
+                            - func.coalesce(
+                                func.sum(
+                                    case(
+                                        (Account.category == "费用", JournalEntry.debit - JournalEntry.credit),
+                                        else_=0,
+                                    )
+                                ),
+                                0,
+                            )
                         ).label("np")
                     )
                     .join(Voucher, JournalEntry.voucher_id == Voucher.id)
@@ -192,16 +194,17 @@ class CashFlowRepository(BaseRepository):
                             Voucher.status == "posted",
                             func.substr(Voucher.date, 1, 4) == year_str,
                             func.substr(Voucher.date, 6, 2) == month_str,
+                            (Voucher.description.is_(None) | ~Voucher.description.like("%结转%")),
+                            ~Voucher.voucher_no.like("%-CLOSE"),
                         )
                     )
                 )
                 np_result = await session.execute(np_stmt)
-                np_row = np_result.one()
-                net_profit = round(np_row.np or 0, 2)
+                net_profit = round(float(np_result.scalar() or 0), 2)
 
-                # 2. Depreciation
+                # 2. Depreciation (累计折旧 1602 贷方增加额)
                 dep_stmt = (
-                    select(func.coalesce(func.sum(JournalEntry.debit), 0).label("total"))
+                    select(func.coalesce(func.sum(JournalEntry.credit - JournalEntry.debit), 0).label("total"))
                     .join(Voucher, JournalEntry.voucher_id == Voucher.id)
                     .where(
                         and_(
@@ -210,18 +213,18 @@ class CashFlowRepository(BaseRepository):
                             func.substr(Voucher.date, 1, 4) == year_str,
                             func.substr(Voucher.date, 6, 2) == month_str,
                             (
-                                JournalEntry.account_name.like("%折旧%")
-                                | JournalEntry.account_code.in_(["1602", "1702"])
+                                JournalEntry.account_code.like("1602%")
+                                | JournalEntry.account_name.like("%累计折旧%")
                             ),
                         )
                     )
                 )
                 dep_result = await session.execute(dep_stmt)
-                depreciation = round(dep_result.scalar() or 0, 2)
+                depreciation = round(max(float(dep_result.scalar() or 0), 0.0), 2)
 
-                # 3. Amortization
+                # 3. Amortization (累计摊销 1702 / 长期待摊费用 1801 贷方摊销额)
                 amo_stmt = (
-                    select(func.coalesce(func.sum(JournalEntry.debit), 0).label("total"))
+                    select(func.coalesce(func.sum(JournalEntry.credit), 0).label("total"))
                     .join(Voucher, JournalEntry.voucher_id == Voucher.id)
                     .where(
                         and_(
@@ -230,16 +233,17 @@ class CashFlowRepository(BaseRepository):
                             func.substr(Voucher.date, 1, 4) == year_str,
                             func.substr(Voucher.date, 6, 2) == month_str,
                             (
-                                JournalEntry.account_name.like("%摊销%")
-                                | (JournalEntry.account_code == "1801")
+                                JournalEntry.account_code.like("1702%")
+                                | JournalEntry.account_code.like("1801%")
+                                | JournalEntry.account_name.like("%累计摊销%")
                             ),
                         )
                     )
                 )
                 amo_result = await session.execute(amo_stmt)
-                amortization = round(amo_result.scalar() or 0, 2)
+                amortization = round(max(float(amo_result.scalar() or 0), 0.0), 2)
 
-                # 4. Investment income
+                # 4. Investment income (5111 / 6111 投资收益，排除结转凭证)
                 inv_stmt = (
                     select(
                         func.coalesce(func.sum(JournalEntry.credit - JournalEntry.debit), 0).label("total")
@@ -251,7 +255,13 @@ class CashFlowRepository(BaseRepository):
                             Voucher.status == "posted",
                             func.substr(Voucher.date, 1, 4) == year_str,
                             func.substr(Voucher.date, 6, 2) == month_str,
-                            JournalEntry.account_name.like("%投资收益%"),
+                            (Voucher.description.is_(None) | ~Voucher.description.like("%结转%")),
+                            ~Voucher.voucher_no.like("%-CLOSE"),
+                            (
+                                JournalEntry.account_code.like("5111%")
+                                | JournalEntry.account_code.like("6111%")
+                                | JournalEntry.account_name.like("%投资收益%")
+                            ),
                         )
                     )
                 )
@@ -398,58 +408,85 @@ class CashFlowRepository(BaseRepository):
             }
 
     async def _infer_cash_flow(self, session, ledger_id: int, year: int, month: int) -> list:
-        """Infer cash flow categories from account codes (simplified)."""
-        cash_accounts = ["1001", "1002", "1012"]
+        """Infer operating/investing/financing cash flows from all cash/bank sub-accounts (1001%/1002%/1012%)."""
         year_str = str(year)
         month_str = f"{month:02d}"
 
-        stmt = (
+        # 拉取当月已过账凭证的全部涉及货币资金的分录及同凭证对方科目，精准归类经营/投资/筹资
+        cash_v_stmt = (
             select(
+                JournalEntry.voucher_id,
                 JournalEntry.account_code,
-                JournalEntry.account_name,
-                func.coalesce(func.sum(JournalEntry.debit), 0).label("total_debit"),
-                func.coalesce(func.sum(JournalEntry.credit), 0).label("total_credit"),
+                JournalEntry.debit,
+                JournalEntry.credit,
             )
             .join(Voucher, JournalEntry.voucher_id == Voucher.id)
             .where(
                 and_(
                     Voucher.ledger_id == ledger_id,
                     Voucher.status == "posted",
-                    JournalEntry.account_code.in_(cash_accounts),
                     func.substr(Voucher.date, 1, 4) == year_str,
                     func.substr(Voucher.date, 6, 2) == month_str,
                 )
             )
-            .group_by(JournalEntry.account_code, JournalEntry.account_name)
         )
-        result = await session.execute(stmt)
-        rows = result.all()
+        all_rows = (await session.execute(cash_v_stmt)).all()
+        by_voucher = {}
+        for r in all_rows:
+            by_voucher.setdefault(r.voucher_id, []).append(r)
 
-        result_list = []
-        for row in rows:
-            net = row.total_debit - row.total_credit
-            if net > 0:
-                result_list.append(
-                    {
-                        "type": "operating_inflow",
-                        "name": "经营活动现金流入",
-                        "section": "operating",
-                        "debit": row.total_debit,
-                        "credit": row.total_credit,
-                        "net": net,
-                    }
-                )
+        def _is_cash(code: str) -> bool:
+            return code.startswith(("1001", "1002", "1012"))
+
+        buckets = {
+            "operating_inflow": 0.0,
+            "operating_outflow": 0.0,
+            "investing_inflow": 0.0,
+            "investing_outflow": 0.0,
+            "financing_inflow": 0.0,
+            "financing_outflow": 0.0,
+        }
+
+        for vid, entries in by_voucher.items():
+            cash_dr = sum(float(e.debit or 0) for e in entries if _is_cash(e.account_code))
+            cash_cr = sum(float(e.credit or 0) for e in entries if _is_cash(e.account_code))
+            net_cash = round(cash_dr - cash_cr, 2)
+            if abs(net_cash) < 0.005:
+                continue  # 跳过无现金变动或内部现金/银行互转凭证
+
+            counter_codes = [e.account_code for e in entries if not _is_cash(e.account_code)]
+            section = "operating"
+            if any(c.startswith(("3001", "3002", "4001", "4002", "2001", "2501", "2502", "2232")) for c in counter_codes):
+                section = "financing"
+            elif any(c.startswith(("1501", "1511", "1521", "1601", "1604", "1606", "1701", "6111", "5111")) for c in counter_codes):
+                section = "investing"
+
+            if net_cash > 0:
+                buckets[f"{section}_inflow"] += net_cash
             else:
-                result_list.append(
-                    {
-                        "type": "operating_outflow",
-                        "name": "经营活动现金流出",
-                        "section": "operating",
-                        "debit": row.total_debit,
-                        "credit": row.total_credit,
-                        "net": net,
-                    }
-                )
+                buckets[f"{section}_outflow"] += abs(net_cash)
+
+        labels = {
+            "operating_inflow":  ("经营活动现金流入", "operating"),
+            "operating_outflow": ("经营活动现金流出", "operating"),
+            "investing_inflow":  ("投资活动现金流入", "investing"),
+            "investing_outflow": ("投资活动现金流出", "investing"),
+            "financing_inflow":  ("筹资活动现金流入", "financing"),
+            "financing_outflow": ("筹资活动现金流出", "financing"),
+        }
+        result_list = []
+        for btype, amount in buckets.items():
+            if amount > 0.005:
+                name, sec = labels[btype]
+                is_in = btype.endswith("_inflow")
+                result_list.append({
+                    "type": btype,
+                    "name": name,
+                    "section": sec,
+                    "debit": round(amount, 2) if is_in else 0.0,
+                    "credit": 0.0 if is_in else round(amount, 2),
+                    "net": round(amount, 2) if is_in else round(-amount, 2),
+                })
         return result_list
 
     @staticmethod

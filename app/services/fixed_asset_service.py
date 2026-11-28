@@ -17,6 +17,10 @@ class FixedAssetService:
         return run_async(_fa_repo.get_by_id(asset_id))
 
     @staticmethod
+    def get_summary(ledger_id, dimension="department"):
+        return run_async(_fa_repo.get_summary(ledger_id, dimension=dimension))
+
+    @staticmethod
     def create(ledger_id, asset_code, asset_name, original_value,
                useful_life_months, **kwargs):
         return run_async(_fa_repo.create(

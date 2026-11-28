@@ -20,9 +20,10 @@ class LedgerService:
             kwargs["fiscal_year_end"] = fiscal_end
         if settings is not None:
             kwargs["settings"] = settings
-        return run_async(_ledger_repo.create(
+        ledger = run_async(_ledger_repo.create(
             name=name, company=company, currency=currency, **kwargs,
         ))
+        return ledger.id if ledger is not None else None
 
     @staticmethod
     def get_all():

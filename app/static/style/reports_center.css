@@ -8,10 +8,10 @@
     min-height: 600px;
 }
 
-/* 左侧导航面板 */
+/* 左侧导航面板（曜石金融终端暗色化） */
 .reports-left-panel {
-    background: #fff;
-    border-right: 1px solid #e5e7eb;
+    background: var(--glass-bg);
+    border-right: 1px solid var(--c-border);
     display: flex;
     flex-direction: column;
 }
@@ -25,23 +25,23 @@
     border-radius: 8px;
     cursor: pointer;
     transition: all 0.2s ease;
-    color: #4b5563;
+    color: var(--c-text-secondary);
 }
 
 .reports-nav-item:hover {
-    background: #f0f4ff;
-    color: #1f2937;
+    background: var(--c-bg-hover);
+    color: var(--c-text-primary);
 }
 
 .reports-nav-item--active {
-    background: #e0e7ff;
-    color: #4f46e5;
+    background: var(--c-primary-light);
+    color: var(--c-primary);
     font-weight: 600;
 }
 
 /* 右侧内容区 */
 .reports-content {
-    background: #f9fafb;
+    background: transparent;
     display: flex;
     flex-direction: column;
 }
@@ -51,50 +51,55 @@
     display: flex;
     align-items: center;
     gap: 16px;
-    padding: 16px 24px;
-    background: var(--c-bg-card, #fff);
-    border-bottom: 1px solid var(--c-border-light, #f0ebe3);
-    box-shadow: 0 2px 8px rgba(139, 94, 60, 0.06);
-    border-radius: 0 0 var(--radius-md, 10px) var(--radius-md, 10px);
+    padding: 14px 20px;
+    background: var(--glass-bg);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+    border: 1px solid var(--glass-border);
+    box-shadow: var(--shadow-sm);
+    border-radius: var(--radius-md);
     margin-bottom: 8px;
 }
 
 .reports-toolbar__title {
-    font-size: 20px;
+    font-size: 18px;
     font-weight: 700;
-    color: var(--c-text-primary, #2d2620);
+    color: var(--c-text-primary);
     letter-spacing: -0.3px;
 }
 
 /* 标签页美化 */
 .reports-tabs {
-    background: var(--c-bg-card, #fff) !important;
-    border-bottom: 2px solid var(--c-border-light, #f0ebe3);
-    padding: 0 16px;
-    box-shadow: 0 2px 4px rgba(139, 94, 60, 0.04);
+    background: var(--glass-bg) !important;
+    backdrop-filter: blur(var(--glass-blur)) !important;
+    -webkit-backdrop-filter: blur(var(--glass-blur)) !important;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+    padding: 4px 12px 0;
+    box-shadow: var(--shadow-sm);
 }
 
 .reports-tabs .q-tab {
-    padding: 12px 20px !important;
-    font-size: 15px !important;
+    padding: 10px 18px !important;
+    font-size: 14px !important;
     font-weight: 600 !important;
-    color: var(--c-text-secondary, #6b5d52) !important;
-    border-radius: var(--radius-md, 10px) var(--radius-md, 10px) 0 0 !important;
+    color: var(--c-text-secondary) !important;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0 !important;
     margin-right: 4px !important;
     transition: all 0.2s ease !important;
-    min-width: 100px !important;
+    min-width: 96px !important;
 }
 
 .reports-tabs .q-tab:hover {
-    color: var(--c-primary, #c4784a) !important;
-    background: var(--c-primary-light, #fff3e8) !important;
+    color: var(--c-primary) !important;
+    background: var(--c-primary-light) !important;
 }
 
 .reports-tabs .q-tab--active {
-    color: var(--c-primary, #c4784a) !important;
-    background: var(--c-primary-light, #fff3e8) !important;
-    border-bottom: 3px solid var(--c-primary, #c4784a) !important;
-    margin-bottom: -2px !important;
+    color: #C8102E !important;
+    background: rgba(200, 16, 46, 0.06) !important;
+    border-bottom: 2px solid #C8102E !important;
+    margin-bottom: -1px !important;
 }
 
 .reports-tabs .q-tab__icon {

@@ -85,7 +85,10 @@ class AccountService:
         return to_dict(run_async(_account_repo.search(keyword, limit=limit)))
 
     @staticmethod
-    def get_defaults():
+    def get_defaults(system_type=None):
+        if system_type is not None:
+            from database.account import get_default_accounts
+            return get_default_accounts(system_type)
         return to_dict(run_async(_account_repo.get_defaults()))
 
     @staticmethod
@@ -120,6 +123,14 @@ class AccountService:
         return to_dict(run_async(_bank_repo.get_by_ledger(ledger_id)))
 
     @staticmethod
+    def get_cash_report(ledger_id, start_date=None, end_date=None):
+        return run_async(_bank_repo.get_cash_report(
+            ledger_id,
+            start_date=start_date,
+            end_date=end_date,
+        ))
+
+    @staticmethod
     def update_bank_account(account_id, **kwargs):
         return to_dict(run_async(_bank_repo.update(account_id, **kwargs)))
 
@@ -129,8 +140,8 @@ class AccountService:
 
     # ── 银行对账 ──
     @staticmethod
-    def get_bank_reconciliation(ledger_id, account_id, year, month):
-        return run_async(_bank_repo.get_reconciliation(account_id))
+    def get_bank_reconciliation(ledger_id, account_id, year=None, month=None):
+        return run_async(_bank_repo.get_reconciliation(account_id, year=year, month=month))
 
     @staticmethod
     def get_bank_statements(ledger_id, account_id):
@@ -141,17 +152,19 @@ class AccountService:
         return to_dict(run_async(_bank_repo.get_unmatched_statements(account_id)))
 
     @staticmethod
-    def import_bank_statement(ledger_id, account_id, file_path):
-        """银行对账单导入 — 涉及文件解析，保留旧实现"""
-        from database.account import import_bank_statement
-        return import_bank_statement(account_id, file_path)
+    def import_bank_statement(ledger_id, account_id, rows):
+        """导入已解析的银行流水，先校验账户属于当前账套。"""
+        accounts = AccountService.get_bank_accounts(ledger_id)
+        if not any(account.get("id") == account_id for account in accounts):
+            raise ValueError("银行账户不属于当前账套")
+        return run_async(_bank_repo.import_statements(account_id, rows))
 
     @staticmethod
     def auto_match(ledger_id, account_id):
         return run_async(_bank_repo.auto_match(account_id))
 
     @staticmethod
-    def match_statement(ledger_id, statement_id, voucher_no):
+    def match_statement(ledger_id, statement_id, voucher_no=None):
         return to_dict(run_async(_bank_repo.match_statement(statement_id, voucher_no=voucher_no)))
 
     @staticmethod
@@ -165,10 +178,17 @@ class AccountService:
 
     # ── 辅助核算 ──
     @staticmethod
-    def create_auxiliary(ledger_id, name, category):
+    def create_auxiliary(ledger_id, name, category=None, code=None, aux_type=None):
+        real_type = aux_type or category
         if not name or not str(name).strip():
             raise ValueError("辅助核算名称不能为空")
-        return to_dict(run_async(_aux_repo.create(ledger_id=ledger_id, aux_type=category, code=name, name=name)))
+        if not real_type or not str(real_type).strip():
+            raise ValueError("辅助核算类型不能为空")
+        real_code = (str(code).strip() if code else str(name).strip())
+        return to_dict(run_async(_aux_repo.create(
+            ledger_id=ledger_id, aux_type=str(real_type).strip(),
+            code=real_code, name=str(name).strip(),
+        )))
 
     @staticmethod
     def get_auxiliaries(ledger_id, category=None):

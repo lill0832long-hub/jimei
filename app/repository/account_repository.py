@@ -1,5 +1,5 @@
 """Account repository — accounts, bank accounts, bank statements, auxiliary categories."""
-from sqlalchemy import select, and_, or_, func, text
+from sqlalchemy import case, select, and_, or_, func, text
 from app.models.account import Account
 from app.models.voucher import Voucher, JournalEntry
 from app.models.bank_account import BankAccount, BankStatement
@@ -205,9 +205,10 @@ class BankAccountRepository(BaseRepository):
                     je = je_result.scalar_one_or_none()
                     journal_id = je.id if je else None
             stmt = await session.get(BankStatement, statement_id)
-            if stmt and journal_id is not None:
+            if stmt:
                 stmt.is_matched = 1
-                stmt.matched_journal_id = journal_id
+                if journal_id is not None:
+                    stmt.matched_journal_id = journal_id
             return stmt
 
     async def unmatch_statement(self, statement_id: int):
@@ -219,17 +220,30 @@ class BankAccountRepository(BaseRepository):
             return stmt
 
     async def import_statements(self, bank_account_id: int, rows: list) -> int:
-        """导入银行对账单. rows: list of dicts with statement_date, transaction_date, summary, debit, credit, reference_no"""
+        """导入规范化银行流水，金额统一以分存储。"""
         imported = 0
         async with get_db() as session:
+            bank_account = await session.get(BankAccount, bank_account_id)
+            if bank_account is None:
+                raise ValueError("银行账户不存在")
             for row in rows:
+                if "amount" in row and "direction" in row:
+                    amount = int(round(float(row.get("amount") or 0) * 100))
+                    direction = row.get("direction")
+                    debit = amount if direction == "credit" else 0
+                    credit = amount if direction == "debit" else 0
+                    transaction_date = row.get("date")
+                else:
+                    debit = int(row.get("debit") or 0)
+                    credit = int(row.get("credit") or 0)
+                    transaction_date = row.get("transaction_date")
                 stmt = BankStatement(
                     bank_account_id=bank_account_id,
-                    statement_date=row.get("statement_date"),
-                    transaction_date=row.get("transaction_date"),
+                    statement_date=row.get("statement_date") or transaction_date,
+                    transaction_date=transaction_date,
                     summary=row.get("summary", ""),
-                    debit=int(row.get("debit") or 0),
-                    credit=int(row.get("credit") or 0),
+                    debit=debit,
+                    credit=credit,
                     reference_no=row.get("reference_no", ""),
                 )
                 session.add(stmt)
@@ -238,14 +252,14 @@ class BankAccountRepository(BaseRepository):
         return imported
 
     async def auto_match(self, bank_account_id: int) -> int:
-        """自动银行对账（按金额+日期匹配）. Returns count of newly matched statements."""
+        """自动银行对账（统一分位精度：凭证元×100 与 银行流水分 按日期+金额1对1勾对）。"""
         async with get_db() as session:
             stmt = select(BankStatement).where(
                 and_(
                     BankStatement.bank_account_id == bank_account_id,
                     BankStatement.is_matched == 0,
                 )
-            ).order_by(BankStatement.transaction_date)
+            ).order_by(BankStatement.transaction_date, BankStatement.id)
             result = await session.execute(stmt)
             statements = result.scalars().all()
 
@@ -256,83 +270,217 @@ class BankAccountRepository(BaseRepository):
             if not bank_acct:
                 return 0
             ledger_id = bank_acct.ledger_id
+            subj_prefix = (bank_acct.subject_code or "1002").strip() or "1002"
 
-            # Batch: collect all unique dates from statements
-            dates = list({s.transaction_date for s in statements})
+            # 已匹配过的分录不再重复匹配
+            already_matched_res = await session.execute(
+                select(BankStatement.matched_journal_id).where(
+                    BankStatement.bank_account_id == bank_account_id,
+                    BankStatement.is_matched == 1,
+                    BankStatement.matched_journal_id.isnot(None),
+                )
+            )
+            used_entry_ids = {r[0] for r in already_matched_res.all()}
 
-            # Batch: fetch all candidate journal entries for all dates in one query
+            dates = list({s.transaction_date for s in statements if s.transaction_date})
+            if not dates:
+                return 0
+
             entry_stmt = select(JournalEntry, Voucher.date.label("vdate")).join(
                 Voucher, JournalEntry.voucher_id == Voucher.id
             ).where(
                 Voucher.ledger_id == ledger_id,
+                Voucher.status == "posted",
+                JournalEntry.account_code.like(f"{subj_prefix}%"),
                 Voucher.date.in_(dates),
-            )
+            ).order_by(Voucher.date, JournalEntry.id)
             entry_result = await session.execute(entry_stmt)
             all_entries = entry_result.all()
 
-            # Build lookup: (date, debit, credit) -> entry
+            # Build lookup queue: (date, debit_fen, credit_fen) -> [entry, ...]
             entry_map = {}
             for row in all_entries:
                 vdate = row.vdate
-                entry = row[0]  # JournalEntry
-                key = (vdate, int(entry.debit or 0), int(entry.credit or 0))
-                if key not in entry_map:
-                    entry_map[key] = entry
+                entry = row[0]
+                if entry.id in used_entry_ids:
+                    continue
+                dr_fen = int(round(float(entry.debit or 0) * 100))
+                cr_fen = int(round(float(entry.credit or 0) * 100))
+                key = (vdate, dr_fen, cr_fen)
+                entry_map.setdefault(key, []).append(entry)
 
-            # Match in memory
             matched = 0
             for s in statements:
                 key = (s.transaction_date, int(s.debit or 0), int(s.credit or 0))
-                entry = entry_map.get(key)
-                if entry:
+                bucket = entry_map.get(key)
+                if bucket:
+                    entry = bucket.pop(0)
                     s.is_matched = 1
                     s.matched_journal_id = entry.id
                     matched += 1
             await session.flush()
             return matched
 
-    async def get_reconciliation(self, bank_account_id: int) -> dict:
-        """获取余额调节表数据"""
+    async def get_cash_report(
+        self,
+        ledger_id: int,
+        start_date: str = None,
+        end_date: str = None,
+    ) -> list:
+        """按银行账户汇总期初、收入、支出、余额和收支笔数。"""
         async with get_db() as session:
-            # 银行对账单余额
-            bank_balance_stmt = select(
-                func.coalesce(func.sum(BankStatement.debit - BankStatement.credit), 0).label("balance")
-            ).where(BankStatement.bank_account_id == bank_account_id)
-            bank_balance = (await session.execute(bank_balance_stmt)).scalar()
+            account_stmt = select(BankAccount).where(
+                BankAccount.ledger_id == ledger_id,
+                BankAccount.is_active == 1,
+            ).order_by(BankAccount.bank_name, BankAccount.account_no)
+            accounts = (await session.execute(account_stmt)).scalars().all()
+            rows = []
+            for account in accounts:
+                period_filters = [BankStatement.bank_account_id == account.id]
+                opening_filters = [BankStatement.bank_account_id == account.id]
+                if start_date:
+                    period_filters.append(BankStatement.transaction_date >= start_date)
+                    opening_filters.append(BankStatement.transaction_date < start_date)
+                if end_date:
+                    period_filters.append(BankStatement.transaction_date <= end_date)
 
-            # 企业账面余额
+                movement_stmt = select(
+                    func.coalesce(func.sum(BankStatement.debit), 0).label("income"),
+                    func.coalesce(func.sum(BankStatement.credit), 0).label("expense"),
+                    func.coalesce(
+                        func.sum(case((BankStatement.debit > 0, 1), else_=0)),
+                        0,
+                    ).label("income_count"),
+                    func.coalesce(
+                        func.sum(case((BankStatement.credit > 0, 1), else_=0)),
+                        0,
+                    ).label("expense_count"),
+                ).where(*period_filters)
+                movement = (await session.execute(movement_stmt)).one()
+
+                opening = int(account.opening_balance or 0)
+                if start_date:
+                    previous_stmt = select(
+                        func.coalesce(
+                            func.sum(BankStatement.debit - BankStatement.credit),
+                            0,
+                        )
+                    ).where(*opening_filters)
+                    opening += int((await session.execute(previous_stmt)).scalar() or 0)
+
+                income = int(movement.income or 0)
+                expense = int(movement.expense or 0)
+                rows.append({
+                    "account_id": account.id,
+                    "account_no": account.account_no,
+                    "bank_name": account.bank_name or "银行账户",
+                    "account_name": account.account_name or "",
+                    "currency_code": account.currency_code or "CNY",
+                    "opening_balance": opening,
+                    "income": income,
+                    "expense": expense,
+                    "closing_balance": opening + income - expense,
+                    "income_count": int(movement.income_count or 0),
+                    "expense_count": int(movement.expense_count or 0),
+                })
+            return rows
+
+    async def get_reconciliation(self, bank_account_id: int, year: int = None, month: int = None) -> dict:
+        """获取银行存款余额调节表数据（分位精度，双向真实联通银行流水与已过账凭证分录）。"""
+        import calendar as _cal
+        end_date = None
+        if year is not None and month is not None:
+            last_day = _cal.monthrange(int(year), int(month))[1]
+            end_date = f"{int(year):04d}-{int(month):02d}-{last_day:02d}"
+
+        async with get_db() as session:
             bank_acct = await session.get(BankAccount, bank_account_id)
-            book_balance = bank_acct.current_balance if bank_acct else 0
+            if not bank_acct:
+                return {
+                    "bank_balance": 0, "book_balance": 0,
+                    "ent_recv_not_bank": 0, "ent_pay_not_bank": 0,
+                    "bank_recv_not_book": 0, "bank_pay_not_book": 0,
+                    "adjusted_bank_balance": 0, "adjusted_book_balance": 0,
+                    "difference": 0,
+                }
 
-            # 银行已收企业未收
-            bank_recv_stmt = select(
-                func.coalesce(func.sum(BankStatement.debit), 0).label("total")
-            ).where(
-                BankStatement.bank_account_id == bank_account_id,
-                BankStatement.is_matched == 0,
-                BankStatement.debit > 0,
+            opening_fen = int(bank_acct.opening_balance or 0)
+            subj_prefix = (bank_acct.subject_code or "1002").strip() or "1002"
+
+            # 1. 银行对账单期末余额（期初 + 截止期末流水净额）
+            stmt_conds = [BankStatement.bank_account_id == bank_account_id]
+            if end_date:
+                stmt_conds.append(BankStatement.transaction_date <= end_date)
+            bank_delta = int((await session.execute(
+                select(func.coalesce(func.sum(BankStatement.debit - BankStatement.credit), 0))
+                .where(*stmt_conds)
+            )).scalar() or 0)
+            bank_balance = opening_fen + bank_delta
+
+            # 2. 企业银行日记账期末余额（期初 + 截止期末已过账银行科目凭证净额，元×100转分）
+            je_conds = [
+                Voucher.ledger_id == bank_acct.ledger_id,
+                Voucher.status == "posted",
+                JournalEntry.account_code.like(f"{subj_prefix}%"),
+            ]
+            if end_date:
+                je_conds.append(Voucher.date <= end_date)
+            book_entries = (await session.execute(
+                select(JournalEntry.id, JournalEntry.debit, JournalEntry.credit)
+                .join(Voucher, JournalEntry.voucher_id == Voucher.id)
+                .where(*je_conds)
+            )).all()
+            book_delta = sum(
+                int(round(float(r.debit or 0) * 100)) - int(round(float(r.credit or 0) * 100))
+                for r in book_entries
             )
-            bank_recv = (await session.execute(bank_recv_stmt)).scalar()
+            book_balance = opening_fen + book_delta
 
-            # 银行已付企业未付
-            bank_pay_stmt = select(
-                func.coalesce(func.sum(BankStatement.credit), 0).label("total")
-            ).where(
-                BankStatement.bank_account_id == bank_account_id,
-                BankStatement.is_matched == 0,
-                BankStatement.credit > 0,
+            # 3. 银行已收/已付、企业未达（银行流水中未匹配项）
+            bank_recv = int((await session.execute(
+                select(func.coalesce(func.sum(BankStatement.debit), 0))
+                .where(*stmt_conds, BankStatement.is_matched == 0, BankStatement.debit > 0)
+            )).scalar() or 0)
+            bank_pay = int((await session.execute(
+                select(func.coalesce(func.sum(BankStatement.credit), 0))
+                .where(*stmt_conds, BankStatement.is_matched == 0, BankStatement.credit > 0)
+            )).scalar() or 0)
+
+            # 4. 企业已收/已付、银行未达（凭证中未被任何银行流水匹配的银行分录）
+            matched_je_ids = {
+                r[0] for r in (await session.execute(
+                    select(BankStatement.matched_journal_id).where(
+                        *stmt_conds,
+                        BankStatement.is_matched == 1,
+                        BankStatement.matched_journal_id.isnot(None),
+                    )
+                )).all()
+            }
+            ent_recv = sum(
+                int(round(float(r.debit or 0) * 100))
+                for r in book_entries if r.id not in matched_je_ids and (r.debit or 0) > 0
             )
-            bank_pay = (await session.execute(bank_pay_stmt)).scalar()
+            ent_pay = sum(
+                int(round(float(r.credit or 0) * 100))
+                for r in book_entries if r.id not in matched_je_ids and (r.credit or 0) > 0
+            )
 
-            adjusted_bank = bank_balance + bank_recv - bank_pay
+            # 标准余额调节公式：
+            # 调整后银行余额 = 银行对账单余额 + 企业已收银行未收 - 企业已付银行未付
+            # 调整后企业余额 = 企业账面余额 + 银行已收企业未收 - 银行已付企业未付
+            adjusted_bank = bank_balance + ent_recv - ent_pay
+            adjusted_book = book_balance + bank_recv - bank_pay
 
             return {
                 "bank_balance": bank_balance,
                 "book_balance": book_balance,
+                "ent_recv_not_bank": ent_recv,
+                "ent_pay_not_bank": ent_pay,
                 "bank_recv_not_book": bank_recv,
                 "bank_pay_not_book": bank_pay,
                 "adjusted_bank_balance": adjusted_bank,
-                "difference": book_balance - adjusted_bank,
+                "adjusted_book_balance": adjusted_book,
+                "difference": adjusted_book - adjusted_bank,
             }
 
 
@@ -426,14 +574,14 @@ class AuxiliaryRepository(BaseRepository):
             params["month"] = f"{month:02d}"
         sql = (
             "SELECT ac.id as aux_id, ac.code as aux_code, ac.name as aux_name, ac.aux_type, "
-            "COALESCE(SUM(CASE WHEN je.amount > 0 THEN je.amount ELSE 0 END), 0) as total_debit, "
-            "COALESCE(SUM(CASE WHEN je.amount < 0 THEN ABS(je.amount) ELSE 0 END), 0) as total_credit "
+            "COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN je.debit ELSE 0 END), 0) as total_debit, "
+            "COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN je.credit ELSE 0 END), 0) as total_credit "
             "FROM auxiliary_categories ac "
             "LEFT JOIN voucher_entry_auxiliaries vea ON vea.aux_id = ac.id AND vea.aux_type = ac.aux_type "
             "LEFT JOIN journal_entries je ON je.id = vea.entry_id "
-            "LEFT JOIN vouchers v ON v.id = je.voucher_id AND v.ledger_id = :ledger_id "
-            "WHERE ac.ledger_id = :ledger_id AND ac.aux_type = :aux_type AND ac.is_active = 1 "
+            "LEFT JOIN vouchers v ON v.id = je.voucher_id AND v.ledger_id = :ledger_id AND v.status = 'posted'"
             + date_filter + " "
+            "WHERE ac.ledger_id = :ledger_id AND ac.aux_type = :aux_type AND ac.is_active = 1 "
             "GROUP BY ac.id, ac.code, ac.name, ac.aux_type ORDER BY ac.code"
         )
         async with get_db() as session:
@@ -463,7 +611,7 @@ class AuxiliaryRepository(BaseRepository):
         join_str = " ".join(joins)
         where_str = " AND ".join(where_parts)
         sql = (
-            "SELECT DISTINCT v.voucher_no, v.date, v.summary, v.total_debit, v.total_credit, v.status "
+            "SELECT DISTINCT v.voucher_no, v.date, v.description as summary, v.total_debit, v.total_credit, v.status "
             "FROM vouchers v "
             "INNER JOIN journal_entries je ON je.voucher_id = v.id "
             + join_str + " "

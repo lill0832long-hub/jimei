@@ -84,11 +84,14 @@ class LedgerRepository(BaseRepository):
                 entries_stmt,
                 {"lid": ledger_id, "acode": account_code, "year": str(year), "month": month},
             )
-            bal = opening
+            bal = float(opening or 0)
+            is_debit_normal = acct.category in ("资产", "费用")
             rows = []
             for r in entries_result:
                 d = dict(r._mapping)
-                bal += d["debit"] - d["credit"]
+                dr = float(d.get("debit") or 0)
+                cr = float(d.get("credit") or 0)
+                bal += (dr - cr) if is_debit_normal else (cr - dr)
                 d["balance"] = round(bal, 2)
                 rows.append(d)
 
@@ -105,8 +108,9 @@ class LedgerRepository(BaseRepository):
         date_filter = ""
         params = {"ledger_id": ledger_id}
         if account_code is not None:
-            date_filter += " AND je.account_code = :account_code"
+            date_filter += " AND (je.account_code = :account_code OR je.account_code LIKE :account_code_prefix)"
             params["account_code"] = account_code
+            params["account_code_prefix"] = f"{account_code}%"
         if year is not None:
             date_filter += " AND strftime('%Y', v.date) = :year"
             params["year"] = str(year)

@@ -31,9 +31,9 @@ def render_settings():
         with ui.tab_panels(tabs, value=tab_ledger).classes("w-full"):
             # ── Tab 1: 账套管理 + 期初余额 ──
             with ui.tab_panel(tab_ledger):
-                with ui.row().classes("gap-3"):
+                with ui.element("div").classes("panel-grid-2"):
                     # 账套列表
-                    with ui.card().classes("flex-1"):
+                    with ui.card():
                         with ui.card_section().classes("py-2 px-3 border-b border-grey-1"):
                             ui.label("📁 账套列表").classes("text-sm font-semibold")
                         with ui.card_section().classes("py-2 px-3"):
@@ -49,7 +49,7 @@ def render_settings():
                             ui.button("➕ 新建账套", color="primary", on_click=show_new_ledger_dialog).props("dense").classes("w-full mt-2")
 
                     # 期初余额
-                    with ui.card().classes("flex-1"):
+                    with ui.card():
                         with ui.card_section().classes("py-2 px-3 border-b border-grey-1"):
                             ui.label("💰 期初余额").classes("text-sm font-semibold")
                         with ui.card_section().classes("py-2 px-3"):
@@ -85,7 +85,7 @@ def render_settings():
                                 ui.label("科目名称").classes("text-sm")
                                 ui.label("*").classes("text-red-500 text-sm")
                             ac_name = ui.input("科目名称", placeholder="中国银行").props("outlined dense").classes("w-full")
-                            ac_cat = ui.select(options=["资产","负债","权益","成本","损益"], label="类别", value="资产").props("outlined dense").classes("w-full")
+                            ac_cat = ui.select(options=["资产","负债","权益","收入","费用"], label="类别", value="资产").props("outlined dense").classes("w-full")
 
                             def _do_add_acct():
                                 add_btn.props("loading")
@@ -288,7 +288,7 @@ def render_about():
             with ui.row().classes("items-center gap-3"):
                 ui.icon("account_balance", size="xl").style("color:var(--c-primary)")
                 with ui.column().classes("gap-0"):
-                    ui.label("AI 财务系统").classes("text-lg font-bold")
+                    ui.label("Nivo").classes("text-lg font-bold")
                     ui.label(f"{VERSION_NAME} v{VERSION}").classes("text-sm font-mono").style("color:var(--c-text-muted)")
 
             ui.separator().classes("my-3")

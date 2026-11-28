@@ -1,6 +1,7 @@
 """Database module: period domain"""
 
 from .connection import get_conn, release_conn, transaction, DB_PATH, clear_query_cache
+from .audit import add_audit_log
 
 def get_close_period_checklist(ledger_id, year, month) -> list:
     """获取期末结转检查清单（每项含名称/状态/描述）"""
@@ -30,17 +31,19 @@ def get_close_period_checklist(ledger_id, year, month) -> list:
         revenue = conn.execute(
             "SELECT COALESCE(SUM(je.credit - je.debit), 0) as bal "
             "FROM journal_entries je JOIN vouchers v ON je.voucher_id=v.id "
+            "JOIN accounts a ON je.account_code=a.code "
             "WHERE v.ledger_id=? AND v.status='posted' "
-            "AND je.account_code LIKE '6%' AND strftime('%Y-%m', v.date) <= ?",
+            "AND a.category='收入' AND strftime('%Y-%m', v.date) <= ?",
             (ledger_id, f"{year}-{month:02d}")
         ).fetchone()["bal"]
         items.append({"name": "损益科目余额", "ok": True,
-                      "desc": f"收入类余额 ¥{revenue:,.2f}，将结转至本年利润"})
+                      "desc": f"待结转收入类余额 ¥{revenue:,.2f}"})
 
         # 4. 检查期间状态
         period_status = get_period_status(ledger_id, year, month)
-        items.append({"name": "期间状态", "ok": period_status != "closed",
-                      "desc": f"当前状态: {period_status}"})
+        is_closed = bool(period_status.get("closed")) if isinstance(period_status, dict) else (period_status == "closed")
+        items.append({"name": "期间状态", "ok": not is_closed,
+                      "desc": f"当前状态: {'已结账' if is_closed else '未结账'}"})
 
     finally:
         release_conn(conn)
@@ -73,13 +76,16 @@ def close_period(ledger_id, year, month, user_id=None, operator_name=None):
                        COALESCE(SUM(je.debit), 0) AS total_dr,
                        COALESCE(SUM(je.credit), 0) AS total_cr
                 FROM accounts a
-                LEFT JOIN journal_entries je ON je.account_code = a.code AND je.ledger_id = ?
-                LEFT JOIN vouchers v ON je.voucher_id = v.id AND v.status = 'posted'
-                    AND strftime('%Y', v.date) = ? AND CAST(strftime('%m', v.date) AS INTEGER) = ?
+                INNER JOIN journal_entries je ON je.account_code = a.code AND je.ledger_id = ?
+                INNER JOIN vouchers v ON je.voucher_id = v.id
                 WHERE a.category IN ('收入', '费用') AND a.is_active = 1
-                GROUP BY a.code
+                  AND v.ledger_id = ? AND v.status = 'posted'
+                  AND strftime('%Y', v.date) = ? AND CAST(strftime('%m', v.date) AS INTEGER) = ?
+                  AND (v.description IS NULL OR v.description NOT LIKE '%结转%')
+                  AND v.voucher_no NOT LIKE '%-CLOSE'
+                GROUP BY a.code, a.name, a.category
                 ORDER BY a.category DESC, a.code
-            """, (ledger_id, str(year), month)).fetchall()
+            """, (ledger_id, ledger_id, str(year), month)).fetchall()
 
             entries = []
             total_income = 0

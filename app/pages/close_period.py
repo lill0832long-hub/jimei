@@ -90,9 +90,9 @@ def render_close_period():
                 for r in rows_data:
                     if r.get("type") in ("expense_header", "expense_item", "subtotal"):
                         rows.append({"item": f"  ➖ {r.get('name', '')}", "amount": f"¥{r.get('ytd') or 0:,.2f}"})
-                net = inc.get("net_profit", 0) if isinstance(inc, dict) else 0
-                rows.append({"item": "💰 净利润", "amount": f"¥{net:,.2f}"})
-                ui.table(columns=cols, rows=rows, row_key="item", pagination=False)
+                net = inc.get("net_profit_ytd", inc.get("net_profit", 0)) if isinstance(inc, dict) else 0
+                rows.append({"item": "💰 净利润（本年累计）", "amount": f"¥{net:,.2f}"})
+                ui.table(columns=cols, rows=rows, row_key="item", pagination=False).classes("w-full text-sm")
 
         # ── 操作按钮 ──
         with ui.card_section().classes("py-3 px-5 border-t flex justify-end gap-2").style("border-color:var(--c-border-light)"):
@@ -134,9 +134,13 @@ def show_reverse_close_confirm():
 
 def _do_reverse_close(dialog):
     try:
-        LedgerService.close_period(state.selected_ledger_id, state.selected_year, state.selected_month, reverse=True)
+        res = LedgerService.reverse_close_period(state.selected_ledger_id, state.selected_year, state.selected_month)
+        if isinstance(res, dict) and not res.get("success", True):
+            show_toast(res.get("message", "反结转失败"), "error")
+            return
         show_toast("反结转成功", "success")
         dialog.close()
+        state._dashboard_cache = None
         refresh_main()
     except Exception as e:
         show_toast(f"反结转失败：{str(e)}", "error")

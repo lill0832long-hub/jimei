@@ -8,6 +8,8 @@ from .budget_service import BudgetService
 from .tax_service import TaxService
 from .currency_service import CurrencyService
 from .fixed_asset_service import FixedAssetService
+from .invoice_service import InvoiceService
+from .payroll_service import PayrollService
 from .backup import start_auto_backup
 
 __all__ = [
@@ -20,5 +22,7 @@ __all__ = [
     "TaxService",
     "CurrencyService",
     "FixedAssetService",
+    "InvoiceService",
+    "PayrollService",
     "start_auto_backup",
 ]

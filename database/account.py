@@ -1,6 +1,7 @@
 """Database module: account domain"""
 
 from .connection import get_conn, release_conn, transaction, DB_PATH, clear_query_cache
+from .period import get_opening_balance
 
 def get_account_balances(ledger_id, year, month) -> list[dict]:
     """科目余额表 — 6列金额：期初借贷/本期借贷/本年累计借贷/期末借贷"""

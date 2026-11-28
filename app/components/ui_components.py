@@ -18,14 +18,14 @@ from nicegui import ui
 # ─── 颜色映射 ───────────────────────────────────────────────────
 
 _KPI_COLORS = {
-    "blue":   ("var(--c-primary)",    "var(--c-primary-light)"),
-    "red":    ("var(--c-danger)",     "var(--c-danger-light)"),
-    "green":  ("var(--c-success)",    "var(--c-success-light)"),
-    "purple": ("#7b1fa2",            "#f3e5f5"),
-    "orange": ("var(--c-warning)",   "var(--c-warning-light)"),
-    "indigo": ("#3949ab",            "#e8eaf6"),
-    "cyan":   ("#00838d",            "#e0f7fa"),
-    "teal":   ("#00695c",            "#e0f2f1"),
+    "blue":   ("#334155", "rgba(51, 65, 85, 0.10)",  "71, 85, 105"),
+    "red":    ("#C8102E", "rgba(200, 16, 46, 0.09)", "200, 16, 46"),
+    "green":  ("#0F766E", "rgba(15, 118, 110, 0.10)","15, 118, 110"),
+    "purple": ("#475569", "rgba(71, 85, 105, 0.10)", "71, 85, 105"),
+    "orange": ("#B45309", "rgba(180, 83, 9, 0.10)",  "180, 83, 9"),
+    "indigo": ("#334155", "rgba(51, 65, 85, 0.10)",  "51, 65, 85"),
+    "cyan":   ("#475569", "rgba(71, 85, 105, 0.10)", "71, 85, 105"),
+    "teal":   ("#0F766E", "rgba(15, 118, 110, 0.10)","15, 118, 110"),
 }
 
 _STATUS_COLORS = {
@@ -54,22 +54,192 @@ def SectionHeader(title, icon=None, action=None, action_icon="add", action_color
         with ui.row().classes("items-center gap-2"):
             if icon:
                 ui.icon(icon).classes("text-base").style("color:var(--c-primary)")
-            ui.label(title).classes("text-sm font-semibold").style("color:var(--c-text-primary)")
+            ui.label(title).classes("section-title text-sm font-bold").style("color:var(--c-text-primary)")
         if action:
-            ui.button(action_icon, on_click=action).props(f"flat dense no-caps color={action_color}").classes("text-xs")
+            _icon_labels = {
+                "add": ("新增", "add"),
+                "play_arrow": ("初始化", "play_arrow"),
+                "refresh": ("刷新", "refresh"),
+                "edit": ("编辑", "edit"),
+            }
+            if action_icon in _icon_labels:
+                _lbl, _ic = _icon_labels[action_icon]
+                btn = ui.button(_lbl, icon=_ic, on_click=action)
+            elif action_icon and all(c.isascii() and (c.isalnum() or c == "_") for c in action_icon):
+                btn = ui.button(icon=action_icon, on_click=action)
+            else:
+                btn = ui.button(action_icon, on_click=action)
+            btn.props(f"flat dense no-caps color={action_color}").classes("text-xs").style(
+                "background: rgba(200, 16, 46, 0.07); border: 1px solid rgba(200, 16, 46, 0.24); "
+                "padding: 2px 10px; border-radius: 6px; color: #C8102E !important; font-weight: 600;"
+            )
 
 
-# ─── KpiCard ─────────────────────────────────────────────────────
+# ─── 金融三段式降阶金额排版（¥ / 钛白整数 / 降阶小数）────────────
+
+def format_money_html(value, size="hero", show_currency=True):
+    """生成三段式金融降阶 HTML：缩小淡化币种 ¥ + 纯净钛白整数 + 柔和降阶小数 .00"""
+    import html as _html
+    import re as _re
+
+    if isinstance(value, (int, float)):
+        num = float(value or 0)
+        is_neg = num < 0
+        formatted = f"{abs(num):,.2f}"
+        int_part, dec_part = formatted.split(".")
+        sym = "¥" if show_currency else ""
+        neg_cls = " fin-money--neg" if is_neg else ""
+        sign_html = '<span class="fin-money__sign">−</span>' if is_neg else ""
+        sym_html = f'<span class="fin-money__sym">{sym}</span>' if sym else ""
+        raw_title = f"{'-' if is_neg else ''}{sym}{formatted}"
+        return (
+            f'<span class="fin-money fin-money--{size}{neg_cls}" title="{_html.escape(raw_title)}">'
+            f'{sign_html}'
+            f'{sym_html}'
+            f'<span class="fin-money__int">{int_part}</span>'
+            f'<span class="fin-money__dec">.{dec_part}</span>'
+            f'</span>'
+        )
+
+    raw = str(value or "0")
+    m = _re.match(r"^\s*([\-−]?)\s*(¥?)\s*(\(?)\s*([\d,]+)(?:\.(\d+))?\s*(\)?)\s*$", raw)
+    if m:
+        sign_c, sym_c, lparen, int_p, dec_p, rparen = m.groups()
+        is_neg = bool(sign_c) or (lparen == "(" and rparen == ")")
+        sym = sym_c or ("¥" if show_currency and "¥" in raw else "")
+        neg_cls = " fin-money--neg" if is_neg else ""
+        sign_html = '<span class="fin-money__sign">−</span>' if is_neg else ""
+        sym_html = f'<span class="fin-money__sym">{sym}</span>' if sym else ""
+        dec_html = f'<span class="fin-money__dec">.{dec_p}</span>' if dec_p is not None else ""
+        return (
+            f'<span class="fin-money fin-money--{size}{neg_cls}" title="{_html.escape(raw)}">'
+            f'{sign_html}'
+            f'{sym_html}'
+            f'<span class="fin-money__int">{int_p}</span>'
+            f'{dec_html}'
+            f'</span>'
+        )
+    return f'<span class="fin-money fin-money--{size}" title="{_html.escape(raw)}"><span class="fin-money__int">{_html.escape(raw)}</span></span>'
+
+
+def render_sparkline_svg(values, color="#C8102E", uid="sp"):
+    """生成零依赖 60fps 极简金融走势 Sparkline 内联 SVG（平滑贝塞尔 + 柔和渐隐面积 + 终点微光）"""
+    pts_raw = []
+    for v in (values or []):
+        if isinstance(v, dict):
+            v = v.get("net", v.get("value", 0))
+        try:
+            pts_raw.append(float(v or 0))
+        except (TypeError, ValueError):
+            pts_raw.append(0.0)
+    if len(pts_raw) < 2:
+        pts_raw = [0.0, 0.0]
+
+    w, h = 128.0, 28.0
+    pad_x, pad_top, pad_bot = 3.0, 4.0, 4.0
+    vmin, vmax = min(pts_raw), max(pts_raw)
+    span = vmax - vmin
+    n = len(pts_raw)
+    coords = []
+    for i, v in enumerate(pts_raw):
+        x = pad_x + (w - 2 * pad_x) * (i / (n - 1))
+        if span < 1e-6:
+            y = h * 0.56
+        else:
+            norm = (v - vmin) / span
+            y = pad_top + (h - pad_top - pad_bot) * (1.0 - norm)
+        coords.append((x, y))
+
+    # 平滑三次贝塞尔曲线路径
+    line_parts = [f"M {coords[0][0]:.1f} {coords[0][1]:.1f}"]
+    for i in range(1, n):
+        x0, y0 = coords[i - 1]
+        x1, y1 = coords[i]
+        cx = (x0 + x1) / 2.0
+        line_parts.append(f"C {cx:.1f} {y0:.1f}, {cx:.1f} {y1:.1f}, {x1:.1f} {y1:.1f}")
+    line_d = " ".join(line_parts)
+    area_d = f"{line_d} L {coords[-1][0]:.1f} {h:.1f} L {coords[0][0]:.1f} {h:.1f} Z"
+    lx, ly = coords[-1]
+    gid = f"spg_{uid}"
+
+    return (
+        f'<svg class="kpi-sparkline" viewBox="0 0 {int(w)} {int(h)}" preserveAspectRatio="none" aria-hidden="true">'
+        f'<defs><linearGradient id="{gid}" x1="0" y1="0" x2="0" y2="1">'
+        f'<stop offset="0%" stop-color="{color}" stop-opacity="0.28"/>'
+        f'<stop offset="100%" stop-color="{color}" stop-opacity="0.0"/>'
+        f'</linearGradient></defs>'
+        f'<path d="{area_d}" fill="url(#{gid})"/>'
+        f'<path d="{line_d}" fill="none" stroke="{color}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
+        f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="2.4" fill="{color}"/>'
+        f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="5" fill="{color}" fill-opacity="0.24"/>'
+        f'</svg>'
+    )
+
+
+def HeroKpiCard(title, value, trend=None, subtitle=None, sparkline_values=None,
+                sparkline_color="#C8102E", sparkline_uid="hero",
+                on_click=None, featured=False, accent_rgb="200, 16, 46"):
+    """第一层主指标卡（90/8/2 纯钛白克制美学 + 三段降阶金额 + 迷你走势 Sparkline + 可选低奢 Border Beam）"""
+    if trend:
+        is_up = "↑" in trend
+        is_down = "↓" in trend
+        t_cls = "kpi-hero-trend--up" if is_up else ("kpi-hero-trend--down" if is_down else "kpi-hero-trend--flat")
+    else:
+        t_cls = None
+
+    feat_cls = " kpi-card--featured" if featured else ""
+    card = ui.card().classes(f"kpi-hero-card{feat_cls}").style(f"--kpi-accent-rgb: {accent_rgb};")
+    if on_click:
+        card.style("cursor: pointer;")
+        card.on("click", on_click)
+    with card:
+        if featured:
+            ui.html('<div class="kpi-beam" aria-hidden="true"></div>')
+        with ui.card_section().classes("kpi-hero-body"):
+            # 顶行：微软雅黑加粗标签 + 克制涨跌微胶囊
+            with ui.row(wrap=False).classes("w-full items-center justify-between gap-2"):
+                ui.label(title).classes("kpi-hero-label")
+                if trend and t_cls:
+                    ui.label(trend).classes(f"kpi-hero-trend {t_cls}")
+            # 中行：纯净钛白三段降阶金融数字
+            ui.html(format_money_html(value, size="hero"), sanitize=False)
+            # 底行：走势 Sparkline + 辅助口径说明
+            with ui.row(wrap=False).classes("w-full items-end justify-between gap-2 mt-2"):
+                if subtitle:
+                    ui.label(subtitle).classes("kpi-hero-sub")
+                else:
+                    ui.element("div")
+                if sparkline_values is not None:
+                    ui.html(render_sparkline_svg(sparkline_values, color=sparkline_color, uid=sparkline_uid), sanitize=False)
+
+
+def TickerKpiStrip(items):
+    """第二层紧凑金融行情带（6 项次级指标单行细竖线分隔，高密度钛白降阶排版）
+
+    items: list of dict(title, value, trend=None, on_click=None)
+    """
+    with ui.element("div").classes("kpi-ticker-strip"):
+        for item in items:
+            cell = ui.element("div").classes("kpi-ticker-cell")
+            if item.get("on_click"):
+                cell.classes("kpi-ticker-cell--clickable")
+                cell.on("click", item["on_click"])
+            with cell:
+                with ui.row(wrap=False).classes("w-full items-center justify-between gap-1"):
+                    ui.label(item["title"]).classes("kpi-ticker-label")
+                    tr = item.get("trend")
+                    if tr:
+                        tr_cls = "kpi-ticker-delta--up" if "↑" in tr else ("kpi-ticker-delta--down" if "↓" in tr else "")
+                        ui.label(tr).classes(f"kpi-ticker-delta {tr_cls}")
+                ui.html(format_money_html(item["value"], size="strip"), sanitize=False)
+
+
+# ─── KpiCard（兼容其余子页，升级为 90/8/2 纯钛白三段降阶风格） ──────
 
 def KpiCard(title, value, icon="analytics", color="blue", trend=None, trend_label=None,
-            subtitle=None, on_click=None, col_classes="flex-1 min-w-0"):
-    """KPI 指标卡片 — 大数字 + 图标 + 趋势标签 + 可点击跳转
-
-    用法:
-        KpiCard("资产总计", "¥1,234,567", "account_balance", "blue", trend="↑ 2.3%")
-        KpiCard("本月收入", "¥89,000", "trending_up", "purple", trend="↑ 12.5%", on_click=go_income)
-    """
-    hex_c, bg_c = _KPI_COLORS.get(color, _KPI_COLORS["blue"])
+            subtitle=None, on_click=None, col_classes="flex-1 min-w-0", featured=False):
+    """KPI 指标卡片 — 纯钛白三段降阶大数字 + 克制语义徽标 + 可点击跳转"""
+    hex_c, bg_c, rgb_c = _KPI_COLORS.get(color, _KPI_COLORS["blue"])
     if trend:
         trend_color = ("var(--c-success)", "var(--c-success-light)") if "↑" in trend else \
                       ("var(--c-danger)", "var(--c-danger-light)") if "↓" in trend else \
@@ -77,29 +247,27 @@ def KpiCard(title, value, icon="analytics", color="blue", trend=None, trend_labe
     else:
         trend_color = None
 
-    card = ui.card().classes(f"kpi-card {col_classes}").props(f"data-color={color}")
+    feat_cls = " kpi-card--featured" if featured else ""
+    card = ui.card().classes(f"kpi-card{feat_cls} {col_classes}").props(f"data-color={color}").style(
+        f"--kpi-accent-rgb: {rgb_c};"
+    )
     if on_click:
         card.style("cursor:pointer;")
         card.on("click", on_click)
     with card:
-        with ui.card_section().classes("py-3 px-4"):
-            with ui.row().classes("items-center gap-3"):
-                with ui.element("div").style(
-                    f"width:40px; height:40px; border-radius:10px; background:{bg_c}; "
-                    f"display:flex; align-items:center; justify-content:center; flex-shrink:0;"
-                ):
-                    ui.icon(icon).classes("kpi-icon").style(f"color:{hex_c}")
-                with ui.column().classes("gap-0.5 flex-1 min-w-0"):
-                    ui.label(title).classes("text-xs font-medium truncate").style("color:var(--c-text-muted)")
-                    ui.label(str(value)).classes("kpi-value").style(f"color:{hex_c} !important")
-                    if subtitle:
-                        ui.label(subtitle).classes("text-xs").style("color:var(--c-text-muted)")
-            if trend and trend_color:
-                tc, tb = trend_color
-                with ui.row().classes("mt-1.5 ml-[52px]"):
+        if featured:
+            ui.html('<div class="kpi-beam" aria-hidden="true"></div>')
+        with ui.card_section().classes("kpi-card-body py-3 px-3.5"):
+            with ui.row(wrap=False).classes("items-center justify-between gap-2 w-full"):
+                ui.label(title).classes("kpi-title text-xs font-bold truncate").style("color:var(--c-text-secondary);font-family:var(--font-display);")
+                if trend and trend_color:
+                    tc, tb = trend_color
                     ui.label(trend + (f" {trend_label}" if trend_label else "")).classes("kpi-trend").style(
                         f"color:{tc}; background:{tb};"
                     )
+            ui.html(format_money_html(value, size="compact"), sanitize=False).classes("mt-1.5")
+            if subtitle:
+                ui.label(subtitle).classes("text-xs truncate mt-1").style("color:var(--c-text-muted)")
 
 
 # ─── EmptyState ─────────────────────────────────────────────────
@@ -129,7 +297,9 @@ def StatusBadge(text, status="info"):
         StatusBadge("草稿", "draft")
     """
     color, bg, icon = _STATUS_COLORS.get(status, _STATUS_COLORS["info"])
-    with ui.element("div").classes("inline-flex items-center gap-1 px-2 py-0.5 rounded"):
+    with ui.element("div").classes("inline-flex items-center gap-1 px-2 py-0.5 rounded").style(
+        f"color:{color}; background:{bg};"
+    ):
         ui.label(icon).classes("text-xs")
         ui.label(text).classes("text-xs font-medium")
 
@@ -200,7 +370,7 @@ def FormSection(title, icon=None):
             with ui.row().classes("items-center gap-2"):
                 if icon:
                     ui.icon(icon).classes("text-sm").style("color:var(--c-primary)")
-                ui.label(title).classes("text-sm font-semibold").style("color:var(--c-text-primary)")
+                ui.label(title).classes("section-title text-sm font-bold").style("color:var(--c-text-primary)")
         container = ui.card_section().classes("p-4")
         return container
 

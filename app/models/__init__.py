@@ -26,6 +26,7 @@ from .auxiliary import AuxiliaryCategory, VoucherEntryAuxiliary
 from .closing_entry import ClosingEntry
 from .cash_check import CashCheck
 from .check import Check
+from .payroll import Employee, PayrollRecord
 
 __all__ = [
     "Base", "engine", "get_db", "init_db", "close_db",
@@ -37,5 +38,5 @@ __all__ = [
     "FaCategory", "FixedAsset", "FaChange",
     "BankAccount", "BankStatement",
     "AuxiliaryCategory", "VoucherEntryAuxiliary",
-    "ClosingEntry", "CashCheck", "Check",
+    "ClosingEntry", "CashCheck", "Check", "Employee", "PayrollRecord",
 ]

@@ -2,8 +2,9 @@
    Responsive — 媒体查询 & 打印优化
    ============================================================ */
 
-/* 手机端底部导航 + 抽屉：仅在小屏幕显示 */
+/* 手机端底部导航 + 抽屉 + 汉堡按钮：仅在小屏幕显示 */
 @media (min-width: 769px) {
+    .hamburger-btn { display: none !important; }
     .bottom-nav { display: none !important; }
     .drawer-overlay { display: none !important; }
     #drawerSidebar { display: none !important; }
@@ -30,10 +31,35 @@
     }
 }
 
+/* ===== 平板适配 (1200px以下) ===== */
+@media (max-width: 1200px) {
+    .kpi-grid-5 {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    }
+    .panel-grid-4,
+    .kpi-grid-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+}
+
 /* ===== 平板适配 (1024px以下) ===== */
 @media (max-width: 1024px) {
     .kpi-card {
         min-width: calc(50% - 8px) !important;
+    }
+    .kpi-grid-3 > .kpi-card,
+    .kpi-grid-4 > .kpi-card,
+    .kpi-grid-5 > .kpi-card {
+        min-width: 0 !important;
+    }
+    .panel-grid-2,
+    .panel-grid-3,
+    .panel-split-1-2,
+    .panel-split-2-1 {
+        grid-template-columns: 1fr !important;
+    }
+    .kpi-grid-3 {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     }
     .header-grid {
         gap: 12px;
@@ -47,6 +73,12 @@
 @media (max-width: 768px) {
     .kpi-card {
         min-width: 100% !important;
+    }
+    .kpi-grid-3,
+    .kpi-grid-4,
+    .kpi-grid-5,
+    .panel-grid-4 {
+        grid-template-columns: 1fr !important;
     }
     .header-bar {
         height: 56px !important;
