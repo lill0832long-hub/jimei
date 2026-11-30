@@ -28,6 +28,7 @@ from .cash_check import CashCheck
 from .check import Check
 from .payroll import Employee, PayrollRecord
 from .counterparty import Counterparty, ArApBill, ArApSettlement
+from .portal import PortalTicket, PortalMessage, StatementConfirmation
 
 __all__ = [
     "Base", "engine", "get_db", "init_db", "close_db",
@@ -41,4 +42,5 @@ __all__ = [
     "AuxiliaryCategory", "VoucherEntryAuxiliary",
     "ClosingEntry", "CashCheck", "Check", "Employee", "PayrollRecord",
     "Counterparty", "ArApBill", "ArApSettlement",
+    "PortalTicket", "PortalMessage", "StatementConfirmation",
 ]

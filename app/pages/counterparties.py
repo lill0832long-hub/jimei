@@ -22,6 +22,7 @@ from app.services import (
     AuthService,
     CounterpartyService,
     LedgerService,
+    PortalService,
 )
 
 _ROLE_META = {
@@ -74,7 +75,7 @@ def _get_hub_tab(default_tab: str = "master") -> str:
         state._hub_tabs = {}
         hub_tabs = state._hub_tabs
     val = hub_tabs.get("counterparties", default_tab)
-    return val if val in {"master", "bills", "aging", "statement"} else default_tab
+    return val if val in {"master", "bills", "aging", "statement", "portal"} else default_tab
 
 
 def _set_hub_tab(tab_key: str):
@@ -107,6 +108,7 @@ def render_counterparties_hub():
         ("bills", "应收应付", "request_quote"),
         ("aging", "账龄分析", "hourglass_top"),
         ("statement", "往来对账单", "fact_check"),
+        ("portal", "客户门户协同", "support_agent"),
     ]
 
     with ui.tabs(
@@ -125,6 +127,8 @@ def render_counterparties_hub():
             _render_aging_tab(ledger_id)
         with ui.tab_panel("statement").classes("reports-tab-panel"):
             _render_statement_tab(ledger_id)
+        with ui.tab_panel("portal").classes("reports-tab-panel"):
+            _render_portal_collab_tab(ledger_id)
 
 
 # ═══════════════════════════════════════════════════════
@@ -1209,3 +1213,411 @@ def _render_statement_tab(ledger_id: int):
     cp_sel.on_value_change(lambda _e: _load_statement())
     stype_sel.on_value_change(lambda _e: _load_statement())
     _load_statement()
+
+
+# ═══════════════════════════════════════════════════════
+#  Tab 5: 客户门户协同（二期 — 传票审核 | 工单回复 | 对账签认 | 门户账号）
+# ═══════════════════════════════════════════════════════
+
+_PORTAL_DOC_CAT = {"invoice": "发票", "bank_slip": "银行回单", "contract": "合同协议", "other": "其他资料"}
+_PORTAL_DOC_ST = {"pending": ("待审核", "orange"), "booked": ("已入账", "positive"), "rejected": ("已退回", "negative")}
+_PORTAL_TK_ST = {"open": ("待受理", "orange"), "in_progress": ("处理中", "blue"), "resolved": ("已解决", "positive"), "closed": ("已关闭", "grey")}
+
+
+def _render_portal_collab_tab(ledger_id: int):
+    accounts = PortalService.list_accounts(ledger_id) or []
+    docs = PortalService.list_documents(ledger_id, limit=200) or []
+    tickets = PortalService.list_tickets(ledger_id, limit=100) or []
+    confirmations = PortalService.list_confirmations(ledger_id, limit=50) or []
+
+    pending_docs = sum(1 for d in docs if (d.get("review_status") or "pending") == "pending")
+    open_tks = sum(1 for t in tickets if t.get("status") in ("open", "in_progress"))
+    disputed_cnt = sum(1 for c in confirmations if c.get("status") == "disputed")
+
+    render_kpi_cards([
+        ("门户账号数", f"{len(accounts)} 个", "badge", "blue", "独立 /portal 外部客户账号"),
+        ("待审客户票据", f"{pending_docs} 份", "fact_check", "orange", f"累计收到 {len(docs)} 份票据"),
+        ("待处理客户工单", f"{open_tks} 单", "support_agent", "purple", f"工单总数 {len(tickets)} 单"),
+        ("对账异议提醒", f"{disputed_cnt} 笔", "report_problem", "red", f"电子签认共 {len(confirmations)} 条"),
+    ])
+
+    # 快捷入口横幅
+    with ui.card().classes("w-full mb-3"):
+        with ui.card_section().classes("py-2.5 px-4"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("public", size="20px").classes("text-primary")
+                    ui.label("独立 H5 客户自助门户地址：").classes("text-sm font-semibold")
+                    ui.badge("/portal", color="primary").props("outline")
+                    ui.label("（严格按 client_portal 角色行级隔离，支持手机端传票、对账签认与专属沟通）").classes("text-xs").style("color:var(--c-text-muted)")
+                with ui.row().classes("items-center gap-2"):
+                    ui.button(
+                        "开通客户门户账号",
+                        color="primary",
+                        icon="person_add",
+                        on_click=lambda: _show_create_portal_account_dialog(ledger_id),
+                    ).props("dense no-caps")
+                    ui.button(
+                        "新标签页打开 /portal",
+                        color="secondary",
+                        icon="open_in_new",
+                        on_click=lambda: ui.navigate.to("/portal", new_tab=True),
+                    ).props("dense outline no-caps")
+
+    # 子功能切换区
+    with ui.card().classes("w-full"):
+        with ui.tabs(value="docs").classes("w-full border-b").style("border-color:var(--c-border-light)") as sub_tabs:
+            ui.tab("docs", label=f"票据审核队列 ({pending_docs})", icon="receipt_long").props("no-caps")
+            ui.tab("tickets", label=f"客户工单箱 ({open_tks})", icon="forum").props("no-caps")
+            ui.tab("confirms", label=f"对账签认记录 ({len(confirmations)})", icon="verified").props("no-caps")
+            ui.tab("accounts", label=f"门户账号管理 ({len(accounts)})", icon="manage_accounts").props("no-caps")
+
+        with ui.tab_panels(sub_tabs, value="docs").classes("w-full"):
+            # 1) 票据审核队列
+            with ui.tab_panel("docs").classes("p-3"):
+                if not docs:
+                    EmptyState(icon="cloud_upload", message="暂无客户上传票据", hint="客户在 /portal 上传发票或银行回单后将实时出现在此队列")
+                else:
+                    doc_by_id = {d["id"]: d for d in docs}
+                    cols = [
+                        {"name": "file_name", "label": "票据文件", "field": "file_name", "align": "left"},
+                        {"name": "cat", "label": "分类", "field": "cat", "align": "center", "style": "width:88px"},
+                        {"name": "cp", "label": "来源客户", "field": "cp", "align": "left"},
+                        {"name": "note", "label": "客户说明", "field": "note", "align": "left"},
+                        {"name": "status", "label": "审核状态", "field": "status", "align": "center", "style": "width:92px"},
+                        {"name": "voucher", "label": "关联凭证", "field": "voucher", "align": "center", "style": "width:110px"},
+                        {"name": "created_at", "label": "上传时间", "field": "created_at", "align": "center", "style": "width:140px"},
+                        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:190px"},
+                    ]
+                    rows = []
+                    for d in docs:
+                        st_lbl, st_col = _PORTAL_DOC_ST.get(d.get("review_status"), ("待审核", "orange"))
+                        rows.append({
+                            "id": d["id"],
+                            "file_name": d["file_name"],
+                            "cat": _PORTAL_DOC_CAT.get(d.get("doc_category"), "其他"),
+                            "cp": d.get("counterparty_name") or d.get("uploader_name") or "—",
+                            "note": d.get("client_note") or "—",
+                            "status": st_lbl,
+                            "status_color": st_col,
+                            "voucher": d.get("linked_voucher_no") or "—",
+                            "created_at": str(d.get("created_at") or "")[:16],
+                            "has_file": bool(d.get("file_path")),
+                        })
+                    tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+                    apply_table_style(tbl)
+                    tbl.add_slot("body-cell-status", r"""
+                        <q-td key="status" :props="props">
+                            <q-badge :color="props.row.status_color" :label="props.row.status" />
+                        </q-td>
+                    """)
+                    tbl.add_slot("body-cell-actions", r"""
+                        <q-td key="actions" :props="props">
+                            <div class="row items-center justify-center gap-1 no-wrap">
+                                <q-btn flat dense no-caps size="sm" color="positive" icon="check" label="入账"
+                                       @click="$parent.$emit('book', props.row.id)" />
+                                <q-btn flat dense no-caps size="sm" color="negative" icon="undo" label="退回"
+                                       @click="$parent.$emit('reject', props.row.id)" />
+                                <q-btn v-if="props.row.has_file" flat dense no-caps size="sm" color="primary" icon="download"
+                                       @click="$parent.$emit('dl', props.row.id)" />
+                            </div>
+                        </q-td>
+                    """)
+                    tbl.on("book", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "booked"))
+                    tbl.on("reject", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "rejected"))
+                    tbl.on("dl", lambda e: ui.navigate.to(f"/api/v1/portal/documents/{int(_event_arg(e))}/download?ledger_id={ledger_id}", new_tab=True))
+
+            # 2) 客户工单箱
+            with ui.tab_panel("tickets").classes("p-3"):
+                if not tickets:
+                    EmptyState(icon="support_agent", message="暂无客户咨询工单", hint="客户在 /portal 发起咨询或提交对账异议时将显示在此处")
+                else:
+                    cols = [
+                        {"name": "ticket_no", "label": "工单号", "field": "ticket_no", "align": "left", "style": "width:125px"},
+                        {"name": "title", "label": "工单主题", "field": "title", "align": "left"},
+                        {"name": "cp", "label": "客户", "field": "cp", "align": "left", "style": "width:140px"},
+                        {"name": "priority", "label": "优先级", "field": "priority", "align": "center", "style": "width:76px"},
+                        {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
+                        {"name": "msg_cnt", "label": "消息数", "field": "msg_cnt", "align": "center", "style": "width:70px"},
+                        {"name": "created_at", "label": "发起时间", "field": "created_at", "align": "center", "style": "width:140px"},
+                        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:110px"},
+                    ]
+                    rows = []
+                    for t in tickets:
+                        st_lbl, st_col = _PORTAL_TK_ST.get(t.get("status"), ("待受理", "orange"))
+                        rows.append({
+                            "id": t["id"],
+                            "ticket_no": t["ticket_no"],
+                            "title": t["title"],
+                            "cp": t.get("counterparty_name") or t.get("created_by_name") or "—",
+                            "priority": "加急" if t.get("priority") == "urgent" else "普通",
+                            "prio_color": "negative" if t.get("priority") == "urgent" else "grey-7",
+                            "status": st_lbl,
+                            "status_color": st_col,
+                            "msg_cnt": t.get("message_count", 0),
+                            "created_at": str(t.get("created_at") or "")[:16],
+                        })
+                    tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+                    apply_table_style(tbl)
+                    tbl.add_slot("body-cell-priority", r"""
+                        <q-td key="priority" :props="props">
+                            <q-badge :color="props.row.prio_color" :label="props.row.priority" outline />
+                        </q-td>
+                    """)
+                    tbl.add_slot("body-cell-status", r"""
+                        <q-td key="status" :props="props">
+                            <q-badge :color="props.row.status_color" :label="props.row.status" />
+                        </q-td>
+                    """)
+                    tbl.add_slot("body-cell-actions", r"""
+                        <q-td key="actions" :props="props">
+                            <q-btn flat dense no-caps size="sm" color="primary" icon="chat" label="回复处理"
+                                   @click="$parent.$emit('open_tk', props.row.id)" />
+                        </q-td>
+                    """)
+                    tbl.on("open_tk", lambda e: _show_accountant_ticket_dialog(ledger_id, int(_event_arg(e))))
+
+            # 3) 对账签认记录
+            with ui.tab_panel("confirms").classes("p-3"):
+                if not confirmations:
+                    EmptyState(icon="verified", message="暂无客户电子对账签认记录", hint="客户在 /portal 确认或质疑往来对账单后自动留痕")
+                else:
+                    cols = [
+                        {"name": "cp", "label": "往来单位", "field": "cp", "align": "left"},
+                        {"name": "period", "label": "对账期间", "field": "period", "align": "center", "style": "width:190px"},
+                        {"name": "balance", "label": "签认期末余额", "field": "balance", "align": "right", "style": "width:125px"},
+                        {"name": "status", "label": "签认结果", "field": "status", "align": "center", "style": "width:90px"},
+                        {"name": "comment", "label": "客户备注 / 异议说明", "field": "comment", "align": "left"},
+                        {"name": "signer", "label": "签认人 / 时间", "field": "signer", "align": "center", "style": "width:180px"},
+                    ]
+                    rows = [
+                        {
+                            "id": c["id"],
+                            "cp": c.get("counterparty_name") or "—",
+                            "period": f"{c['start_date']} ~ {c['end_date']}",
+                            "balance": _fmt_fen(c.get("closing_balance_fen")),
+                            "status": "已确认" if c["status"] == "confirmed" else "存在异议",
+                            "status_color": "positive" if c["status"] == "confirmed" else "negative",
+                            "comment": c.get("client_comment") or "—",
+                            "signer": f"{c.get('confirmed_by_name') or '—'} · {str(c.get('confirmed_at') or '')[:16]}",
+                        }
+                        for c in confirmations
+                    ]
+                    tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+                    apply_table_style(tbl)
+                    tbl.add_slot("body-cell-status", r"""
+                        <q-td key="status" :props="props">
+                            <q-badge :color="props.row.status_color" :label="props.row.status" />
+                        </q-td>
+                    """)
+
+            # 4) 门户账号管理
+            with ui.tab_panel("accounts").classes("p-3"):
+                if not accounts:
+                    EmptyState(icon="manage_accounts", message="尚未开通外部客户门户账号", hint="点击上方「开通客户门户账号」为客户或企业老板分配独立登录账号")
+                else:
+                    acc_map = {a["id"]: a for a in accounts}
+                    cols = [
+                        {"name": "username", "label": "登录账号", "field": "username", "align": "left", "style": "width:140px"},
+                        {"name": "display_name", "label": "显示名称", "field": "display_name", "align": "left"},
+                        {"name": "bound", "label": "绑定视角", "field": "bound", "align": "left"},
+                        {"name": "phone", "label": "联系电话", "field": "phone", "align": "center", "style": "width:130px"},
+                        {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
+                        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:110px"},
+                    ]
+                    rows = [
+                        {
+                            "id": a["id"],
+                            "username": a["username"],
+                            "display_name": a.get("display_name") or a["username"],
+                            "bound": a.get("counterparty_name") or "企业老板（全账套简报视角）",
+                            "phone": a.get("phone") or "—",
+                            "status": "启用" if a.get("is_active") else "已停用",
+                            "status_color": "positive" if a.get("is_active") else "grey",
+                            "is_active": bool(a.get("is_active")),
+                        }
+                        for a in accounts
+                    ]
+                    tbl = ui.table(columns=cols, rows=rows, row_key="id").classes("w-full text-sm")
+                    apply_table_style(tbl)
+                    tbl.add_slot("body-cell-status", r"""
+                        <q-td key="status" :props="props">
+                            <q-badge :color="props.row.status_color" :label="props.row.status" />
+                        </q-td>
+                    """)
+                    tbl.add_slot("body-cell-actions", r"""
+                        <q-td key="actions" :props="props">
+                            <q-btn flat dense no-caps size="sm"
+                                   :color="props.row.is_active ? 'negative' : 'positive'"
+                                   :label="props.row.is_active ? '停用' : '启用'"
+                                   @click="$parent.$emit('toggle', props.row.id)" />
+                        </q-td>
+                    """)
+                    def _on_toggle(e):
+                        uid = int(_event_arg(e))
+                        acc = acc_map.get(uid)
+                        if not acc:
+                            return
+                        try:
+                            PortalService.toggle_account(ledger_id, uid, not acc["is_active"])
+                            show_toast(f"账号 {acc['username']} 状态已更新", "success")
+                            refresh_main()
+                        except Exception as exc:
+                            show_toast(str(exc), "error")
+                    tbl.on("toggle", _on_toggle)
+
+
+def _show_create_portal_account_dialog(ledger_id: int):
+    cps = CounterpartyService.list(ledger_id, active_only=True) or []
+    cp_opts = {0: "企业老板视角（查看本账套月度经营与纳税简报）"}
+    for c in cps:
+        cp_opts[c["id"]] = f"往来客户：{c['code']} · {c['name']}"
+
+    dlg = ui.dialog()
+    with dlg, ui.card().classes("w-[520px] max-w-full"):
+        with ui.card_section():
+            ui.label("开通外部客户门户账号").classes("text-lg font-bold")
+            ui.label("客户使用该账号登录 /portal，权限严格隔离在指定账套或往来单位范围内。").classes("text-xs").style("color:var(--c-text-muted)")
+        with ui.card_section().classes("gap-2.5 pt-0"):
+            scope_sel = ui.select(options=cp_opts, value=0, label="绑定数据视角 *").props("outlined dense").classes("w-full")
+            with ui.row().classes("w-full gap-2"):
+                u_inp = ui.input("登录账号（至少3位）*").props("outlined dense").classes("flex-1")
+                p_inp = ui.input("初始密码（至少6位）*", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
+            with ui.row().classes("w-full gap-2"):
+                dn_inp = ui.input("显示名称", placeholder="选填，默认取客户名").props("outlined dense").classes("flex-1")
+                ph_inp = ui.input("联系电话", placeholder="选填").props("outlined dense").classes("flex-1")
+
+        def _create():
+            try:
+                cid = int(scope_sel.value or 0)
+                acc = PortalService.create_account(
+                    ledger_id=ledger_id,
+                    username=(u_inp.value or "").strip(),
+                    password=p_inp.value or "",
+                    display_name=(dn_inp.value or "").strip(),
+                    phone=(ph_inp.value or "").strip(),
+                    counterparty_id=(cid if cid > 0 else None),
+                )
+                show_toast(f"客户门户账号「{acc['username']}」已开通，可前往 /portal 登录", "success")
+                dlg.close()
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+
+        with ui.card_section().classes("row justify-end gap-2 pt-0"):
+            ui.button("取消", on_click=dlg.close).props("flat no-caps")
+            ui.button("立即开通", color="primary", on_click=_create).props("no-caps")
+    dlg.open()
+
+
+def _show_review_doc_dialog(ledger_id: int, doc: dict, action: str):
+    if not doc:
+        return
+    is_book = action == "booked"
+    dlg = ui.dialog()
+    with dlg, ui.card().classes("w-[480px] max-w-full"):
+        with ui.card_section():
+            ui.label("审核通过并标记已入账" if is_book else "退回客户票据").classes("text-lg font-bold")
+            ui.label(f"文件：{doc['file_name']} ｜ 来源：{doc.get('counterparty_name') or '—'}").classes("text-xs mt-1").style("color:var(--c-text-muted)")
+        with ui.card_section().classes("gap-2.5 pt-0"):
+            vno_inp = ui.input("关联凭证号（选填）", value=doc.get("linked_voucher_no") or "", placeholder="例如：PZ01000012").props("outlined dense").classes("w-full")
+            if not is_book:
+                vno_inp.set_visibility(False)
+            note_inp = ui.textarea(
+                label="会计备注（选填）" if is_book else "退回原因（必填，将实时展示给客户）*",
+                placeholder="例如：影像模糊或缺少税号，请重新清晰拍照上传" if not is_book else "例如：已核对入账",
+            ).props("outlined dense rows=3").classes("w-full")
+
+        def _submit():
+            try:
+                PortalService.review_document(
+                    ledger_id=ledger_id,
+                    doc_id=int(doc["id"]),
+                    action=action,
+                    reviewer_id=(state.current_user or {}).get("id"),
+                    review_note=(note_inp.value or "").strip(),
+                    linked_voucher_no=(vno_inp.value or "").strip() if is_book else None,
+                )
+                show_toast("票据审核状态已更新并同步至客户门户", "success")
+                dlg.close()
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+
+        with ui.card_section().classes("row justify-end gap-2 pt-0"):
+            ui.button("取消", on_click=dlg.close).props("flat no-caps")
+            ui.button("确认入账" if is_book else "确认退回", color="positive" if is_book else "negative", on_click=_submit).props("no-caps")
+    dlg.open()
+
+
+def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
+    dlg = ui.dialog()
+    with dlg, ui.card().classes("w-[660px] max-w-full"):
+        body_col = ui.column().classes("w-full gap-2")
+
+        def _render():
+            body_col.clear()
+            detail = PortalService.get_ticket_detail(
+                ledger_id, ticket_id, counterparty_id=None, viewer_role=(state.current_user or {}).get("role", "accountant")
+            )
+            if not detail:
+                with body_col:
+                    ui.label("工单不存在").classes("text-sm text-negative")
+                return
+            st_lbl, st_col = _PORTAL_TK_ST.get(detail["status"], ("处理中", "blue"))
+            with body_col:
+                with ui.row().classes("w-full items-center justify-between"):
+                    ui.label(f"{detail['ticket_no']} · {detail['title']}").classes("text-base font-bold")
+                    with ui.row().classes("items-center gap-2"):
+                        ui.badge(st_lbl, color=st_col)
+                        if detail["status"] not in ("resolved", "closed"):
+                            ui.button(
+                                "标记已解决",
+                                on_click=lambda: (PortalService.update_ticket_status(ledger_id, ticket_id, "resolved"), _render(), refresh_main()),
+                            ).props("flat dense no-caps size=sm color=positive")
+                        if detail["status"] != "closed":
+                            ui.button(
+                                "关闭工单",
+                                on_click=lambda: (PortalService.update_ticket_status(ledger_id, ticket_id, "closed"), _render(), refresh_main()),
+                            ).props("flat dense no-caps size=sm color=grey-7")
+
+                ui.label(f"客户：{detail.get('counterparty_name')} ｜ 发起人：{detail.get('created_by_name')} ｜ {detail.get('created_at')}").classes("text-xs").style("color:var(--c-text-muted)")
+                ui.separator()
+                with ui.column().classes("w-full gap-2 max-h-[320px] overflow-y-auto py-1"):
+                    for m in detail.get("messages") or []:
+                        is_client = m.get("sender_role") == "client_portal"
+                        bg = "background:#F8FAFC; border:1px solid #E2E8F0;" if is_client else "background:#FDF2F4; border:1px solid #F5C2CB;"
+                        with ui.element("div").classes("w-full p-2.5 rounded-lg").style(bg):
+                            role_tag = "客户" if is_client else "我方会计"
+                            ui.label(f"{m.get('sender_name') or role_tag}（{role_tag}） · {str(m.get('created_at') or '')[:16]}").classes("text-[11px] font-medium mb-0.5").style("color:var(--c-text-muted)")
+                            ui.label(m["body"]).classes("text-sm whitespace-pre-wrap")
+
+                if detail["status"] != "closed":
+                    with ui.row().classes("w-full items-center gap-2 pt-2"):
+                        rep_inp = ui.input(placeholder="输入回复给客户的专业答复...").props("outlined dense").classes("flex-1")
+                        def _send():
+                            txt = (rep_inp.value or "").strip()
+                            if not txt:
+                                return
+                            try:
+                                u = state.current_user or {}
+                                PortalService.post_message(
+                                    ledger_id=ledger_id,
+                                    ticket_id=ticket_id,
+                                    body=txt,
+                                    sender_id=u.get("id"),
+                                    sender_name=u.get("username") or "会计",
+                                    sender_role=u.get("role") or "accountant",
+                                )
+                                _render()
+                                refresh_main()
+                            except Exception as exc:
+                                show_toast(str(exc), "error")
+                        rep_inp.on("keydown.enter", _send)
+                        ui.button("发送回复", color="primary", icon="send", on_click=_send).props("dense no-caps")
+
+        _render()
+        with ui.row().classes("w-full justify-end mt-2"):
+            ui.button("关闭窗口", on_click=dlg.close).props("flat no-caps")
+    dlg.open()
+

@@ -18,11 +18,15 @@ _COLUMN_MIGRATIONS = {
         ("phone", "TEXT"),
     ],
     "documents": [
+        ("counterparty_id", "INTEGER"),
         ("doc_category", "TEXT DEFAULT 'other'"),
         ("review_status", "TEXT DEFAULT 'pending'"),
         ("uploaded_by", "INTEGER"),
         ("linked_voucher_no", "TEXT"),
         ("client_note", "TEXT"),
+        ("review_note", "TEXT"),
+        ("reviewed_by", "INTEGER"),
+        ("reviewed_at", "TEXT"),
     ],
 }
 

@@ -19,6 +19,7 @@ _CACHED_SECRET: Optional[bytes] = None
 ACCESS_TOKEN_TTL = int(os.getenv("NIVO_ACCESS_TTL", "7200"))          # 2 小时
 REFRESH_TOKEN_TTL = int(os.getenv("NIVO_REFRESH_TTL", str(86400 * 7)))  # 7 天
 SESSION_COOKIE_NAME = "nivo_sess"
+PORTAL_COOKIE_NAME = "nivo_portal_sess"
 LEGACY_COOKIE_NAME = "sess"
 
 
@@ -146,9 +147,29 @@ def verify_session_cookie(cookie_value: str) -> Optional[dict]:
         return None
 
 
+def sign_portal_cookie(user: dict, ttl_seconds: int = 86400) -> str:
+    return encode_jwt(_user_claims(user), ttl_seconds=ttl_seconds, token_type="portal_session")
+
+
+def verify_portal_cookie(cookie_value: str) -> Optional[dict]:
+    if not cookie_value:
+        return None
+    try:
+        claims = decode_jwt(cookie_value, expected_type="portal_session")
+        return {
+            "id": claims.get("id", 0),
+            "username": claims.get("username", ""),
+            "role": claims.get("role", "client_portal"),
+            "ledger_id": claims.get("ledger_id"),
+            "counterparty_id": claims.get("counterparty_id"),
+        }
+    except PermissionError:
+        return None
+
+
 # ── FastAPI 统一鉴权与多租户 TenantGuard ──
 
-def extract_api_user(request: Request) -> dict:
+def extract_api_user(request: Request, allow_portal_cookie: bool = False) -> dict:
     """从 Authorization: Bearer <jwt> 或已签名 Session Cookie 提取并校验当前用户。"""
     auth_header = request.headers.get("Authorization", "")
     if auth_header.lower().startswith("bearer "):
@@ -165,6 +186,13 @@ def extract_api_user(request: Request) -> dict:
         except PermissionError as exc:
             raise HTTPException(status_code=401, detail=str(exc))
 
+    if allow_portal_cookie:
+        raw_portal = request.cookies.get(PORTAL_COOKIE_NAME)
+        if raw_portal:
+            puser = verify_portal_cookie(raw_portal)
+            if puser:
+                return puser
+
     for cname in (SESSION_COOKIE_NAME, LEGACY_COOKIE_NAME):
         raw_cookie = request.cookies.get(cname)
         if raw_cookie:
@@ -177,7 +205,45 @@ def extract_api_user(request: Request) -> dict:
 
 async def require_api_user(request: Request) -> dict:
     """FastAPI Depends 依赖：强制要求合法登录态。"""
-    return extract_api_user(request)
+    return extract_api_user(request, allow_portal_cookie=False)
+
+
+async def require_portal_user(request: Request) -> dict:
+    """FastAPI Depends 依赖：门户路由鉴权（接受 Bearer JWT、nivo_portal_sess 或内部会话 Cookie）。"""
+    return extract_api_user(request, allow_portal_cookie=True)
+
+
+def enforce_portal_scope(
+    user: dict,
+    requested_ledger_id: Optional[int] = None,
+    requested_counterparty_id: Optional[int] = None,
+) -> tuple[int, Optional[int]]:
+    """PortalGuard：严格约束客户门户的 (ledger_id, counterparty_id) 数据边界。
+
+    - client_portal 角色：强制锁定至其绑定的 ledger_id 与 counterparty_id，严禁跨账套或越权窥探他人往来。
+    - 内部角色（admin / accountant 等）：允许按账套访问（非 admin 仍受所属 ledger_id 限制）。
+    """
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    role = user.get("role", "viewer")
+
+    if role == "client_portal":
+        u_lid = user.get("ledger_id")
+        u_cp = user.get("counterparty_id")
+        if not u_lid:
+            raise HTTPException(status_code=403, detail="客户门户账号未绑定账套，请联系专属会计")
+        if requested_ledger_id is not None and int(requested_ledger_id) != int(u_lid):
+            raise HTTPException(status_code=403, detail="无权访问其他企业账套")
+        if u_cp is not None and requested_counterparty_id is not None and int(requested_counterparty_id) != int(u_cp):
+            raise HTTPException(status_code=403, detail="无权访问其他往来单位的数据")
+        return int(u_lid), (int(u_cp) if u_cp is not None else None)
+
+    # 内部财务角色访问门户协同接口
+    lid = requested_ledger_id if requested_ledger_id is not None else user.get("ledger_id")
+    if lid is None:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    return int(lid), (int(requested_counterparty_id) if requested_counterparty_id is not None else None)
 
 
 def enforce_ledger_access(user: dict, ledger_id: Optional[int], allow_portal: bool = False) -> None:

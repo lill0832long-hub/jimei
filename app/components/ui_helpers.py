@@ -128,6 +128,7 @@ _MERGED_PAGE_ALIASES = {
     "ar_ap":               ("counterparties", "bills"),
     "aging":               ("counterparties", "aging"),
     "statement":           ("counterparties", "statement"),
+    "portal_collab":       ("counterparties", "portal"),
 }
 
 

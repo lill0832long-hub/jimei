@@ -302,6 +302,13 @@ def index():
 
 # ── 手机端抽屉式侧边栏 + 遮罩层 ──
 
+# ── 外部客户自助门户独立 H5 路由（/portal） ──
+@ui.page("/portal")
+def portal_index():
+    from app.pages.portal import render_portal_page
+    render_portal_page()
+
+
 # ── 启动 ──
 if __name__ == "__main__":
     ui.run(

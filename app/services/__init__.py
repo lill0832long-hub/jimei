@@ -12,6 +12,8 @@ from .invoice_service import InvoiceService
 from .payroll_service import PayrollService
 from .counterparty_service import CounterpartyService
 from .arap_service import ArApService
+from .portal_service import PortalService
+from .storage_service import StorageService
 from .backup import start_auto_backup
 
 __all__ = [
@@ -28,5 +30,7 @@ __all__ = [
     "PayrollService",
     "CounterpartyService",
     "ArApService",
+    "PortalService",
+    "StorageService",
     "start_auto_backup",
 ]

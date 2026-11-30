@@ -474,5 +474,7 @@ async def api_v1_statement(
 
 
 def register_api_v1(app) -> None:
-    """将 /api/v1/* 路由挂载至 FastAPI / NiceGUI 应用。"""
+    """将 /api/v1/* 及二期 /api/v1/portal/* 路由挂载至 FastAPI / NiceGUI 应用。"""
     app.include_router(router)
+    from app.api_portal import register_api_portal
+    register_api_portal(app)
