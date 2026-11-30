@@ -109,7 +109,7 @@ def render_counterparties_hub():
         ("bills", "应收应付", "request_quote"),
         ("aging", "账龄分析", "hourglass_top"),
         ("statement", "往来对账单", "fact_check"),
-        ("portal", "客户门户协同", "support_agent"),
+        ("portal", "客户自助协同", "support_agent"),
     ]
 
     with ui.tabs(
@@ -679,7 +679,7 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
             summary_inp = ui.input("单据摘要", placeholder="例如：2026年Q4技术服务费").props("outlined dense").classes("w-full")
             with ui.row().classes("w-full gap-4 flex-wrap"):
                 auto_confirm_cb = ui.checkbox("保存后立即确认并生成草稿凭证（含往来辅助核算）", value=False).props("dense")
-                portal_vis_cb = ui.checkbox("对外部客户门户可见（/portal 可查看并对账）", value=True).props("dense")
+                portal_vis_cb = ui.checkbox("对客户自助工作台可见（客户登录后可查看并对账）", value=True).props("dense")
 
         def _recalc_due(_e=None):
             try:
@@ -1282,15 +1282,16 @@ def _render_portal_collab_tab(ledger_id: int):
         ("对账异议提醒", f"{disputed_cnt} 笔", "report_problem", "red", f"电子签认共 {len(confirmations)} 条"),
     ])
 
-    # 快捷入口横幅
+    # 统一入口横幅（已与 Nivo V2.1 主登录页合一，按账号角色自动切换视角）
+    from app.version import APP_TITLE
     with ui.card().classes("w-full mb-3"):
         with ui.card_section().classes("py-2.5 px-4"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.icon("public", size="20px").classes("text-primary")
-                    ui.label("独立 H5 客户自助门户地址：").classes("text-sm font-semibold")
-                    ui.badge("/portal", color="primary").props("outline")
-                    ui.label("（支持限时邀请码自助设密注册、自主申请待会计审批与微信/手机端使用）").classes("text-xs").style("color:var(--c-text-muted)")
+                    ui.icon("hub", size="20px").classes("text-primary")
+                    ui.label("统一登录与注册入口：").classes("text-sm font-semibold")
+                    ui.badge("/", color="primary").props("outline")
+                    ui.label(f"（客户与会计共用 {APP_TITLE} 登录页，登录后按角色自动进入客户自助工作台，支持邀请码 /?invite=... 一键激活）").classes("text-xs").style("color:var(--c-text-muted)")
                 with ui.row().classes("items-center gap-2"):
                     ui.button(
                         "生成邀请码",
@@ -1299,16 +1300,16 @@ def _render_portal_collab_tab(ledger_id: int):
                         on_click=lambda: _show_create_invite_dialog(ledger_id),
                     ).props("dense no-caps")
                     ui.button(
-                        "直接开通账号",
+                        "直接开通客户账号",
                         color="secondary",
                         icon="person_add",
                         on_click=lambda: _show_create_portal_account_dialog(ledger_id),
                     ).props("dense outline no-caps")
                     ui.button(
-                        "新标签页打开 /portal",
+                        "预览客户视图",
                         color="secondary",
-                        icon="open_in_new",
-                        on_click=lambda: ui.navigate.to("/portal", new_tab=True),
+                        icon="preview",
+                        on_click=lambda: _show_client_preview_dialog(ledger_id),
                     ).props("dense outline no-caps")
 
     # 子功能切换区
@@ -1325,7 +1326,7 @@ def _render_portal_collab_tab(ledger_id: int):
             # 1) 票据审核队列
             with ui.tab_panel("docs").classes("p-3"):
                 if not docs:
-                    EmptyState(icon="cloud_upload", message="暂无客户上传票据", hint="客户在 /portal 上传发票或银行回单后将实时出现在此队列")
+                    EmptyState(icon="cloud_upload", message="暂无客户上传票据", hint="客户登录 Nivo 自助工作台上传发票或银行回单后将实时出现在此队列")
                 else:
                     doc_by_id = {d["id"]: d for d in docs}
                     cols = [
@@ -1382,7 +1383,7 @@ def _render_portal_collab_tab(ledger_id: int):
             # 2) 客户工单箱
             with ui.tab_panel("tickets").classes("p-3"):
                 if not tickets:
-                    EmptyState(icon="support_agent", message="暂无客户咨询工单", hint="客户在 /portal 发起咨询或提交对账异议时将显示在此处")
+                    EmptyState(icon="support_agent", message="暂无客户咨询工单", hint="客户在 Nivo 自助工作台发起咨询或提交对账异议时将显示在此处")
                 else:
                     cols = [
                         {"name": "ticket_no", "label": "工单号", "field": "ticket_no", "align": "left", "style": "width:125px"},
@@ -1432,7 +1433,7 @@ def _render_portal_collab_tab(ledger_id: int):
             # 3) 对账签认记录
             with ui.tab_panel("confirms").classes("p-3"):
                 if not confirmations:
-                    EmptyState(icon="verified", message="暂无客户电子对账签认记录", hint="客户在 /portal 确认或质疑往来对账单后自动留痕")
+                    EmptyState(icon="verified", message="暂无客户电子对账签认记录", hint="客户在 Nivo 自助工作台确认或质疑往来对账单后自动留痕")
                 else:
                     cols = [
                         {"name": "cp", "label": "往来单位", "field": "cp", "align": "left"},
@@ -1596,7 +1597,7 @@ def _render_portal_collab_tab(ledger_id: int):
             # 6) 外部注册申请审批
             with ui.tab_panel("regs").classes("p-3"):
                 if not reg_reqs:
-                    EmptyState(icon="how_to_reg", message="暂无客户门户自主申请记录", hint="外部客户在 /portal 点击「申请开通」提交后将实时出现在此队列等待审批")
+                    EmptyState(icon="how_to_reg", message="暂无客户自主申请记录", hint="外部客户在 Nivo 登录页点击「注册新账号 / 邀请码激活 → 申请客户账号」提交后将实时出现在此队列等待审批")
                 else:
                     req_map = {r["id"]: r for r in reg_reqs}
                     reg_st_meta = {"pending": ("待审批", "orange"), "approved": ("已通过", "positive"), "rejected": ("已拒绝", "negative")}
@@ -1654,8 +1655,8 @@ def _show_create_invite_dialog(ledger_id: int):
     dlg = ui.dialog()
     with dlg, ui.card().classes("w-[500px] max-w-full"):
         with ui.card_section():
-            ui.label("生成客户门户注册邀请码").classes("text-lg font-bold")
-            ui.label("发给客户后，客户在 /portal?invite=邀请码 页面凭手机验证码自行设密即可激活账号。").classes("text-xs").style("color:var(--c-text-muted)")
+            ui.label("生成客户注册邀请码").classes("text-lg font-bold")
+            ui.label("发给客户后，客户直接访问 /?invite=邀请码（统一 Nivo 登录页）凭手机验证码自行设密即可激活账号。").classes("text-xs").style("color:var(--c-text-muted)")
         with ui.card_section().classes("gap-2.5 pt-0"):
             scope_sel = ui.select(options=cp_opts, value=0, label="预绑定数据视角 *").props("outlined dense").classes("w-full")
             with ui.row().classes("w-full gap-2"):
@@ -1722,7 +1723,7 @@ def _show_review_reg_dialog(ledger_id: int, req: dict, action: str):
                     auto_create_counterparty=(bv == -1),
                     review_note=(note_inp.value or "").strip(),
                 )
-                msg = f"已审批通过，账号「{res.get('username')}」现可登录 /portal" if is_approve else "已拒绝该门户开通申请"
+                msg = f"已审批通过，账号「{res.get('username')}」现可直接从 Nivo 统一登录页（/）登录" if is_approve else "已拒绝该客户账号开通申请"
                 show_toast(msg, "success")
                 dlg.close()
                 refresh_main()
@@ -1744,8 +1745,8 @@ def _show_create_portal_account_dialog(ledger_id: int):
     dlg = ui.dialog()
     with dlg, ui.card().classes("w-[520px] max-w-full"):
         with ui.card_section():
-            ui.label("开通外部客户门户账号").classes("text-lg font-bold")
-            ui.label("客户使用该账号登录 /portal，权限严格隔离在指定账套或往来单位范围内。").classes("text-xs").style("color:var(--c-text-muted)")
+            ui.label("开通客户自助账号").classes("text-lg font-bold")
+            ui.label("客户使用该账号在 Nivo 统一入口（/）直接登录，系统按角色自动进入客户自助工作台，权限严格隔离在指定账套或往来单位范围内。").classes("text-xs").style("color:var(--c-text-muted)")
         with ui.card_section().classes("gap-2.5 pt-0"):
             scope_sel = ui.select(options=cp_opts, value=0, label="绑定数据视角 *").props("outlined dense").classes("w-full")
             with ui.row().classes("w-full gap-2"):
@@ -1766,7 +1767,7 @@ def _show_create_portal_account_dialog(ledger_id: int):
                     phone=(ph_inp.value or "").strip(),
                     counterparty_id=(cid if cid > 0 else None),
                 )
-                show_toast(f"客户门户账号「{acc['username']}」已开通，可前往 /portal 登录", "success")
+                show_toast(f"客户账号「{acc['username']}」已开通，可直接在 Nivo 统一入口（/）登录", "success")
                 dlg.close()
                 refresh_main()
             except Exception as exc:
@@ -2052,7 +2053,7 @@ def _show_dunning_dialog(ledger_id: int, aging_row: dict):
         with ui.card_section():
             ui.label(f"发送逾期催收提醒 · {aging_row.get('counterparty_name')}").classes("text-base font-bold")
             ui.label(
-                f"逾期未结总额：{_fmt_fen(aging_row.get('overdue_fen'))} ｜ 系统将自动生成加急催收工单直达该客户的 /portal 门户。"
+                f"逾期未结总额：{_fmt_fen(aging_row.get('overdue_fen'))} ｜ 系统将自动生成加急催收工单直达该客户的自助工作台。"
             ).classes("text-xs mt-1").style("color:var(--c-text-muted)")
         with ui.card_section().classes("pt-0"):
             note_inp = ui.textarea("补充催收说明（选填）", placeholder="例如：请于本周五前安排对公打款并回传水单").props("outlined dense rows=3").classes("w-full")
@@ -2074,5 +2075,45 @@ def _show_dunning_dialog(ledger_id: int, aging_row: dict):
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dlg.close).props("flat no-caps")
             ui.button("立即发送催收提醒", color="negative", icon="campaign", on_click=_do_dun).props("no-caps")
+    dlg.open()
+
+
+def _show_client_preview_dialog(ledger_id: int):
+    """在当前会计端页面内直接预览客户自助工作台视图（无需跳转第二个门户或退出当前会计账号）。"""
+    from app.pages.portal import render_client_workspace
+
+    cps = CounterpartyService.list(ledger_id, active_only=True) or []
+    cp_opts = {0: "企业老板视角（月度经营与纳税预估简报）"}
+    for c in cps:
+        cp_opts[c["id"]] = f"往来客户：{c['code']} · {c['name']}"
+
+    dlg = ui.dialog()
+    with dlg, ui.card().classes("w-[960px] max-w-[95vw]"):
+        with ui.card_section().classes("row items-center justify-between py-2.5 border-b").style("border-color:var(--c-border-light)"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("preview", color="primary", size="22px")
+                ui.label("客户自助工作台 · 实时视角预览").classes("text-base font-bold")
+            with ui.row().classes("items-center gap-2"):
+                scope_sel = ui.select(options=cp_opts, value=0, label="切换预览视角").props("outlined dense").classes("w-64")
+                ui.button("关闭", on_click=dlg.close).props("flat dense no-caps")
+
+        preview_box = ui.column().classes("w-full max-h-[75vh] overflow-y-auto p-3")
+
+        def _render_preview(_e=None):
+            preview_box.clear()
+            cid = int(scope_sel.value or 0)
+            u = state.current_user or {"id": 0, "username": "preview"}
+            mock_user = {
+                "id": u.get("id", 0),
+                "username": u.get("username", "preview"),
+                "role": "client_portal",
+                "ledger_id": ledger_id,
+                "counterparty_id": (cid if cid > 0 else None),
+            }
+            with preview_box:
+                render_client_workspace(mock_user, embedded_preview=True)
+
+        scope_sel.on_value_change(_render_preview)
+        _render_preview()
     dlg.open()
 

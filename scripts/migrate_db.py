@@ -1,4 +1,4 @@
-"""Nivo V5.1 版本化数据库迁移与 PostgreSQL 兼容管理工具（兼容标准 alembic_version 表）
+"""Nivo V2.1 版本化数据库迁移与 PostgreSQL 兼容管理工具（兼容标准 alembic_version 表）
 
 用法：
   python scripts/migrate_db.py upgrade      # 按版本号顺序执行全部未应用迁移并更新 alembic_version

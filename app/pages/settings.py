@@ -8,9 +8,8 @@ from app.services.ledger_service import LedgerService
 from app.services.account_service import AccountService
 from app.services.auth_service import AuthService
 
-# 版本信息（与 app.py 保持一致）
-VERSION = "5.1.0"
-VERSION_NAME = "V5.1"
+# 品牌与版本信息（单一来源：app/version.py）
+from app.version import BRAND_NAME, VERSION, VERSION_NAME
 
 
 def _parse_ledger_settings(ledger_dict):
@@ -323,19 +322,19 @@ def render_about():
             with ui.row().classes("items-center gap-3"):
                 ui.icon("account_balance", size="xl").style("color:var(--c-primary)")
                 with ui.column().classes("gap-0"):
-                    ui.label("Nivo").classes("text-lg font-bold")
-                    ui.label(f"{VERSION_NAME} v{VERSION}").classes("text-sm font-mono").style("color:var(--c-text-muted)")
+                    ui.label(BRAND_NAME).classes("text-lg font-bold")
+                    ui.label(f"{VERSION_NAME} (v{VERSION})").classes("text-sm font-mono").style("color:var(--c-text-muted)")
 
             ui.separator().classes("my-3")
 
             with ui.column().classes("gap-1"):
                 ui.label("📋 开发日志").classes("text-sm font-semibold")
-                ui.label("Week 1: SQLAlchemy ORM 模型层（32 表）").classes("text-xs").style("color:var(--c-text-muted)")
-                ui.label("Week 2: Repository + Service 层迁移").classes("text-xs").style("color:var(--c-text-muted)")
-                ui.label("Week 3: 消除 database_v3 直接依赖").classes("text-xs").style("color:var(--c-text-muted)")
-                ui.label("Week 4: 固定资产 CRUD").classes("text-xs").style("color:var(--c-text-muted)")
+                ui.label("V2.1: Nivo 品牌统一 · 会计与客户自助统一入口 · 多租户注册与生产级安全加固").classes("text-xs font-medium")
                 ui.label("Week 5: UI 精美修改 + CSS 动画").classes("text-xs").style("color:var(--c-text-muted)")
-                ui.label("V3.0.0: 版本号系统建立 + 服务层 Bug 修复").classes("text-xs").style("color:var(--c-text-muted)")
+                ui.label("Week 4: 固定资产 CRUD").classes("text-xs").style("color:var(--c-text-muted)")
+                ui.label("Week 3: 消除 database_v3 直接依赖").classes("text-xs").style("color:var(--c-text-muted)")
+                ui.label("Week 2: Repository + Service 层迁移").classes("text-xs").style("color:var(--c-text-muted)")
+                ui.label("Week 1: SQLAlchemy ORM 模型层（32 表）").classes("text-xs").style("color:var(--c-text-muted)")
 
             ui.separator().classes("my-3")
 

@@ -1,4 +1,4 @@
-# Nivo V5.1 零配置自动 HTTPS 反向代理（Caddy 2）
+# Nivo V2.1 零配置自动 HTTPS 反向代理（Caddy 2）
 # 使用方式：替换域名后运行 `caddy run --config deploy/Caddyfile`
 
 finance.example.com {

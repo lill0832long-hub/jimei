@@ -1,4 +1,4 @@
-# CLAUDE.md — V5.1 AI 财务系统
+# CLAUDE.md — Nivo V2.1 财务系统
 
 ## gstack
 
@@ -10,13 +10,13 @@ Use the `/browse` skill from gstack for all web browsing. Do NOT use `mcp__claud
 
 ---
 
-## 项目目录树（V5.1）
+## 项目目录树（Nivo V2.1）
 
 > 每次 Phase 1 Explore 时对照此树定位文件。
 
 ```
 E:\ClaudeCode\my-project/
-├── app.py                          # 入口（VERSION_NAME = "V5.1"）
+├── app.py                          # 入口（VERSION_NAME = "V2.1"，来源于 app/version.py）
 ├── requirements.txt
 ├── app/
 │   ├── config.py                   # 页面路由注册
@@ -474,7 +474,7 @@ type: `feat` | `fix` | `refactor` | `test` | `docs` | `chore`
 - **服务层模式**：页面不直接调用 `database/`，通过 `app/services/` → `app/repository/` 访问数据
 - **统一 UI 组件**：使用 `app/components/ui_helpers.py` 中的共享组件
 - **CSS 变量**：使用 `app/static/style/tokens.css` 中定义的设计令牌（index.css 为入口）
-- **版本**：V5.1，入口 `app.py` 中 `VERSION_NAME = "V5.1"`
+- **品牌与版本**：品牌 `Nivo`，版本 `V2.1`（`2.1.0`），单一来源 `app/version.py`（`app.py` 同步导入）
 
 ### Python 规范
 

@@ -1,14 +1,13 @@
 """
-AI 财务系统 — 模块化主入口
+Nivo V2.1 — 模块化主入口
 """
 import sys, os
 
-# ── 版本信息 ──
-VERSION = "5.1.0"
-VERSION_NAME = "V5.1"
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
+
+# ── 品牌与版本信息（单一来源：app/version.py） ──
+from app.version import APP_TITLE, BRAND_NAME, VERSION, VERSION_NAME
 
 # ── Monkey-patch: 增大 Engine.IO 最大消息体积，防止复杂页面 WebSocket 报错 ──
 # 必须在 import nicegui 之前执行，因为 nicegui 在导入时即创建 AsyncServer
@@ -204,6 +203,7 @@ def index():
     from nicegui import context
     from app.security import (
         LEGACY_COOKIE_NAME as _LEGACY_COOKIE_NAME,
+        PORTAL_COOKIE_NAME as _PORTAL_COOKIE_NAME,
         SESSION_COOKIE_NAME as _SESSION_COOKIE_NAME,
         sign_session_cookie as _sign_session_cookie,
         verify_session_cookie as _verify_session_cookie,
@@ -218,7 +218,7 @@ def index():
             _cookies = getattr(_client, "cookies", None)  # 兼容旧版 NiceGUI
         if _cookies:
             _verified_user = None
-            for _cname in (_SESSION_COOKIE_NAME, _LEGACY_COOKIE_NAME):
+            for _cname in (_SESSION_COOKIE_NAME, _LEGACY_COOKIE_NAME, _PORTAL_COOKIE_NAME):
                 _raw_tok = _cookies.get(_cname)
                 if _raw_tok:
                     _verified_user = _verify_session_cookie(_urlparse.unquote(_raw_tok))
@@ -226,6 +226,8 @@ def index():
                         break
             if _verified_user:
                 state.current_user = _verified_user
+                if _verified_user.get("ledger_id") and _verified_user.get("role") != "admin":
+                    state.selected_ledger_id = _verified_user["ledger_id"]
             else:
                 # 兼容升级前浏览器遗留的明文 JSON sess cookie（仅首页恢复，随后静默升级为 HMAC 签名 cookie；API 接口一律拒收明文 cookie）
                 _legacy_raw = _cookies.get(_LEGACY_COOKIE_NAME)
@@ -267,8 +269,21 @@ def index():
     state._sidebar_container = None
     state._tab_bar_container = None
     state._tab_contents = None
+
+    _invite_param = ""
+    try:
+        _qp = getattr(getattr(context.client, "request", None), "query_params", None)
+        if _qp:
+            _invite_param = (_qp.get("invite") or "").strip().upper()
+    except Exception:
+        _invite_param = ""
+
     if state.current_user is None:
-        render_login()
+        render_login(invite_code=_invite_param)
+    elif state.current_user.get("role") == "client_portal":
+        # 统一入口角色分流：外部客户账号直接进入 Nivo 客户自助工作台（严禁加载会计侧边栏与内部账套切换）
+        from app.pages.portal import render_client_workspace
+        render_client_workspace(state.current_user)
     else:
         # 主界面才加载 JS（登录页不需要）
         if _os.path.exists(_js_path):
@@ -278,8 +293,9 @@ def index():
             _upgraded_tok = _sign_session_cookie(state.current_user)
             ui.add_head_html(
                 f'<script>'
-                f'document.cookie="{_SESSION_COOKIE_NAME}=" + encodeURIComponent("{_upgraded_tok}") + "; path=/; max-age=86400; SameSite=Lax";'
-                f'document.cookie="{_LEGACY_COOKIE_NAME}=" + encodeURIComponent("{_upgraded_tok}") + "; path=/; max-age=86400; SameSite=Lax";'
+                f'var sec=(location.protocol==="https:")?";Secure":"";'
+                f'document.cookie="{_SESSION_COOKIE_NAME}=" + encodeURIComponent("{_upgraded_tok}") + "; path=/; max-age=86400; SameSite=Lax"+sec;'
+                f'document.cookie="{_LEGACY_COOKIE_NAME}=" + encodeURIComponent("{_upgraded_tok}") + "; path=/; max-age=86400; SameSite=Lax"+sec;'
                 f'</script>'
             )
 
@@ -300,19 +316,20 @@ def index():
 
 
 
-# ── 手机端抽屉式侧边栏 + 遮罩层 ──
-
-# ── 外部客户自助门户独立 H5 路由（/portal） ──
+# ── 兼容旧链接：/portal 统一 302 跳转至 Nivo V2.1 单一入口 /（保留 ?invite= 邀请码参数） ──
 @ui.page("/portal")
-def portal_index():
-    from app.pages.portal import render_portal_page
-    render_portal_page()
+def portal_redirect(invite: str = ""):
+    import urllib.parse as _urlparse
+    from starlette.responses import RedirectResponse
+    _inv = (invite or "").strip()
+    target = f"/?invite={_urlparse.quote(_inv)}" if _inv else "/"
+    return RedirectResponse(url=target, status_code=302)
 
 
 # ── 启动 ──
 if __name__ == "__main__":
     ui.run(
-        title=f"Nivo {VERSION_NAME} v{VERSION}",
+        title=APP_TITLE,
         favicon=_os.path.join(_STATIC_DIR, "icons", "finance-logo.svg"),
         port=8090,
         host="0.0.0.0",

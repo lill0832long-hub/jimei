@@ -190,7 +190,8 @@ def check_connection():
 
 
 # ── 财务专用 System Prompt ──
-FINANCE_SYSTEM_PROMPT = """你是「Nivo V5.1」的专业 AI 财务助手。
+from app.version import APP_TITLE as _APP_TITLE
+FINANCE_SYSTEM_PROMPT = f"""你是「{_APP_TITLE}」的专业 AI 财务助手。
 
 ## 能力
 1. 根据业务描述自动生成会计分录（凭证）

@@ -142,7 +142,7 @@ def generate_report(results, total_time):
 
 def main():
     print("=" * 60)
-    print("一键验证 —— AI 财务系统 V5.1")
+    print("一键验证 —— Nivo V2.1")
     print("=" * 60)
     print(f"时间: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print()

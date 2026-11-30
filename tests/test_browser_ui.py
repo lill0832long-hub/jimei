@@ -10,7 +10,7 @@
 2. Sidebar —— 显示、active 状态、分组折叠、去重
 3. Header —— 样式值、元素尺寸
 4. 导航 —— 页面切换后 sidebar 不消失
-5. CSS 隔离 —— computed style 符合 V5.1 设计令牌
+5. CSS 隔离 —— computed style 符合 Nivo V2.1 设计令牌
 
 每个测试产出:
   - 控制台 PASS/FAIL
@@ -288,7 +288,7 @@ def test_header_styles(browser, r):
     """测试 6: Header 样式验证"""
     print("\n── 测试 6: Header 样式 ──")
 
-    # 验证 header 背景色（V5.1 白色 Stripe 风格）
+    # 验证 header 背景色（Nivo V2.1 白色 Stripe 风格）
     bg = browser.js('getComputedStyle(document.querySelector(".header-bar")).backgroundColor')
     r.check(
         bg and "255" in bg,
@@ -296,7 +296,7 @@ def test_header_styles(browser, r):
         f"Header 背景色异常: {bg}"
     )
 
-    # 验证 sidebar 背景色（V5.1 深色 fintech 风格）
+    # 验证 sidebar 背景色（Nivo V2.1 深色 fintech 风格）
     sbg = browser.js('getComputedStyle(document.querySelector(".sidebar-nav")).backgroundColor')
     r.check(
         sbg and ("11" in sbg or "17" in sbg or "32" in sbg),

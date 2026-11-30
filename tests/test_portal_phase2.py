@@ -1,4 +1,4 @@
-"""Nivo V5.1 Phase 2 外部客户自助门户端到端测试：
+"""Nivo V2.1 Phase 2 外部客户自助门户端到端测试：
 1. client_portal 独立账号开通、/portal/auth/login 独立 Cookie 签发与停用拦截
 2. 企业老板视角（月度经营与纳税预估简报）vs 往来客户视角（严格 counterparty_id 隔离）
 3. 客户票据 multipart 上传、扩展名/体积校验、跨客户越权下载拦截、会计入账/退回审核流

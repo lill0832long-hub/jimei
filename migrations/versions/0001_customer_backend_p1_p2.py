@@ -1,4 +1,4 @@
-"""Nivo V5.1 客户系统后端（Phase 1 + Phase 2 + 安全加固）版本化迁移脚本
+"""Nivo V2.1 客户系统后端（Phase 1 + Phase 2 + 安全加固）版本化迁移脚本
 
 Revision ID: 0001_customer_backend_p1_p2
 Revises: None

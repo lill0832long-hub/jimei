@@ -1,31 +1,26 @@
-"""Nivo V5.1 二期独立外部客户自助门户（/portal · 移动 H5 + 桌面响应式 · 瑞士私行精工美学）
+"""Nivo V2.1 统一入口下的客户自助工作台（与会计入口 / 一期合并 · 移动 H5 + 桌面响应式 · 瑞士私行精工美学）
 
-路由完全独立于内部会计工作台（/），使用独立签名 Cookie（nivo_portal_sess），
-支持：
+所有角色均通过统一登录与注册入口（/）进入：
+- 内部会计 / 管理员 / SaaS 企业管理员 → 会计工作台
+- 外部客户账号（role=client_portal）→ 直接渲染本客户自助工作台（严禁渲染内部会计侧栏与多账套切换器）
+同时支持在会计端「客户与往来 → 客户自助协同」内一键弹出实时客户视角预览（embedded_preview=True）。
+
+核心能力：
 1. 首页简报（往来客户账单概览 / 企业老板月度经营与纳税预估简报）
 2. 票据自助上传与审核进度追踪（待审 / 已入账+凭证号 / 已退回+原因）
 3. 在线往来对账单查看、一键签认或异议自动建工单
-4. 专属会计在线工单对话
+4. 专属会计在线工单对话与附件收发
 """
-import json as _json
-import urllib.parse as _urlparse
 from datetime import date
 
-from nicegui import context, ui
+from nicegui import ui
 
-from app.security import (
-    PORTAL_COOKIE_NAME,
-    sign_portal_cookie,
-    verify_portal_cookie,
-)
 from app.services import (
-    AuthService,
     CounterpartyService,
     LedgerService,
     PortalService,
-    RegistrationService,
-    SmsService,
 )
+from app.version import APP_TITLE
 
 _DOC_CAT_LABELS = {
     "invoice": "发票",
@@ -66,7 +61,6 @@ _PORTAL_CSS = """
     --p-accent: #C8102E;
     --p-accent-soft: #FDF2F4;
   }
-  body { background: var(--p-bg) !important; color: var(--p-ink); font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
   .portal-shell { max-width: 980px; margin: 0 auto; width: 100%; padding: 12px 14px 80px; }
   .portal-topbar { background: #FFFFFF; border-bottom: 1px solid var(--p-border); position: sticky; top: 0; z-index: 40; }
   .portal-topbar-inner { max-width: 980px; margin: 0 auto; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -86,6 +80,12 @@ _PORTAL_CSS = """
 </style>
 """
 
+_PORTAL_FULLPAGE_CSS = """
+<style>
+  body { background: var(--p-bg, #F3F5F8) !important; color: var(--p-ink, #0F172A); font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+</style>
+"""
+
 
 def _fmt_yuan(val) -> str:
     try:
@@ -99,46 +99,26 @@ def _fmt_fen(fen) -> str:
     return _fmt_yuan(int(fen or 0) / 100.0)
 
 
-def _read_portal_user_from_cookie():
-    try:
-        client = context.client
-        cookies = getattr(getattr(client, "request", None), "cookies", None)
-        if cookies is None:
-            cookies = getattr(client, "cookies", None)
-        if not cookies:
-            return None
-        raw = cookies.get(PORTAL_COOKIE_NAME)
-        if not raw:
-            return None
-        return verify_portal_cookie(_urlparse.unquote(raw))
-    except Exception:
-        return None
-
-
 def _toast(msg: str, kind: str = "info"):
     color = {"success": "positive", "error": "negative", "warning": "warning", "info": "primary"}.get(kind, "primary")
     ui.notify(msg, color=color, position="top", timeout=3500)
 
 
-def render_portal_page():
-    """独立 `/portal` H5 响应式客户端入口页。"""
-    ui.colors(primary="#C8102E", secondary="#475569", accent="#C8102E", positive="#0F766E", negative="#C8102E")
-    ui.add_head_html('<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">')
+def render_client_workspace(puser: dict, embedded_preview: bool = False):
+    """统一的 Nivo V2.1 客户自助工作台（合并至单一入口 /，按 client_portal 角色自动进入，支持内嵌预览）。"""
     ui.add_head_html(_PORTAL_CSS)
+    if not embedded_preview:
+        ui.colors(primary="#C8102E", secondary="#475569", accent="#C8102E", positive="#0F766E", negative="#C8102E")
+        ui.add_head_html('<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">')
+        ui.add_head_html(_PORTAL_FULLPAGE_CSS)
 
-    puser = _read_portal_user_from_cookie()
-    if puser is None:
-        _render_portal_login()
-        return
-
-    # 校验用户所属账套（admin 预览时默认选首个账套）
     ledger_id = puser.get("ledger_id")
     if not ledger_id:
         ledgers = LedgerService.get_all() or []
         if ledgers:
             ledger_id = ledgers[0]["id"]
     if not ledger_id:
-        with ui.column().classes("w-full items-center justify-center py-20"):
+        with ui.column().classes("w-full items-center justify-center py-12"):
             ui.label("尚未配置企业账套，请联系专属会计。").classes("text-base text-grey-7")
         return
 
@@ -146,11 +126,8 @@ def render_portal_page():
     nav_state = {"tab": "home"}
 
     def _do_logout():
-        ui.run_javascript(
-            f"document.cookie='{PORTAL_COOKIE_NAME}=;path=/;max-age=0';"
-            "fetch('/api/v1/portal/auth/logout',{method:'POST'}).catch(()=>{});"
-            "window.location.href='/portal';"
-        )
+        from app.pages.auth import do_logout
+        do_logout()
 
     def _open_change_pwd():
         dlg = ui.dialog()
@@ -177,31 +154,29 @@ def render_portal_page():
                 ui.button("确认修改", color="primary", on_click=_do_chg).props("no-caps")
         dlg.open()
 
-    # ── 顶部固定栏 ──
-    with ui.element("header").classes("portal-topbar w-full"):
-        with ui.element("div").classes("portal-topbar-inner"):
-            with ui.row().classes("items-center gap-2 no-wrap"):
-                ui.html('<span class="portal-brand-dot">N</span>', sanitize=False)
-                with ui.column().classes("gap-0"):
-                    ui.label("Nivo 客户自助门户").classes("text-sm font-bold leading-tight")
-                    role_desc = "往来客户视角" if cp_id else ("管理员预览" if puser.get("role") == "admin" else "企业经营视角")
-                    ui.label(f"{puser.get('username', '')} · {role_desc}").classes("text-xs").style("color:var(--p-muted)")
-            with ui.row().classes("items-center gap-1.5 no-wrap"):
-                if puser.get("role") == "admin":
-                    ui.button("返回会计端", icon="arrow_back", on_click=lambda: ui.navigate.to("/")).props("flat dense no-caps size=sm color=grey-8")
-                ui.button("改密", icon="vpn_key", on_click=_open_change_pwd).props("flat dense no-caps size=sm color=grey-8")
-                ui.button("退出", icon="logout", on_click=_do_logout).props("flat dense no-caps size=sm color=negative")
+    # ── 顶部栏（内嵌预览时隐藏退出按钮，避免干扰会计端会话） ──
+    if not embedded_preview:
+        with ui.element("header").classes("portal-topbar w-full"):
+            with ui.element("div").classes("portal-topbar-inner"):
+                with ui.row().classes("items-center gap-2 no-wrap"):
+                    ui.html('<span class="portal-brand-dot">N</span>', sanitize=False)
+                    with ui.column().classes("gap-0"):
+                        ui.label(f"{APP_TITLE} · 客户自助工作台").classes("text-sm font-bold leading-tight")
+                        role_desc = "往来客户视角" if cp_id else "企业经营视角"
+                        ui.label(f"{puser.get('username', '')} · {role_desc}").classes("text-xs").style("color:var(--p-muted)")
+                with ui.row().classes("items-center gap-1.5 no-wrap"):
+                    ui.button("改密", icon="vpn_key", on_click=_open_change_pwd).props("flat dense no-caps size=sm color=grey-8")
+                    ui.button("退出", icon="logout", on_click=_do_logout).props("flat dense no-caps size=sm color=negative")
 
     # ── 主内容区 ──
-    with ui.element("main").classes("portal-shell"):
+    shell_cls = "w-full px-1 py-1" if embedded_preview else "portal-shell"
+    with ui.element("main").classes(shell_cls):
         tab_items = [
             ("home", "首页简报", "dashboard"),
             ("docs", "票据上传", "cloud_upload"),
             ("reconcile", "在线对账", "fact_check"),
             ("tickets", "专属沟通", "support_agent"),
         ]
-
-        content_box = ui.column().classes("w-full gap-3")
 
         def _switch_tab(target_key: str):
             nav_state["tab"] = target_key
@@ -211,6 +186,8 @@ def render_portal_page():
         with ui.tabs(value="home", on_change=lambda e: _switch_tab(e.value)).classes("w-full bg-white rounded-lg border mb-3 portal-desktop-tabs").style("border-color:var(--p-border)") as desktop_tabs:
             for k, lbl, ico in tab_items:
                 ui.tab(k, label=lbl, icon=ico).props("no-caps")
+
+        content_box = ui.column().classes("w-full gap-3")
 
         def _render_active():
             content_box.clear()
@@ -227,191 +204,16 @@ def render_portal_page():
 
         _render_active()
 
-    # ── 移动端 H5 底部导航栏 ──
-    with ui.element("nav").classes("portal-bottom-nav"):
-        for k, lbl, ico in tab_items:
-            ui.button(lbl, icon=ico, on_click=lambda key=k: _switch_tab(key)).props("flat dense stack no-caps size=sm color=grey-9")
+    # ── 移动端 H5 底部导航栏（独立客户端模式启用） ──
+    if not embedded_preview:
+        with ui.element("nav").classes("portal-bottom-nav"):
+            for k, lbl, ico in tab_items:
+                ui.button(lbl, icon=ico, on_click=lambda key=k: _switch_tab(key)).props("flat dense stack no-caps size=sm color=grey-9")
 
 
-def _render_portal_login():
-    from app.security import get_client_ip, login_rate_limiter
-
-    # 自动识别 /portal?invite=INV-XXXX-XXXX 邀请链接参数
-    init_invite = ""
-    try:
-        qp = getattr(getattr(context.client, "request", None), "query_params", None)
-        if qp:
-            init_invite = (qp.get("invite") or "").strip().upper()
-    except Exception:
-        init_invite = ""
-
-    default_tab = "invite" if init_invite else "login"
-
-    with ui.column().classes("w-full min-h-screen items-center justify-center px-4 py-6"):
-        with ui.card().classes("w-full max-w-[440px] p-5 portal-card"):
-            with ui.row().classes("items-center gap-2.5 mb-1"):
-                ui.html('<span class="portal-brand-dot">N</span>', sanitize=False)
-                ui.label("Nivo 客户自助门户").classes("text-lg font-bold")
-            ui.label("传票进度追踪 · 经营与纳税简报 · 在线对账签认 · 专属会计沟通").classes("text-xs mb-3").style("color:var(--p-muted)")
-
-            with ui.tabs(value=default_tab).classes("w-full border-b mb-3").style("border-color:var(--p-border)") as auth_tabs:
-                ui.tab("login", label="账号登录").props("no-caps")
-                ui.tab("invite", label="邀请码注册").props("no-caps")
-                ui.tab("apply", label="申请开通").props("no-caps")
-
-            with ui.tab_panels(auth_tabs, value=default_tab).classes("w-full bg-transparent"):
-                # 1) 账号登录
-                with ui.tab_panel("login").classes("p-0"):
-                    uname = ui.input("客户登录账号", placeholder="请输入专属会计开通或自注册的账号").props("outlined dense").classes("w-full mb-3")
-                    pwd = ui.input("密码", password=True, password_toggle_button=True, placeholder="请输入密码").props("outlined dense").classes("w-full mb-4")
-
-                    def _submit():
-                        from fastapi import HTTPException
-                        u = (uname.value or "").strip()
-                        p = pwd.value or ""
-                        if not u or not p:
-                            _toast("请输入账号和密码", "warning")
-                            return
-                        req = getattr(getattr(context, "client", None), "request", None)
-                        ip = get_client_ip(req)
-                        try:
-                            login_rate_limiter.check_allowed(ip, u)
-                        except HTTPException as exc:
-                            _toast(str(exc.detail), "error")
-                            return
-                        user = AuthService.authenticate(u, p)
-                        if not user:
-                            left = login_rate_limiter.record_failure(ip, u)
-                            hint = f"（还可重试 {left} 次）" if left > 0 else "（账号已临时锁定）"
-                            _toast(f"账号或密码错误{hint}", "error")
-                            return
-                        if user.get("role") not in ("client_portal", "admin"):
-                            _toast("内部财务账号请从主工作台登录", "warning")
-                            return
-                        if user.get("role") == "client_portal" and not user.get("ledger_id"):
-                            _toast("该门户账号未绑定账套，请联系专属会计", "error")
-                            return
-                        login_rate_limiter.record_success(ip, u)
-                        tok = sign_portal_cookie(user, ttl_seconds=86400)
-                        ui.run_javascript(
-                            f"var tok={_json.dumps(tok)};"
-                            "var sec=(location.protocol==='https:')?';Secure':'';"
-                            f"document.cookie='{PORTAL_COOKIE_NAME}='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
-                            "window.location.href='/portal';"
-                        )
-
-                    uname.on("keydown.enter", _submit)
-                    pwd.on("keydown.enter", _submit)
-                    ui.button("登录客户门户", color="primary", on_click=_submit).props("unelevated no-caps").classes("w-full")
-
-                # 2) 邀请码自助设密注册
-                with ui.tab_panel("invite").classes("p-0 gap-2.5"):
-                    inv_info_lbl = ui.label("").classes("text-xs font-medium mb-1")
-                    inv_code_inp = ui.input("专属邀请码 *", value=init_invite, placeholder="例如：INV-A1B2-C3D4").props("outlined dense").classes("w-full mb-2")
-
-                    def _check_invite(_e=None):
-                        c = (inv_code_inp.value or "").strip()
-                        if not c:
-                            inv_info_lbl.text = ""
-                            return
-                        try:
-                            info = RegistrationService.inspect_portal_invite(c)
-                            inv_info_lbl.text = f"✓ 已校验：{info['ledger_name']} · {info['counterparty_name']}（有效至 {info['expires_at'][:16]}）"
-                            inv_info_lbl.style("color:#0F766E")
-                        except Exception as exc:
-                            inv_info_lbl.text = f"✗ {exc}"
-                            inv_info_lbl.style("color:#C8102E")
-
-                    if init_invite:
-                        _check_invite()
-                    inv_code_inp.on("blur", _check_invite)
-
-                    with ui.row().classes("w-full gap-2 items-center mb-2"):
-                        inv_phone = ui.input("手机号（11位）*").props("outlined dense").classes("flex-1")
-                        def _send_inv_sms():
-                            try:
-                                req = getattr(getattr(context, "client", None), "request", None)
-                                res = SmsService.send_code(inv_phone.value or "", "portal_invite", client_ip=get_client_ip(req))
-                                dbg = res.get("debug_code")
-                                _toast(f"验证码已发送（模拟验证码：{dbg}）" if dbg else "验证码已发送", "success")
-                            except Exception as exc:
-                                _toast(str(exc), "error")
-                        ui.button("获取验证码", color="primary", on_click=_send_inv_sms).props("dense outline no-caps")
-
-                    inv_sms = ui.input("短信验证码（6位）*").props("outlined dense").classes("w-full mb-2")
-                    inv_user = ui.input("设置登录账号 *", placeholder="3-40 位字母、数字或下划线").props("outlined dense").classes("w-full mb-2")
-                    inv_pwd = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full mb-2")
-                    inv_pwd2 = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("w-full mb-3")
-
-                    def _submit_invite():
-                        if (inv_pwd.value or "") != (inv_pwd2.value or ""):
-                            _toast("两次输入的密码不一致", "warning")
-                            return
-                        try:
-                            user = RegistrationService.register_via_portal_invite(
-                                invite_code=(inv_code_inp.value or "").strip(),
-                                username=(inv_user.value or "").strip(),
-                                password=inv_pwd.value or "",
-                                phone=(inv_phone.value or "").strip(),
-                                sms_code=(inv_sms.value or "").strip(),
-                            )
-                            tok = sign_portal_cookie(user, ttl_seconds=86400)
-                            _toast("邀请注册成功，正在进入客户门户…", "success")
-                            ui.run_javascript(
-                                f"var tok={_json.dumps(tok)};"
-                                "var sec=(location.protocol==='https:')?';Secure':'';"
-                                f"document.cookie='{PORTAL_COOKIE_NAME}='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
-                                "window.location.href='/portal';"
-                            )
-                        except Exception as exc:
-                            _toast(str(exc), "error")
-
-                    ui.button("完成注册并进入门户", color="primary", on_click=_submit_invite).props("unelevated no-caps").classes("w-full")
-
-                # 3) 自主申请开通（待专属会计审批绑定）
-                with ui.tab_panel("apply").classes("p-0"):
-                    ui.label("没有邀请码？填写企业信息提交申请，专属会计核对税号并审批通过后即可登录。").classes("text-[11px] mb-2").style("color:var(--p-muted)")
-                    ap_comp = ui.input("企业名称 *").props("outlined dense").classes("w-full mb-2")
-                    with ui.row().classes("w-full gap-2 mb-2"):
-                        ap_tax = ui.input("纳税人识别号（税号）").props("outlined dense").classes("flex-1")
-                        ap_contact = ui.input("联系人姓名").props("outlined dense").classes("w-32")
-                    with ui.row().classes("w-full gap-2 items-center mb-2"):
-                        ap_phone = ui.input("手机号（11位）*").props("outlined dense").classes("flex-1")
-                        def _send_ap_sms():
-                            try:
-                                req = getattr(getattr(context, "client", None), "request", None)
-                                res = SmsService.send_code(ap_phone.value or "", "portal_apply", client_ip=get_client_ip(req))
-                                dbg = res.get("debug_code")
-                                _toast(f"验证码已发送（模拟验证码：{dbg}）" if dbg else "验证码已发送", "success")
-                            except Exception as exc:
-                                _toast(str(exc), "error")
-                        ui.button("获取验证码", color="primary", on_click=_send_ap_sms).props("dense outline no-caps")
-                    ap_sms = ui.input("短信验证码（6位）*").props("outlined dense").classes("w-full mb-2")
-                    ap_user = ui.input("期望登录账号 *", placeholder="3-40 位字母、数字或下划线").props("outlined dense").classes("w-full mb-2")
-                    ap_pwd = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full mb-3")
-
-                    def _submit_apply():
-                        try:
-                            RegistrationService.submit_portal_application(
-                                company_name=(ap_comp.value or "").strip(),
-                                tax_no=(ap_tax.value or "").strip(),
-                                contact_name=(ap_contact.value or "").strip(),
-                                phone=(ap_phone.value or "").strip(),
-                                sms_code=(ap_sms.value or "").strip(),
-                                desired_username=(ap_user.value or "").strip(),
-                                password=ap_pwd.value or "",
-                            )
-                            _toast("申请已提交！请等待专属会计审核通过后登录", "success")
-                            auth_tabs.value = "login"
-                        except Exception as exc:
-                            _toast(str(exc), "error")
-
-                    ui.button("提交开通申请", color="primary", on_click=_submit_apply).props("unelevated no-caps").classes("w-full")
-
-            ui.separator().classes("my-4")
-            with ui.row().classes("w-full items-center justify-between text-xs").style("color:var(--p-muted)"):
-                ui.label("Nivo V5.1 · Client Portal")
-                ui.link("会计工作台入口 →", "/").classes("text-primary font-medium")
+def render_portal_page():
+    """向后兼容别名：统一跳转至 Nivo V2.1 单一入口 /。"""
+    ui.navigate.to("/")
 
 
 # ═══════════════════════════════════════
@@ -448,8 +250,8 @@ def _render_home_tab(ledger_id: int, cp_id, puser: dict, switch_tab):
                         ui.label(sub_txt).classes("text-xs").style("color:var(--p-muted)")
                     if data["mode"] == "enterprise":
                         with ui.row().classes("items-center gap-1.5"):
-                            yr_sel = ui.select(list(range(2023, 2031)), value=period_state["year"]).props("outlined dense").classes("w-24")
-                            mn_sel = ui.select(list(range(1, 13)), value=period_state["month"]).props("outlined dense").classes("w-20")
+                            yr_sel = ui.select(list(range(2023, 2031)), value=period_state["year"]).props("outlined dense").classes("w-28")
+                            mn_sel = ui.select(list(range(1, 13)), value=period_state["month"]).props("outlined dense").classes("w-24")
                             def _on_period(_e=None):
                                 period_state["year"] = int(yr_sel.value)
                                 period_state["month"] = int(mn_sel.value)

@@ -1,4 +1,4 @@
-"""Nivo V5.1 生产级基础设施与安全加固测试（Items 6–9）：
+"""Nivo V2.1 生产级基础设施与安全加固测试（Items 6–9）：
 - Item 6: Alembic 兼容版本化迁移（upgrade / idempotent / downgrade / re-upgrade + PostgreSQL DDL）
 - Item 7: 纯标准库 AWS SigV4 对象存储适配器（MinIO / S3 / 阿里云 OSS 端到端 PUT/GET 闭环）
 - Item 8: 登录防爆破限流 (429 + Retry-After) + JWT 黑名单登出即时失效 + 停用/改密实时作废旧 Token

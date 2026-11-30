@@ -1,4 +1,4 @@
-"""Nivo V5.1 客户系统后端（Phase 1）端到端测试：
+"""Nivo V2.1 客户系统后端（Phase 1）端到端测试：
 1. 纯标准库 HS256 JWT + HMAC 签名 Cookie + TenantGuard 多租户隔离
 2. 往来主档 CRUD + 辅助核算双向自动同步 + 发票 counterparty_id 联动
 3. 轻量 AR/AP 业财闭环（确认生单 + 辅助核算挂接 + 幂等核销 + 6 档账龄 + 对账单）

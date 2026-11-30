@@ -520,9 +520,10 @@ def render_header():
                 # 汉堡菜单按钮（手机端显示）
                 ui.button(icon="menu", color=None, on_click=lambda: ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.toggleDrawer()")) \
                     .props("flat dense").classes("hamburger-btn")
+                from app.version import BRAND_NAME, VERSION_NAME
                 ui.html('<img src="/static/icons/finance-logo.svg?v=nivo" class="header-brand-svg" alt="Nivo">', sanitize=False)
-                ui.label("Nivo").classes("header-title")
-                ui.label("V5.1").classes("header-version")
+                ui.label(BRAND_NAME).classes("header-title")
+                ui.label(VERSION_NAME).classes("header-version")
                 with ui.element("div").classes("header-divider"):
                     pass
                 ledgers = get_ledgers()
@@ -693,7 +694,7 @@ def render_header():
                                         dlg.close()
                                         navigate("counterparties")
                                     ui.button("账龄与催收", on_click=_go_aging).props("flat dense no-caps size=sm color=primary")
-                                    ui.button("客户门户协同", on_click=_go_portal_tab).props("flat dense no-caps size=sm color=primary")
+                                    ui.button("客户自助协同", on_click=_go_portal_tab).props("flat dense no-caps size=sm color=primary")
                                 ui.button("关闭", on_click=_close_dlg).props("flat dense no-caps")
                         dlg.open()
 

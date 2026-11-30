@@ -1,4 +1,4 @@
-"""Nivo V5.1 用户注册体系全链路测试（方案 C：SaaS 企业多租户公开注册 + 方案 A：客户门户邀请码 & 自主申请审批 + 短信验证码）"""
+"""Nivo V2.1 用户注册体系全链路测试（方案 C：SaaS 企业多租户公开注册 + 方案 A：客户门户邀请码 & 自主申请审批 + 短信验证码）"""
 import os
 import sqlite3
 import tempfile
@@ -155,13 +155,14 @@ class UserRegistrationEndToEndTests(IsolatedBurnInTestCase):
         )
         self.assertEqual(r_inv.status_code, 200, r_inv.text)
         code = r_inv.json()["data"]["invite_code"]
+        self.assertEqual(r_inv.json()["data"]["invite_url"], f"/?invite={code}")
 
         # 公开接口校验邀请码有效
         r_chk = self.client.get(f"/api/v1/portal/invites/verify/{code}")
         self.assertEqual(r_chk.status_code, 200, r_chk.text)
         self.assertEqual(r_chk.json()["data"]["counterparty_name"], "已有签约客户甲")
 
-        # 客户获取短信码并凭邀请码自助设密注册 -> 直接拿到门户 JWT & Cookie
+        # 客户获取短信码并凭邀请码自助设密注册 -> 直接拿到统一入口 Cookie (nivo_sess) 与 JWT
         sms_code = self.client.post(
             "/api/v1/auth/sms/send", json={"phone": "13700137001", "purpose": "portal_invite"}
         ).json()["data"]["debug_code"]
@@ -177,8 +178,26 @@ class UserRegistrationEndToEndTests(IsolatedBurnInTestCase):
             },
         )
         self.assertEqual(r_reg.status_code, 200, r_reg.text)
+        self.assertIn("nivo_sess", r_reg.cookies)
         self.assertIn("nivo_portal_sess", r_reg.cookies)
         p_h = {"Authorization": f"Bearer {r_reg.json()['access_token']}"}
+
+        # 统一登录入口 (/api/v1/auth/login) 支持外部客户直接登录并签发 nivo_sess，且依然严禁访问内部会计 API
+        c_uni = TestClient(self.app)
+        try:
+            r_uni = c_uni.post("/api/v1/auth/login", json={"username": "client_a_self", "password": "Client@2026"})
+            self.assertEqual(r_uni.status_code, 200, r_uni.text)
+            self.assertIn("nivo_sess", r_uni.cookies)
+            self.assertEqual(r_uni.json()["user"]["role"], "client_portal")
+            # 仅凭统一入口 Cookie 即可直接访问客户自助工作台数据
+            s_cookie = c_uni.get("/api/v1/portal/summary")
+            self.assertEqual(s_cookie.status_code, 200, s_cookie.text)
+            self.assertEqual(s_cookie.json()["data"]["counterparty"]["id"], self.cp_a["id"])
+            # 严禁访问任何内部会计工作台接口
+            self.assertEqual(c_uni.get(f"/api/v1/counterparties?ledger_id={self.lid1}").status_code, 403)
+            self.assertEqual(c_uni.get(f"/api/v3/fa/list?ledger_id={self.lid1}").status_code, 403)
+        finally:
+            c_uni.close()
 
         # 严格隔离在客户甲视角（无法看客户乙）
         s_ok = self.client.get("/api/v1/portal/summary", headers=p_h)

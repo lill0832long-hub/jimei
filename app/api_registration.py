@@ -166,6 +166,7 @@ async def api_v1_register_via_invite(body: PortalInviteRegisterRequest, request:
         )
         access = create_access_token(user)
         refresh = create_refresh_token(user)
+        sess_tok = sign_session_cookie(user)
         portal_tok = sign_portal_cookie(user)
         resp = JSONResponse({
             "success": True,
@@ -175,13 +176,23 @@ async def api_v1_register_via_invite(body: PortalInviteRegisterRequest, request:
             "expires_in": ACCESS_TOKEN_TTL,
             "user": user,
         })
+        is_sec = is_secure_request(request)
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=sess_tok,
+            max_age=86400,
+            path="/",
+            httponly=True,
+            secure=is_sec,
+            samesite="lax",
+        )
         resp.set_cookie(
             key=PORTAL_COOKIE_NAME,
             value=portal_tok,
             max_age=86400,
             path="/",
             httponly=True,
-            secure=is_secure_request(request),
+            secure=is_sec,
             samesite="lax",
         )
         return resp
