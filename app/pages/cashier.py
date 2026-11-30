@@ -128,97 +128,21 @@ def _cash_report_rows(ledger_id, start_date, end_date):
 
 
 def _refresh_cash_report(ledger_id, start_date, end_date, table):
+    s = (start_date or "").strip()
+    e = (end_date or "").strip()
+    if s and e and s > e:
+        show_toast("开始日期不能晚于结束日期", "warning")
+        return
     try:
-        table.rows = _cash_report_rows(ledger_id, start_date, end_date)
+        table.rows = _cash_report_rows(ledger_id, s, e)
         table.update()
         show_toast("资金报表已更新", "success")
     except Exception as exc:
         show_toast(f"资金报表查询失败: {exc}", "error")
 
 
-def render_cashier():
-    """出纳管理 — 银行对账单导入+自动勾对+未达账项+余额调节表"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
-
-    # 加载银行账户
-    bank_accounts = AccountService.get_bank_accounts(lid) if lid else []
-    bank_opts = {ba["id"]: f"{ba['bank_name']} {ba['account_no']}" for ba in bank_accounts}
-
-    with ui.card().classes("w-full"):
-        with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
-            SectionHeader("出纳管理", icon="account_balance_wallet")
-
-        with ui.element("div").classes("panel-grid-2 p-3"):
-            # 左侧：银行对账单导入 + 自动勾对
-            with ui.column().classes("gap-3"):
-                # 银行账户选择
-                with ui.card().classes("w-full"):
-                    with ui.card_section().classes("py-2 px-3").style("border-bottom:1px solid var(--c-border)"):
-                        SectionHeader("银行账户", icon="account_balance")
-                    with ui.card_section().classes("py-2 px-3"):
-                        bank_sel = ui.select(
-                            options=bank_opts,
-                            value=list(bank_opts.keys())[0] if bank_opts else None,
-                            label="选择账户"
-                        ).props("outlined dense").classes("w-full")
-                        if not bank_accounts:
-                            EmptyState(icon="account_balance", message="暂无银行账户", hint="请先在科目中添加银行存款科目")
-
-                with ui.card().classes("w-full"):
-                    with ui.card_section().classes("py-2 px-3").style("border-bottom:1px solid var(--c-border)"):
-                        SectionHeader("导入银行对账单", icon="file_upload")
-                    with ui.card_section().classes("py-1 px-3"):
-                        ui.label("支持 CSV 格式（日期,摘要,借方,贷方,参考号）").classes("text-xs").style("color:var(--c-text-muted)")
-                        import_result = ui.label("").classes("text-sm mt-1").style("color:var(--c-text-secondary)")
-                        ui.upload(
-                            on_upload=lambda e: _do_import_bank_statement(e, bank_sel, import_result),
-                            auto_upload=True,
-                            label="点击或拖拽上传 .csv",
-                            max_file_size=5*1024*1024,
-                        ).props("accept=.csv,.txt").classes("w-full mt-2")
-
-                with ui.card().classes("w-full"):
-                    with ui.card_section().classes("py-2 px-3").style("border-bottom:1px solid var(--c-border)"):
-                        SectionHeader("自动勾对", icon="sync_alt")
-                    with ui.card_section().classes("py-1 px-3"):
-                        ui.label("按金额+日期匹配银行流水与凭证分录").classes("text-xs").style("color:var(--c-text-muted)")
-                        match_result = ui.label("").classes("text-sm mt-1").style("color:var(--c-text-secondary)")
-                        with ui.row().classes("gap-2 mt-2"):
-                            ui.button("开始勾对", color="blue",
-                                      on_click=lambda: _do_auto_match(bank_sel, match_result)).props("dense")
-                            ui.button("未达账项", color="orange",
-                                      on_click=lambda: _do_show_unmatched(bank_sel, match_result)).props("dense")
-
-            # 右侧：银行存款余额调节表
-            with ui.column().classes("gap-3"):
-                with ui.card().classes("w-full"):
-                    with ui.card_section().classes("py-2 px-3").style("border-bottom:1px solid var(--c-border)"):
-                        SectionHeader("银行存款余额调节表", icon="table_chart")
-                    with ui.card_section().classes("py-2 px-3"):
-                        ui.label(f"期间：{state.selected_year}年{state.selected_month}月").classes("text-xs mb-2").style("color:var(--c-text-muted)")
-                        recon_cols = [
-                            {"name":"item","label":"项目","field":"item","align":"left","headerClasses":"table-header-cell"},
-                            {"name":"amount","label":"金额","field":"amount","align":"right","classes":"tabular-nums text-sm","headerClasses":"table-header-cell"},
-                        ]
-                        recon_rows = [
-                            {"item": "银行对账单余额", "amount": "¥0.00"},
-                            {"item": "加：企业已收银行未收", "amount": "¥0.00"},
-                            {"item": "减：企业已付银行未付", "amount": "¥0.00"},
-                            {"item": "调整后银行余额", "amount": "¥0.00"},
-                            {"item": "— — — — — — — —", "amount": ""},
-                            {"item": "企业账面余额", "amount": "¥0.00"},
-                            {"item": "加：银行已收企业未收", "amount": "¥0.00"},
-                            {"item": "减：银行已付企业未付", "amount": "¥0.00"},
-                            {"item": "调整后企业余额", "amount": "¥0.00"},
-                        ]
-                        result_table = ui.table(columns=recon_cols, rows=recon_rows, row_key="item", pagination=False).classes("w-full text-sm")
-                        ui.button("生成调节表", icon="description", color="green",
-                                  on_click=lambda: _do_generate_reconciliation(bank_sel, result_table)).props("dense").classes("mt-2")
-
+def render_cash_report_panel(lid):
+    """独立渲染资金报表卡片（供「出纳与对账」Tab 2 复用）"""
     start_date = f"{state.selected_year}-{state.selected_month:02d}-01"
     if state.selected_month == 12:
         end_date = f"{state.selected_year}-12-31"
@@ -227,7 +151,7 @@ def render_cashier():
         next_month = date(state.selected_year, state.selected_month + 1, 1)
         end_date = (next_month - timedelta(days=1)).isoformat()
 
-    with ui.card().classes("w-full mt-3"):
+    with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
             SectionHeader("资金报表", icon="account_balance")
         with ui.card_section().classes("py-2 px-4"):
@@ -256,4 +180,10 @@ def render_cashier():
             row_key="account_id",
             pagination={"rowsPerPage": 20},
         ).classes("w-full text-sm")
+
+
+def render_cashier():
+    """出纳与银行对账统一工作台（兼容旧路由）"""
+    from app.pages.hubs import render_cashier_hub
+    render_cashier_hub()
 

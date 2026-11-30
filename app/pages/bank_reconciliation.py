@@ -82,53 +82,100 @@ def render_bank_reconciliation():
         except Exception as e:
             show_toast(f"❌ {e}", "error")
 
-    # ===== 页面主体 =====
+    def _show_add_bank_dialog():
+        d = ui.dialog()
+        with d, ui.card().classes("w-[440px] max-w-full"):
+            with ui.card_section():
+                ui.label("🏦 新增银行账户").classes("text-lg font-bold")
+            with ui.card_section().classes("gap-2"):
+                bank_name_in = ui.input("开户银行 *", placeholder="如：招商银行").props("outlined dense").classes("w-full")
+                acct_no_in = ui.input("银行账号 *", placeholder="如：6225880100001234").props("outlined dense").classes("w-full")
+                acct_name_in = ui.input("户名", placeholder="选填，默认同开户行").props("outlined dense").classes("w-full")
+                opening_in = ui.number("期初余额（元）", value=0, min=0, format="%.2f").props("outlined dense").classes("w-full")
+                subj_in = ui.input("对应科目编码", value="1002").props("outlined dense").classes("w-full")
+            with ui.card_section():
+                with ui.row().classes("justify-end gap-2"):
+                    ui.button("取消", on_click=d.close).props("flat")
 
-    SectionHeader("银行对账", icon="account_balance")
+                    def _save_bank():
+                        bname = (bank_name_in.value or "").strip()
+                        ano = (acct_no_in.value or "").strip()
+                        if not bname or not ano:
+                            show_toast("请填写开户银行和银行账号", "warning")
+                            return
+                        op_yuan = float(opening_in.value or 0)
+                        if op_yuan < 0:
+                            show_toast("期初余额不能为负数", "warning")
+                            return
+                        op_fen = int(round(op_yuan * 100))
+                        try:
+                            AccountService.create_bank_account(
+                                lid,
+                                bank_name=bname,
+                                account_no=ano,
+                                account_name=(acct_name_in.value or "").strip() or bname,
+                                opening_balance=op_fen,
+                                current_balance=op_fen,
+                                subject_code=(subj_in.value or "1002").strip(),
+                            )
+                            show_toast(f"✅ 银行账户「{bname}」添加成功", "success")
+                            d.close()
+                            refresh_main()
+                        except Exception as ex:
+                            show_toast(f"❌ 添加失败: {ex}", "error")
+
+                    ui.button("保存", color="primary", on_click=_save_bank)
+        d.open()
+
+    # ===== 页面主体 =====
 
     with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
-            with ui.row().classes("gap-3 items-center justify-end"):
-                if bank_accounts:
-                    ba_opts = {ba["id"]: f"{ba.get('bank_name','')} - {ba.get('account_no','')}" for ba in bank_accounts}
-                    saved_ba_id = getattr(state, "_br_bank_account_id", None)
-                    if saved_ba_id not in ba_opts:
-                        saved_ba_id = bank_accounts[0]["id"]
-                        state._br_bank_account_id = saved_ba_id
+            with ui.row().classes("gap-3 items-center justify-between w-full"):
+                with ui.row().classes("items-center gap-2"):
+                    if bank_accounts:
+                        ba_opts = {ba["id"]: f"{ba.get('bank_name','')} - {ba.get('account_no','')}" for ba in bank_accounts}
+                        saved_ba_id = getattr(state, "_br_bank_account_id", None)
+                        if saved_ba_id not in ba_opts:
+                            saved_ba_id = bank_accounts[0]["id"]
+                            state._br_bank_account_id = saved_ba_id
 
-                    def _on_ba_change(val):
-                        if val and val != getattr(state, "_br_bank_account_id", None):
-                            state._br_bank_account_id = val
-                            refresh_main()
+                        def _on_ba_change(val):
+                            if val and val != getattr(state, "_br_bank_account_id", None):
+                                state._br_bank_account_id = val
+                                refresh_main()
 
-                    ba_select = ui.select(
-                        options=ba_opts, value=saved_ba_id, label="银行账户",
-                        on_change=lambda e: _on_ba_change(e.value),
-                    ).props("outlined dense").classes("w-64")
-                else:
-                    ba_select = None
-                    ui.label("请先添加银行账户").classes("text-sm text-grey-5")
-                ui.separator().props("vertical")
-                def _on_br_period():
-                    state.selected_year = int(br_year_sel.value)
-                    state.selected_month = int(br_month_sel.value)
-                    state._dashboard_cache = None
-                    refresh_main()
+                        ba_select = ui.select(
+                            options=ba_opts, value=saved_ba_id, label="银行账户",
+                            on_change=lambda e: _on_ba_change(e.value),
+                        ).props("outlined dense").classes("w-64")
+                    else:
+                        ba_select = None
+                        ui.label("暂无银行账户").classes("text-sm text-grey-5")
+                    ui.button("新增账户", icon="add", color="primary", on_click=_show_add_bank_dialog).props("dense outline no-caps")
+                with ui.row().classes("items-center gap-2"):
+                    def _on_br_period():
+                        state.selected_year = int(br_year_sel.value)
+                        state.selected_month = int(br_month_sel.value)
+                        state._dashboard_cache = None
+                        refresh_main()
 
-                br_year_sel = ui.select(
-                    options=list(range(2020, 2031)), value=state.selected_year, label="年度",
-                    on_change=lambda e: _on_br_period()
-                ).props("dense outlined").style("min-width: 112px;")
-                br_month_sel = ui.select(
-                    options=list(range(1, 13)), value=state.selected_month, label="月份",
-                    on_change=lambda e: _on_br_period()
-                ).props("dense outlined").style("min-width: 92px;")
+                    br_year_sel = ui.select(
+                        options=list(range(2020, 2031)), value=state.selected_year, label="年度",
+                        on_change=lambda e: _on_br_period()
+                    ).props("dense outlined").style("min-width: 112px;")
+                    br_month_sel = ui.select(
+                        options=list(range(1, 13)), value=state.selected_month, label="月份",
+                        on_change=lambda e: _on_br_period()
+                    ).props("dense outlined").style("min-width: 92px;")
 
     if not bank_accounts:
         EmptyState(
             icon="account_balance",
             message="暂无银行账户",
-            hint="请先在出纳管理中添加银行账户",
+            hint="点击「新增账户」录入银行账号后即可导入对账单与自动勾对",
+            action=_show_add_bank_dialog,
+            action_label="新增银行账户",
         )
         return
 
@@ -288,15 +335,16 @@ def render_bank_reconciliation():
                          "headerClasses": "text-xs font-semibold text-grey-6", "classes": "tabular-nums text-sm", "style": "width:110px"},
                     ]
                     un_rows = []
-                    for u_item in unmatched[:30]:
+                    for idx, u_item in enumerate(unmatched[:30]):
                         d = dict(u_item) if not isinstance(u_item, dict) else u_item
                         amount = (d.get("debit", 0) or 0) - (d.get("credit", 0) or 0)
                         un_rows.append({
+                            "id": d.get("id", f"un-{idx}"),
                             "date": d.get("transaction_date", d.get("date", "")),
                             "summary": (d.get("summary", "") or "")[:30],
                             "amount": f"¥{abs(amount)/100:,.2f}",
                         })
-                    ui.table(columns=un_cols, rows=un_rows, row_key="date",
+                    ui.table(columns=un_cols, rows=un_rows, row_key="id",
                              pagination={"rowsPerPage": 10}).classes("w-full text-sm")
                 else:
                     with ui.card_section().classes("py-4 text-center"):

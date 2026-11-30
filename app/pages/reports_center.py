@@ -1,21 +1,19 @@
-"""报表中心 - Excel风格标签页切换"""
+"""报表中心 — 统一财务三大报表 + 试算平衡（Excel 风格多标签页）"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import format_amount, show_toast, refresh_main
-from app.services import LedgerService, ReportService
+from app.components.ui_helpers import refresh_main
+from app.services import LedgerService
 
-_REPORT_CARDS = [
-    ("trial_balance",    "试算平衡表", "grid_on",          "检验借贷是否平衡", "账簿"),
-    ("balance_sheet",    "资产负债表", "account_balance",  "反映资产/负债/权益", "报表"),
-    ("income_statement", "利润表",     "trending_up",      "反映经营成果", "报表"),
-    ("accounts",         "科目余额表", "bar_chart",        "查看科目余额", "账簿"),
-    ("charts",           "图表分析",   "show_chart",       "可视化图表", "分析"),
-    ("close_period",     "期末结转",   "sync_alt",         "结转损益科目", "工具"),
+_REPORT_TABS = [
+    ("balance_sheet",    "资产负债表", "account_balance",  "反映资产 / 负债 / 权益"),
+    ("income_statement", "利润表",     "trending_up",      "反映本期与本年经营成果"),
+    ("cash_flow",        "现金流量表", "swap_horiz",       "直接法 / 间接法与现金流分类"),
+    ("trial_balance",    "试算平衡表", "grid_on",          "检验期初 / 本期 / 期末借贷平衡"),
 ]
 
 
 def render_reports_center():
-    """报表中心 - Excel风格标签页切换"""
+    """报表中心 — 资产负债表 / 利润表 / 现金流量表 / 试算平衡表 一站式工作台"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -28,10 +26,19 @@ def render_reports_center():
                 ui.label("请先创建账套").classes("text-h6 text-grey-7")
         return
 
+    hub_tabs = getattr(state, "_hub_tabs", None)
+    if hub_tabs is None:
+        state._hub_tabs = {}
+        hub_tabs = state._hub_tabs
+    valid_keys = {k for k, _, _, _ in _REPORT_TABS}
+    active_tab = hub_tabs.get("reports_center", "balance_sheet")
+    if active_tab not in valid_keys:
+        active_tab = "balance_sheet"
+
     # 顶部工具栏
     with ui.row().classes("items-center gap-3 w-full reports-toolbar"):
         ui.icon("assessment", size="28px").classes("text-primary")
-        ui.label("报表中心").classes("text-h6 text-weight-bold")
+        ui.label("财务报表中心").classes("text-h6 text-weight-bold")
         ui.space()
         with ui.row().classes("items-center gap-2"):
             def _on_period_change():
@@ -53,38 +60,34 @@ def render_reports_center():
             ui.button("刷新", icon="refresh", color="primary",
                       on_click=lambda: refresh_main()).props("dense no-caps")
 
-    # Excel风格标签页
-    with ui.tabs().classes("w-full reports-tabs") as tabs:
-        for key, label, icon, _, _ in _REPORT_CARDS:
+    # 4 合 1 财报标签页
+    with ui.tabs(
+        value=active_tab,
+        on_change=lambda e: state._hub_tabs.__setitem__("reports_center", e.value),
+    ).classes("w-full reports-tabs") as tabs:
+        for key, label, icon, _ in _REPORT_TABS:
             ui.tab(key, label=label, icon=icon).props("no-caps")
 
-    # 标签页内容面板
-    with ui.tab_panels(tabs, value=_REPORT_CARDS[0][0]).classes("w-full reports-tab-panels"):
-        for key, _, _, _, _ in _REPORT_CARDS:
+    with ui.tab_panels(tabs, value=active_tab).classes("w-full reports-tab-panels"):
+        for key, _, _, _ in _REPORT_TABS:
             with ui.tab_panel(key).classes("reports-tab-panel"):
                 _render_report_content(key)
 
 
 def _render_report_content(report):
-    """渲染指定报表内容"""
-    if report == "trial_balance":
-        from app.pages.trial_balance import render_trial_balance
-        render_trial_balance()
-    elif report == "balance_sheet":
+    """渲染指定财务报表"""
+    if report == "balance_sheet":
         from app.pages.reports_balance_sheet import render_balance_sheet
         render_balance_sheet()
     elif report == "income_statement":
         from app.pages.reports_income_statement import render_income_statement
         render_income_statement()
-    elif report == "accounts":
-        from app.pages.reports import render_accounts
-        render_accounts()
-    elif report == "charts":
-        from app.pages.charts import render_charts
-        render_charts()
-    elif report == "close_period":
-        from app.pages.close_period import render_close_period
-        render_close_period()
+    elif report == "cash_flow":
+        from app.pages.cash_flow_statement import render_cash_flow_statement
+        render_cash_flow_statement()
+    elif report == "trial_balance":
+        from app.pages.trial_balance import render_trial_balance
+        render_trial_balance()
     else:
         ui.label("报表开发中...").style("color:var(--c-text-muted)")
 

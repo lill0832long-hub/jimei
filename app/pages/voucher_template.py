@@ -54,7 +54,8 @@ def render_voucher_template():
 
                 def add_entry_row(entry=None):
                     with entries_col:
-                        with ui.row().classes("items-center gap-1 w-full"):
+                        row_el = ui.row().classes("items-center gap-1 w-full")
+                        with row_el:
                             acct_sel = ui.select(options=acct_opts,
                                                  value=(entry.get("account_code", "1001") if entry else "1001"),
                                                  label="科目").props("outlined dense").classes("w-52")
@@ -62,24 +63,28 @@ def render_voucher_template():
                                                value=(entry.get("summary", "") if entry else "")).props("outlined dense").classes("flex-grow")
                             dr_in = ui.number("借方",
                                               value=(float(entry.get("debit", 0)) if entry else 0),
-                                              precision=2).props("outlined dense").classes("w-24")
+                                              precision=2, min=0).props("outlined dense").classes("w-24")
                             cr_in = ui.number("贷方",
                                               value=(float(entry.get("credit", 0)) if entry else 0),
-                                              precision=2).props("outlined dense").classes("w-24")
+                                              precision=2, min=0).props("outlined dense").classes("w-24")
                             dir_sel = ui.select(
                                 options={"debit": "借方", "credit": "贷方"},
                                 value=(entry.get("direction", "debit") if entry else "debit"),
                                 label="方向"
                             ).props("outlined dense").classes("w-20")
-                            entry_rows.append({
+                            row_data = {
                                 "acct": acct_sel, "summary": summ_in,
                                 "debit": dr_in, "credit": cr_in, "direction": dir_sel,
-                            })
-                            def _remove_row(r):
-                                if len(entry_rows) > 1:
+                                "row_el": row_el,
+                            }
+                            entry_rows.append(row_data)
+                            def _remove_row(r=row_data):
+                                if len(entry_rows) > 1 and r in entry_rows:
                                     entry_rows.remove(r)
-                            ui.button(icon="close", color="grey",
-                                      on_click=lambda r=entry_rows[-1] if entry_rows else None: _remove_row(r) if r else None).props("flat dense")
+                                    r["row_el"].delete()
+                                else:
+                                    show_toast("至少保留一条分录行", "warning")
+                            ui.button(icon="close", color="grey", on_click=_remove_row).props("flat dense")
 
                 # 加载已有分录或默认2行
                 existing_entries = tpl_data.get("entries", [])
@@ -102,35 +107,49 @@ def render_voucher_template():
         d.open()
 
     def _do_save_template(d, ledger_id, name_in, desc_in, cat_sel, active_chk, entry_rows, tpl_id):
-        name = name_in.value
+        name = (name_in.value or "").strip()
         if not name:
             show_toast("请输入模板名称", "warning")
             return
+        all_accts = {a["code"]: a["name"] for a in AccountService.get_all(ledger_id)}
         entries = []
-        for r in entry_rows:
+        total_dr = 0.0
+        total_cr = 0.0
+        for idx, r in enumerate(entry_rows, 1):
             code = r["acct"].value
             if not code:
                 continue
-            name_acct = next((a["name"] for a in AccountService.get_all() if a["code"] == code), code)
+            name_acct = all_accts.get(code, code)
             direction = r["direction"].value
-            debit_val = r["debit"].value or 0
-            credit_val = r["credit"].value or 0
+            debit_val = float(r["debit"].value or 0)
+            credit_val = float(r["credit"].value or 0)
+            if debit_val < 0 or credit_val < 0:
+                show_toast(f"第 {idx} 行金额不能为负数", "warning")
+                return
+            if debit_val > 0 and credit_val > 0:
+                show_toast(f"第 {idx} 行不能同时填写借方和贷方", "warning")
+                return
             if direction == "debit" and debit_val == 0 and credit_val > 0:
                 debit_val = credit_val
-                credit_val = 0
+                credit_val = 0.0
             elif direction == "credit" and credit_val == 0 and debit_val > 0:
                 credit_val = debit_val
-                debit_val = 0
+                debit_val = 0.0
+            total_dr += debit_val
+            total_cr += credit_val
             entries.append({
                 "account_code": code,
                 "account_name": name_acct,
                 "direction": direction,
                 "debit": debit_val,
                 "credit": credit_val,
-                "summary": r["summary"].value or "",
+                "summary": (r["summary"].value or "").strip(),
             })
-        if not entries:
-            show_toast("请至少添加一条分录", "warning")
+        if len(entries) < 2:
+            show_toast("模板至少需要两条分录", "warning")
+            return
+        if (total_dr > 0 or total_cr > 0) and abs(total_dr - total_cr) > 0.01:
+            show_toast(f"模板固定金额借贷不平衡（借 ¥{total_dr:,.2f} ≠ 贷 ¥{total_cr:,.2f}）", "warning")
             return
         try:
             if tpl_id:
@@ -198,10 +217,9 @@ def render_voucher_template():
         if not tpl:
             show_toast("模板不存在", "error")
             return
-        state.current_page = "journal"
         state._pending_template_id = tpl_id
-        refresh_main()
-        show_toast(f"已选择模板「{tpl['name']}」，请在凭证录入页面点击「应用模板」", "info")
+        navigate("journal_form")
+        show_toast(f"已带入模板「{tpl['name']}」至凭证录入", "success")
 
     # ===== 页面主体 =====
 

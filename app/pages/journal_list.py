@@ -51,7 +51,8 @@ def render_journal():
                     with ui.row().classes("items-center gap-1.5"):
                         ALL_STATUS = [
                             ("all", "全部"), ("draft", "草稿"),
-                            ("pending_review", "待审核"), ("posted", "已过账"),
+                            ("pending_review", "待审核"), ("approved", "已审核"),
+                            ("rejected", "已驳回"), ("posted", "已过账"),
                             ("reversed", "已冲销"),
                         ]
                         for skey, slabel in ALL_STATUS:
@@ -72,8 +73,14 @@ def render_journal():
                               action=(lambda: navigate("journal_form")) if can_create else None,
                               action_label="新增凭证")
 
-                status_labels = {"draft": "草稿", "posted": "已过账", "reversed": "已冲销", "pending_review": "待审核"}
-                status_colors = {"draft": "orange", "posted": "green", "reversed": "red", "pending_review": "blue"}
+                status_labels = {
+                    "draft": "草稿", "pending_review": "待审核", "approved": "已审核",
+                    "rejected": "已驳回", "posted": "已过账", "reversed": "已冲销",
+                }
+                status_colors = {
+                    "draft": "orange", "pending_review": "blue", "approved": "teal",
+                    "rejected": "deep-orange", "posted": "green", "reversed": "red",
+                }
                 rows = [{**v,
                     "status": v.get("status", "draft"),
                     "status_label": status_labels.get(v.get("status", "draft"), "未知"),

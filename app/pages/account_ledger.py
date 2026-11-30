@@ -18,10 +18,11 @@ def render_account_ledger():
     accounts = AccountService.get_all()
     acct_opts = {a["code"]: f"{a['code']} {a['name']}" for a in accounts}
 
-    # 支持从报表钻取跳转（通过 state 传递科目编码）或记住上次查询的科目
-    drill_code = getattr(state, '_drill_account_code', None)
+    # 支持从报表/全局搜索钻取跳转（兼容 drill_down_account_code 与旧键）
+    drill_code = state.drill_down_account_code or getattr(state, '_drill_account_code', None)
     if drill_code:
         state._al_selected_code = drill_code
+        state.drill_down_account_code = None
         state._drill_account_code = None  # 消费后清除
     saved_code = getattr(state, '_al_selected_code', None)
     if saved_code not in acct_opts:

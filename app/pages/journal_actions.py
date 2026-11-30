@@ -23,10 +23,21 @@ def do_approve_voucher(voucher_no):
     try:
         lid = state.selected_ledger_id
         VoucherService.approve(lid, voucher_no, user_id=_get_user_id())
-        show_toast(f"凭证 {voucher_no} 审核通过并已过账", "success")
+        show_toast(f"凭证 {voucher_no} 已审核通过，请点击「过账」完成入账", "success")
         refresh_main()
     except Exception as e:
         show_toast(f"审核失败: {e}", "error")
+
+
+def do_direct_post_voucher(voucher_no):
+    """草稿/待审核凭证直接审核并过账"""
+    try:
+        lid = state.selected_ledger_id
+        VoucherService.approve_and_post(lid, voucher_no, user_id=_get_user_id())
+        show_toast(f"✅ 凭证 {voucher_no} 已审核并过账", "success")
+        refresh_main()
+    except Exception as e:
+        show_toast(f"过账失败: {e}", "error")
 
 
 def do_reject_voucher(voucher_no, reason="审核拒绝"):

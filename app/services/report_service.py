@@ -52,15 +52,17 @@ class ReportService:
 
     # ── 期间对比 ──
     @staticmethod
-    def get_period_compare_income(ledger_id, year, month):
+    def get_period_compare_income(ledger_id, year, month, months=3):
         from app.utils.period import generate_periods
-        periods = generate_periods(year, month, 3)
+        count = max(2, min(24, int(months or 3)))
+        periods = generate_periods(year, month, count)
         return run_async(_dashboard_repo.get_period_compare_income(ledger_id, periods))
 
     @staticmethod
-    def get_period_compare_balance(ledger_id, year, month):
+    def get_period_compare_balance(ledger_id, year, month, months=3):
         from app.utils.period import generate_periods
-        periods = generate_periods(year, month, 3)
+        count = max(2, min(24, int(months or 3)))
+        periods = generate_periods(year, month, count)
         return run_async(_dashboard_repo.get_period_compare_balance(ledger_id, periods))
 
     # ── Dashboard 指标 ──

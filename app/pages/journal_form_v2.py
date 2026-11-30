@@ -142,8 +142,7 @@ if (!window.v5init) {
 
 
 def _render_voucher_form_dialog(detail=None):
-    """凭证表单 v5 — 传统记账凭证格式"""
-    ui.add_body_html(_VC_JS, shared=True)
+    """凭证表单 v5 — 传统记账凭证格式（JS 引擎已常驻 script.js）"""
     d = ui.dialog()
     is_edit = detail is not None
 
@@ -179,9 +178,16 @@ def _render_voucher_form_dialog(detail=None):
         return _acct_opts_base
 
     # 凭证数据
+    from datetime import date as _date
     vtype_opts = {"记": "记", "收": "收", "付": "付"}
     default_vtype = detail.get("voucher_type", "记") if is_edit else "记"
-    default_date = detail.get("date", "") if is_edit else ""
+    _today = _date.today()
+    _default_new_date = (
+        _today.isoformat()
+        if (_today.year == state.selected_year and _today.month == state.selected_month)
+        else f"{state.selected_year:04d}-{state.selected_month:02d}-01"
+    )
+    default_date = detail.get("date", "") if is_edit else _default_new_date
     default_desc = detail.get("description", "") if is_edit else ""
     vn = detail.get("voucher_no", "") if is_edit else _generate_voucher_no(state.selected_ledger_id)
     attach_count = detail.get("attach_count", 0) if is_edit else 0
@@ -289,32 +295,31 @@ def _render_voucher_form_dialog(detail=None):
                             if not tpl:
                                 show_toast("模板不存在", "error")
                                 return
-                            desc_input.value = tpl.get("description", "")
+                            desc_input.value = tpl.get("description", "") or tpl.get("name", "")
                             entries = tpl.get("entries", [])
                             new_entries = []
                             for entry in entries:
                                 direction = entry.get("direction", "debit")
-                                amount = entry.get("amount", 0) or 0
+                                raw_amt = float(entry.get("amount", 0) or 0)
+                                dr_val = float(entry.get("debit", 0) or 0)
+                                cr_val = float(entry.get("credit", 0) or 0)
+                                if dr_val == 0 and cr_val == 0 and raw_amt > 0:
+                                    dr_val = raw_amt if direction == "debit" else 0
+                                    cr_val = raw_amt if direction == "credit" else 0
                                 new_entries.append({
                                     "acct_code": entry.get("account_code", ""),
                                     "summary": entry.get("summary", ""),
-                                    "debit": str(amount) if direction == "debit" else "",
-                                    "credit": str(amount) if direction == "credit" else "",
+                                    "debit": f"{dr_val:.2f}" if dr_val > 0 else "",
+                                    "credit": f"{cr_val:.2f}" if cr_val > 0 else "",
                                 })
                             while len(new_entries) < 6:
                                 new_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
                             acct_opts_json = json.dumps(_acct_options_html())
                             entries_json = json.dumps(new_entries)
-                            ui.add_head_html(f"""
-                            <script>
-                            (function() {{
-                                window._v5PendingRebuild = {{acctOpts: {acct_opts_json}, entries: {entries_json}}};
-                                if (typeof v5rebuildTable === 'function' && document.getElementById('vcBody')) {{
-                                    v5rebuildTable(window._v5PendingRebuild.acctOpts, window._v5PendingRebuild.entries);
-                                }}
-                            }})();
-                            </script>
-                            """)
+                            ui.run_javascript(
+                                f"if (typeof v5rebuildTable === 'function') "
+                                f"{{ v5rebuildTable({acct_opts_json}, {entries_json}); }}"
+                            )
                             show_toast(f"已应用模板：{tpl['name']}", "success")
                         except Exception as e:
                             show_toast(f"应用模板失败: {e}", "error")
@@ -326,31 +331,14 @@ def _render_voucher_form_dialog(detail=None):
         with ui.card_section().classes("vcsection-table"):
             table_html = _build_table_html(init_entries)
             ui.html(table_html, sanitize=False)
-            ui.add_head_html(f"""
-            <script>
-            (function() {{
-                function initV5Table() {{
-                    if (!document.getElementById('vcBody')) {{
-                        setTimeout(initV5Table, 100);
-                        return;
-                    }}
-                    document.querySelectorAll('#vcBody .vctd-num').forEach(function(inp) {{
-                        inp.addEventListener('input', v5calcTotals);
-                    }});
-                    v5calcTotals();
-                }}
-                if (document.readyState === 'loading') {{
-                    document.addEventListener('DOMContentLoaded', initV5Table);
-                }} else {{
-                    setTimeout(initV5Table, 50);
-                }}
-            }})();
-            </script>
-            """)
 
         # ── 底部签章 ──
         with ui.card_section().classes("vcsection-footer"):
-            with ui.row().classes("gap-6"):
+            with ui.row().classes("gap-6 items-center"):
+                ui.button(
+                    "➕ 添加分录行",
+                    on_click=lambda: ui.run_javascript(f"if(typeof v5addRow==='function') v5addRow({json.dumps(_acct_options_html())});"),
+                ).props("flat dense no-caps color=primary").classes("text-xs")
                 maker = state.current_user.get('username', '') if state.current_user else ''
                 ui.label(f"制单人：{maker}").classes("vc-sign-label")
                 ui.label("审核人：").classes("vc-sign-label")
@@ -387,17 +375,21 @@ def _render_voucher_form_dialog(detail=None):
     d.open()
 
 
+class _FormValidationError(ValueError):
+    """前端表单校验已弹提示的受控异常，避免重复弹窗。"""
+
+
 async def _collect_entries(acct_map):
-    """从 JS 收集分录数据并验证"""
+    """从 JS 收集分录数据并执行完整双式记账校验"""
     raw = await ui.run_javascript("return v5collectEntries();")
     if raw is None or raw == "undefined" or raw == "null":
         show_toast("凭证表格尚未加载完成，请稍后重试", "warning")
-        raise ValueError("表格未加载")
+        raise _FormValidationError("表格未加载")
     try:
         entries_raw = json.loads(raw) if isinstance(raw, str) else json.loads(str(raw))
     except Exception as e:
         show_toast(f"数据收集失败: {e}", "error")
-        raise ValueError(str(e)) from e
+        raise _FormValidationError(str(e)) from e
 
     entries = []
     total_debit = 0.0
@@ -408,11 +400,20 @@ async def _collect_entries(acct_map):
         debit = float(row.get("debit", 0) or 0)
         credit = float(row.get("credit", 0) or 0)
 
+        if not acct_code and debit == 0 and credit == 0:
+            continue
         if not acct_code:
-            if debit == 0 and credit == 0:
-                continue
             show_toast(f"第 {i + 1} 行：请选择会计科目", "warning")
-            raise ValueError(f"第 {i + 1} 行缺少科目")
+            raise _FormValidationError(f"第 {i + 1} 行缺少科目")
+        if debit < 0 or credit < 0:
+            show_toast(f"第 {i + 1} 行：借贷金额不能为负数", "warning")
+            raise _FormValidationError(f"第 {i + 1} 行金额为负")
+        if debit > 0 and credit > 0:
+            show_toast(f"第 {i + 1} 行：同一分录不能同时填写借方和贷方", "warning")
+            raise _FormValidationError(f"第 {i + 1} 行同时存在借贷方")
+        if debit == 0 and credit == 0:
+            show_toast(f"第 {i + 1} 行：请填写借方或贷方金额", "warning")
+            raise _FormValidationError(f"第 {i + 1} 行金额为零")
 
         acct_info = acct_map.get(acct_code, {})
         entries.append({
@@ -426,17 +427,21 @@ async def _collect_entries(acct_map):
         total_credit += credit
 
     if not entries:
-        show_toast("请至少填写一条分录", "warning")
-        raise ValueError("空分录")
+        show_toast("请至少填写一条有效分录", "warning")
+        raise _FormValidationError("空分录")
 
     if len(entries) < 2:
-        show_toast("凭证至少需要两行分录", "warning")
-        raise ValueError("分录行数不足")
+        show_toast("凭证至少需要两条分录", "warning")
+        raise _FormValidationError("分录行数不足")
+
+    if total_debit <= 0 or total_credit <= 0:
+        show_toast("凭证借贷金额合计必须大于 0", "warning")
+        raise _FormValidationError("金额合计为零")
 
     diff = abs(total_debit - total_credit)
     if diff > 0.01:
         show_toast(f"借贷不平衡，差额 ¥{diff:.2f}", "warning")
-        raise ValueError(f"借贷不平衡: {diff}")
+        raise _FormValidationError(f"借贷不平衡: {diff}")
 
     return entries, total_debit, total_credit
 
@@ -444,16 +449,15 @@ async def _collect_entries(acct_map):
 async def _do_save_v3(d, date_input, desc_input, save_draft, acct_map):
     try:
         lid = state.selected_ledger_id
-        date_str = date_input.value or ""
-        desc = desc_input.value or ""
+        date_str = (date_input.value or "").strip()
+        desc = (desc_input.value or "").strip()
+        if not date_str:
+            show_toast("请填写凭证日期", "warning")
+            return
         entries, total_dr, total_cr = await _collect_entries(acct_map)
 
-        if not date_str:
-            show_toast("请填写日期", "warning")
-            return
-
         status = "draft" if save_draft.value else "posted"
-        vn = VoucherService.create(
+        created = VoucherService.create(
             lid, date_str, desc,
             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
@@ -461,31 +465,36 @@ async def _do_save_v3(d, date_input, desc_input, save_draft, acct_map):
             status=status,
             user_id=state.current_user.get("id") if state.current_user else None,
         )
+        vn_label = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
         d.close()
-        show_toast(f"✅ 凭证 {vn} 保存成功！", "success")
+        show_toast(f"✅ 凭证 {vn_label} 保存成功！", "success")
         refresh_main()
+    except _FormValidationError:
+        return
     except Exception as e:
-        if "借贷不平衡" not in str(e) and "请选择" not in str(e) and "空分录" not in str(e):
-            show_toast(f"❌ 保存失败: {e}", "error")
+        show_toast(f"❌ 保存失败: {e}", "error")
 
 
 async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map):
     try:
-        entries, total_dr, total_cr = await _collect_entries(acct_map)
-        if not date_str:
-            show_toast("请填写日期", "warning")
+        clean_date = (date_str or "").strip()
+        if not clean_date:
+            show_toast("请填写凭证日期", "warning")
             return
+        entries, total_dr, total_cr = await _collect_entries(acct_map)
 
         VoucherService.update(
-            voucher_no, date_str=date_str, description=desc,
+            voucher_no, date_str=clean_date, description=(desc or "").strip(),
             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
                      for e in entries],
             user_id=state.current_user.get("id") if state.current_user else None,
+            ledger_id=state.selected_ledger_id,
         )
         d.close()
         show_toast(f"✅ 凭证 {voucher_no} 修改成功！", "success")
         refresh_main()
+    except _FormValidationError:
+        return
     except Exception as e:
-        if "借贷不平衡" not in str(e) and "请选择" not in str(e) and "空分录" not in str(e):
-            show_toast(f"❌ 修改失败: {e}", "error")
+        show_toast(f"❌ 修改失败: {e}", "error")

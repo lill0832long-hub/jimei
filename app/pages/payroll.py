@@ -6,6 +6,7 @@ from nicegui import ui
 
 from app.components.state import state
 from app.components.ui_components import EmptyState, SectionHeader
+from app.components.ui_helpers import refresh_main
 from app.services import LedgerService, PayrollService
 
 
@@ -97,11 +98,23 @@ def _show_entry_dialog(ledger_id):
         with ui.tab_panels(tabs, value="月度工资"):
             with ui.tab_panel("月度工资"):
                 employee = ui.select(options=options, label="员工").props("outlined dense").classes("w-full")
-                period = ui.input("工资期间", value=f"{date.today().year}{date.today().month:02d}").props("outlined dense mask=######").classes("w-full")
-                gross = ui.number("应发工资（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
-                deductions = ui.number("个人扣款及社保（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
-                employer = ui.number("公司承担社保公积金（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
-                tax = ui.number("个人所得税（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
+                period = ui.input("工资期间 (YYYYMM)", value=f"{state.selected_year}{state.selected_month:02d}").props("outlined dense mask=######").classes("w-full")
+                preview_lbl = ui.label("预计实发：¥0.00  |  公司人力成本：¥0.00").classes("text-xs font-mono my-1").style("color:var(--c-primary)")
+
+                def _update_preview(_e=None):
+                    g = float(gross.value or 0)
+                    d_val = float(deductions.value or 0)
+                    emp_val = float(employer.value or 0)
+                    t_val = float(tax.value or 0)
+                    net_val = g - d_val - t_val
+                    cost_val = g + emp_val
+                    preview_lbl.text = f"预计实发：¥{net_val:,.2f}  |  公司人力成本：¥{cost_val:,.2f}"
+                    preview_lbl.style(f"color:{'var(--c-danger)' if net_val < 0 else 'var(--c-success)'}")
+
+                gross = ui.number("应发工资（元）", value=0, min=0, format="%.2f", on_change=_update_preview).props("outlined dense").classes("w-full")
+                deductions = ui.number("个人扣款及社保（元）", value=0, min=0, format="%.2f", on_change=_update_preview).props("outlined dense").classes("w-full")
+                employer = ui.number("公司承担社保公积金（元）", value=0, min=0, format="%.2f", on_change=_update_preview).props("outlined dense").classes("w-full")
+                tax = ui.number("个人所得税（元）", value=0, min=0, format="%.2f", on_change=_update_preview).props("outlined dense").classes("w-full")
                 ui.button("保存工资记录", color="primary", on_click=lambda: _save_record(
                     dialog,
                     ledger_id,
@@ -113,8 +126,8 @@ def _show_entry_dialog(ledger_id):
                     tax.value,
                 )).classes("mt-2")
             with ui.tab_panel("新增员工"):
-                employee_no = ui.input("员工编号").props("outlined dense").classes("w-full")
-                employee_name = ui.input("姓名").props("outlined dense").classes("w-full")
+                employee_no = ui.input("员工编号 *").props("outlined dense").classes("w-full")
+                employee_name = ui.input("姓名 *").props("outlined dense").classes("w-full")
                 department = ui.input("部门", value="未分配部门").props("outlined dense").classes("w-full")
                 ui.button("保存员工", color="primary", on_click=lambda: _save_employee(
                     dialog,
@@ -148,6 +161,7 @@ def _save_record(dialog, ledger_id, employee_id, period, gross, deductions, empl
         )
         ui.notify("工资记录已保存", type="positive")
         dialog.close()
+        refresh_main()
     except Exception as exc:
         ui.notify(str(exc), type="negative")
 
@@ -157,5 +171,6 @@ def _save_employee(dialog, ledger_id, employee_no, employee_name, department):
         PayrollService.create_employee(ledger_id, employee_no, employee_name, department)
         ui.notify("员工已创建", type="positive")
         dialog.close()
+        refresh_main()
     except Exception as exc:
         ui.notify(str(exc), type="negative")

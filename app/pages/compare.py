@@ -37,7 +37,9 @@ def render_compare():
         SectionHeader("利润对比", icon="trending_up")
 
         try:
-            inc_data = ReportService.get_period_compare_income(lid, state.selected_year, state.selected_month)
+            inc_data = ReportService.get_period_compare_income(
+                lid, state.selected_year, state.selected_month, months=state.compare_months
+            )
         except Exception:
             inc_data = {"periods": [], "items": [], "summary": {"total_revenue": [], "total_expense": [], "net_profit": []}}
         # 防御：确保数据结构完整
@@ -121,7 +123,9 @@ def render_compare():
         SectionHeader("资产负债对比", icon="account_balance")
 
         try:
-            bs_data = ReportService.get_period_compare_balance(lid, state.selected_year, state.selected_month)
+            bs_data = ReportService.get_period_compare_balance(
+                lid, state.selected_year, state.selected_month, months=state.compare_months
+            )
         except Exception:
             bs_data = {"periods": [], "summary": {"assets": [], "liabilities": [], "equity": []}}
         bs_data.setdefault("periods", [])

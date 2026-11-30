@@ -36,8 +36,8 @@ def render_audit_log():
                     label="模块筛选", value=""
                 ).props("outlined dense").classes("w-44")
                 action_in = ui.input("操作类型", placeholder="create/post/delete/...").props("outlined dense").classes("w-48")
-                date_start = ui.input("开始日期", placeholder="2026-01-01").props("outlined dense").classes("w-40")
-                date_end = ui.input("结束日期", placeholder="2026-12-31").props("outlined dense").classes("w-40")
+                date_start = ui.input("开始日期").props("type=date outlined dense").classes("w-40")
+                date_end = ui.input("结束日期").props("type=date outlined dense").classes("w-40")
                 ui.button("🔍 查询", color="primary",
                           on_click=_make_query_handler(lid, module_sel, action_in, date_start, date_end)
                           ).props("dense")
@@ -87,13 +87,18 @@ def _do_query(ledger_id, module, action, start_date, end_date):
     """执行查询，返回行数据"""
     if not ledger_id:
         return []
+    s_date = (start_date or "").strip()
+    e_date = (end_date or "").strip()
+    if s_date and e_date and s_date > e_date:
+        show_toast("开始日期不能晚于结束日期", "warning")
+        return []
     try:
         return AuthService.get_audit_logs(
             ledger_id, limit=500,
             module=module or None,
-            action=action.strip() or None,
-            start_date=start_date.strip() or None,
-            end_date=end_date.strip() or None,
+            action=(action or "").strip() or None,
+            start_date=s_date or None,
+            end_date=e_date or None,
         )
     except Exception as e:
         show_toast(f"查询失败: {e}", "error")

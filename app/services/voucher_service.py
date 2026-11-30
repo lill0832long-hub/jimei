@@ -1,5 +1,7 @@
 """凭证服务层 — 使用 Repository 模式"""
 import logging
+import re
+from datetime import datetime
 from app.services._utils import run_async, to_dict
 from app.repository.voucher_repository import (
     VoucherRepository, VoucherTemplateRepository,
@@ -23,62 +25,98 @@ class VoucherService:
         return run_async(_voucher_repo.count(ledger_id, **filters))
 
     @staticmethod
-    def create(ledger_id, date_str, description, entries, status="posted", voucher_no=None, user_id=None, operator_name=None):
-        """创建凭证 — 自动校验借贷平衡"""
-        if entries and len(entries) > 0:
-            total_debit = 0
-            total_credit = 0
-            for entry in entries:
-                debit = float(entry.get("debit") or 0 if isinstance(entry, dict) else (getattr(entry, "debit", None) or 0))
-                credit = float(entry.get("credit") or 0 if isinstance(entry, dict) else (getattr(entry, "credit", None) or 0))
-                total_debit += debit
-                total_credit += credit
-            # 允许 0.01 的浮点误差
-            if abs(total_debit - total_credit) > 0.01:
-                logger.warning(
-                    f"Voucher imbalance: debit={total_debit}, credit={total_credit}, "
-                    f"diff={abs(total_debit - total_credit):.4f}"
-                )
-                raise ValueError(
-                    f"借贷不平衡: 借方合计 {total_debit:.2f}, 贷方合计 {total_credit:.2f}"
-                )
-        else:
-            raise ValueError("凭证明细不能为空")
+    def _validate_date(date_str):
+        val = str(date_str or "").strip()
+        if not val:
+            raise ValueError("凭证日期不能为空")
+        try:
+            datetime.strptime(val, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError(f"凭证日期格式须为 YYYY-MM-DD: {val}") from exc
+        return val
 
-        logger.info(f"Creating voucher for ledger={ledger_id}, date={date_str}, entries={len(entries)}")
+    @staticmethod
+    def _validate_entries(entries):
+        if not entries or len(entries) == 0:
+            raise ValueError("凭证明细不能为空")
+        if len(entries) < 2:
+            raise ValueError("凭证至少需要两条分录")
+        total_debit = 0.0
+        total_credit = 0.0
+        for idx, entry in enumerate(entries, 1):
+            is_dict = isinstance(entry, dict)
+            acct_code = str(entry.get("account_code") or "" if is_dict else (getattr(entry, "account_code", "") or "")).strip()
+            debit = float(entry.get("debit") or 0 if is_dict else (getattr(entry, "debit", None) or 0))
+            credit = float(entry.get("credit") or 0 if is_dict else (getattr(entry, "credit", None) or 0))
+            if not acct_code:
+                raise ValueError(f"第 {idx} 行缺少会计科目")
+            if debit < 0 or credit < 0:
+                raise ValueError(f"第 {idx} 行借贷金额不能为负数")
+            if debit > 0 and credit > 0:
+                raise ValueError(f"第 {idx} 行不能同时填写借方和贷方金额")
+            total_debit += debit
+            total_credit += credit
+        if total_debit <= 0 or total_credit <= 0:
+            raise ValueError("凭证借贷金额合计必须大于 0")
+        if abs(total_debit - total_credit) > 0.01:
+            logger.warning(
+                f"Voucher imbalance: debit={total_debit}, credit={total_credit}, "
+                f"diff={abs(total_debit - total_credit):.4f}"
+            )
+            raise ValueError(
+                f"借贷不平衡: 借方合计 {total_debit:.2f}, 贷方合计 {total_credit:.2f}"
+            )
+
+    @staticmethod
+    def create(ledger_id, date_str, description, entries, status="posted", voucher_no=None, user_id=None, operator_name=None):
+        """创建凭证 — 自动校验日期、分录方向、正额与借贷平衡"""
+        clean_date = VoucherService._validate_date(date_str)
+        VoucherService._validate_entries(entries)
+
+        logger.info(f"Creating voucher for ledger={ledger_id}, date={clean_date}, entries={len(entries)}")
         return run_async(_voucher_repo.create_with_entries(
-            ledger_id=ledger_id, date=date_str, description=description,
+            ledger_id=ledger_id, date=clean_date, description=description,
             entries=entries, status=status, voucher_no=voucher_no,
         ))
 
     @staticmethod
     def update(voucher_no, date_str=None, description=None, entries=None, user_id=None, operator_name=None, ledger_id=None):
-        """更新凭证 — 仅草稿状态可修改，如修改明细则重新校验借贷平衡"""
-        # 校验状态：只有草稿状态才能修改
+        """更新凭证 — 仅草稿/已驳回状态可修改，如修改明细则重新校验借贷平衡"""
         if ledger_id:
             voucher = to_dict(run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no)))
             if voucher:
                 current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
-                if current_status != "draft":
-                    raise PermissionError(f"凭证当前状态为 '{current_status}'，只有草稿状态的凭证才能修改")
+                if current_status not in ("draft", "rejected"):
+                    raise PermissionError(f"凭证当前状态为 '{current_status}'，只有草稿或已驳回状态的凭证才能修改")
 
-        if entries and len(entries) > 0:
-            total_debit = 0
-            total_credit = 0
-            for entry in entries:
-                debit = float(entry.get("debit") or 0 if isinstance(entry, dict) else (getattr(entry, "debit", None) or 0))
-                credit = float(entry.get("credit") or 0 if isinstance(entry, dict) else (getattr(entry, "credit", None) or 0))
-                total_debit += debit
-                total_credit += credit
-            if abs(total_debit - total_credit) > 0.01:
-                raise ValueError(
-                    f"借贷不平衡: 借方合计 {total_debit:.2f}, 贷方合计 {total_credit:.2f}"
-                )
+        if date_str is not None:
+            date_str = VoucherService._validate_date(date_str)
+        if entries is not None:
+            VoucherService._validate_entries(entries)
 
         logger.info(f"Updating voucher {voucher_no}")
         return run_async(_voucher_repo.update(
             voucher_no, date=date_str, description=description,
             entries=entries,
+        ))
+
+    @staticmethod
+    def approve_and_post(ledger_id, voucher_no, user_id=None, operator_name=None):
+        """草稿/待审核凭证一步审核并过账"""
+        voucher = to_dict(run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no)))
+        if not voucher:
+            raise FileNotFoundError(f"凭证 {voucher_no} 不存在")
+        current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
+        if current_status in ("draft", "pending_review", "rejected"):
+            run_async(_voucher_repo.update_status(
+                voucher_no=voucher_no, new_status="approved",
+                user_id=user_id, action="approve", comment="直接过账自动审核",
+            ))
+        elif current_status != "approved":
+            raise PermissionError(f"凭证当前状态为 '{current_status}'，无法过账")
+        return run_async(_voucher_repo.update_status(
+            voucher_no=voucher_no, new_status="posted",
+            user_id=user_id, action="post", comment="",
         ))
 
     @staticmethod
@@ -244,6 +282,15 @@ class VoucherService:
 
     @staticmethod
     def add_scheduled(ledger_id, **kwargs):
+        name = str(kwargs.get("name") or "").strip()
+        if not name:
+            raise ValueError("任务名称不能为空")
+        cron = str(kwargs.get("cron_expression") or "").strip()
+        parts = cron.split()
+        if len(parts) != 5 or any(not re.fullmatch(r"[\d\*,/\-]+", p) for p in parts):
+            raise ValueError("Cron 表达式必须为标准 5 段格式（分 时 日 月 周），如：0 0 1 * *")
+        kwargs["name"] = name
+        kwargs["cron_expression"] = " ".join(parts)
         return to_dict(run_async(_scheduled_repo.create(ledger_id=ledger_id, **kwargs)))
 
     @staticmethod

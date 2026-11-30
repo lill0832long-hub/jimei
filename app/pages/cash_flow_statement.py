@@ -65,11 +65,24 @@ def _export_cash_flow_pdf(method):
             show_toast("无现金流量表数据", "warning")
             return
         items = data if isinstance(data, list) else data.get("items", data.get("rows", []))
-        _build_pdf(fpath, "现金流量表", items,
-                   ["项目","金额","备注"],
-                   lambda r: [r.get("item", r.get("name", "")) if isinstance(r, dict) else str(r),
-                              f'¥{r.get("amount", 0):,.2f}' if isinstance(r, dict) and r.get("amount") else "",
-                              r.get("note", "") if isinstance(r, dict) else ""])
+        if not items and isinstance(data, dict):
+            items = [
+                {"item": "一、经营活动现金流入", "amount": data.get("operating", {}).get("inflow", 0), "note": ""},
+                {"item": "    经营活动现金流出", "amount": data.get("operating", {}).get("outflow", 0), "note": ""},
+                {"item": "    经营活动现金流量净额", "amount": data.get("operating", {}).get("net", 0), "note": ""},
+                {"item": "二、投资活动现金流入", "amount": data.get("investing", {}).get("inflow", 0), "note": ""},
+                {"item": "    投资活动现金流出", "amount": data.get("investing", {}).get("outflow", 0), "note": ""},
+                {"item": "    投资活动现金流量净额", "amount": data.get("investing", {}).get("net", 0), "note": ""},
+                {"item": "三、筹资活动现金流入", "amount": data.get("financing", {}).get("inflow", 0), "note": ""},
+                {"item": "    筹资活动现金流出", "amount": data.get("financing", {}).get("outflow", 0), "note": ""},
+                {"item": "    筹资活动现金流量净额", "amount": data.get("financing", {}).get("net", 0), "note": ""},
+                {"item": "四、现金及现金等价物净增加额", "amount": data.get("net_cash_change", 0), "note": ""},
+            ]
+        build_pdf(fpath, "现金流量表", items,
+                  ["项目", "金额", "备注"],
+                  lambda r: [r.get("item", r.get("name", "")) if isinstance(r, dict) else str(r),
+                             f'¥{float(r.get("amount", 0) or 0):,.2f}' if isinstance(r, dict) else "",
+                             r.get("note", "") if isinstance(r, dict) else ""])
         show_toast(f"✅ 现金流量表PDF已导出 → {fname}", "success")
         refresh_main()
     except Exception as e:

@@ -105,9 +105,45 @@ def drill_down_to_voucher(voucher_no):
     navigate("journal")
 
 
+# 合并板块路由别名：所有旧独立页面 key 自动映射至对应合并工作台 + 目标子标签页（100% 向后兼容）
+_MERGED_PAGE_ALIASES = {
+    "journal_list":        ("journal", "list"),
+    "journal_form":        ("journal", "entry"),
+    "voucher_template":    ("journal", "templates"),
+    "scheduled_vouchers":  ("journal", "templates"),
+    "tax":                 ("invoices", "tax"),
+    "account_ledger":      ("general_ledger", "detail"),
+    "accounts":            ("general_ledger", "balance"),
+    "balance_sheet":       ("reports_center", "balance_sheet"),
+    "income_statement":    ("reports_center", "income_statement"),
+    "cash_flow":           ("reports_center", "cash_flow"),
+    "cash_flow_statement": ("reports_center", "cash_flow"),
+    "trial_balance":       ("reports_center", "trial_balance"),
+    "compare":             ("charts", "compare"),
+    "bank_reconciliation": ("cashier", "reconcile"),
+    "import":              ("import_export", "import"),
+    "export":              ("import_export", "export"),
+    "audit_log":           ("settings", "audit"),
+    "about":               ("settings", "about"),
+}
+
+
 def navigate(page):
-    """页面导航 — 每客户端独立 Tab 架构（同步即时响应，零 timer 泄漏）"""
-    if page == state.current_page and state.tabs and state.active_tab_idx < len(state.tabs):
+    """页面导航 — 每客户端独立 Tab 架构（支持合并板块自动定位子标签页）"""
+    alias = _MERGED_PAGE_ALIASES.get(page)
+    forced_subtab = None
+    if alias:
+        page, forced_subtab = alias
+        if getattr(state, "_hub_tabs", None) is None:
+            state._hub_tabs = {}
+        state._hub_tabs[page] = forced_subtab
+
+    if (
+        forced_subtab is None
+        and page == state.current_page
+        and state.tabs
+        and state.active_tab_idx < len(state.tabs)
+    ):
         if state.tabs[state.active_tab_idx]["key"] == page:
             ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem('{page}')")
             return
@@ -132,11 +168,11 @@ def navigate(page):
     if page not in _PAGES_KEEPING_VOUCHER:
         state.selected_voucher_no = None
 
+    # 先同步 sidebar active 状态（避免内容区按钮触发导航后被 _rebuild_tabs 清理导致脚本丢弃）
+    ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem('{page}')")
+
     # 同步即时重建 tab 栏与内容区（不再在按钮 slot 内创建泄漏的 ui.timer）
     _rebuild_tabs()
-
-    # 同步 sidebar active 类（纯视觉，不触发导航）
-    ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem('{page}')")
 
 
 # ===== 全局搜索 =====
@@ -590,10 +626,9 @@ def render_header():
                     ui.button(icon="logout", color=None, on_click=_logout).props("flat dense round").classes("header-icon-btn").tooltip("退出登录")
 
 
-# ===== Sidebar v2 =====
+# ===== Sidebar v3 — 瑞士私行交互旗舰侧边栏 =====
+# 特性：滑动选中胶囊 · 主菜单矢量图标 + 悬浮二级导航 · 平滑折叠 · 手风琴子菜单 · 拖拽调宽 · 菜单拖拽排序
 
-# ── 分组定义（4个主分组 + 底部固定入口）──
-# 按工作流组织：工作台 → 账务处理 → 报表中心 → 财务管理
 _nav_groups = [
     {
         "key": "work",
@@ -607,29 +642,23 @@ _nav_groups = [
     },
     {
         "key": "voucher",
-        "label": "凭证管理",
+        "label": "凭证业务",
         "icon": "edit_note",
         "svg": "/static/icons/nav-voucher.svg",
         "items": [
-            ("journal", "记账凭证", "receipt_long"),
-            ("journal_form", "凭证录入", "edit_note"),
-            ("voucher_template", "凭证模板", "description"),
-            ("scheduled_vouchers", "定时凭证", "schedule_send"),
-            ("invoices", "发票管理", "receipt_long"),
+            ("journal", "凭证中心", "receipt_long"),
+            ("invoices", "发票与税务", "receipt"),
             ("payroll", "工资管理", "payments"),
-            ("import", "批量导入", "cloud_upload"),
         ],
     },
     {
         "key": "ledger",
-        "label": "账簿查询",
+        "label": "账簿核算",
         "icon": "menu_book",
         "svg": "/static/icons/nav-ledger.svg",
         "items": [
-            ("general_ledger", "总账", "account_balance"),
-            ("account_ledger", "明细账", "table_chart"),
-            ("trial_balance", "科目余额", "summarize"),
-            ("cash_flow", "现金流量", "swap_horiz"),
+            ("general_ledger", "账簿查询", "account_balance"),
+            ("auxiliary", "辅助核算", "hub"),
         ],
     },
     {
@@ -639,8 +668,7 @@ _nav_groups = [
         "svg": "/static/icons/nav-reports.svg",
         "items": [
             ("reports_center", "报表中心", "assessment"),
-            ("charts", "图表分析", "bar_chart"),
-            ("compare", "期间对比", "compare_arrows"),
+            ("charts", "经营分析", "bar_chart"),
             ("budget", "预算管理", "savings"),
         ],
     },
@@ -650,99 +678,231 @@ _nav_groups = [
         "icon": "account_balance_wallet",
         "svg": "/static/icons/nav-finance.svg",
         "items": [
-            ("cashier", "出纳管理", "point_of_sale"),
-            ("bank_reconciliation", "银行对账", "receipt"),
+            ("cashier", "出纳与对账", "point_of_sale"),
             ("fixed_assets", "固定资产", "precision_manufacturing"),
-            ("auxiliary", "辅助核算", "hub"),
-            ("tax", "税务管理", "receipt"),
             ("multi_currency", "多币种", "currency_exchange"),
             ("close_period", "期末结转", "sync_alt"),
         ],
     },
 ]
 
-# ── 底部固定入口（不参与分组折叠）──
+# ── 底部固定工具入口（合并数据中心 + 系统设置）──
 _bottom_items = [
-    ("audit_log", "审计日志", "fact_check"),
-    ("export", "数据导出", "cloud_download"),
+    ("import_export", "数据中心", "import_export"),
     ("settings", "系统设置", "settings"),
-    ("about", "关于", "info"),
 ]
 
 _ITEM_SVG_ICONS = {
     "ai_assistant": "/static/icons/nav-ai.svg",
 }
 
+# ── 瑞士精工单线矢量图标库（currentColor 自适应曜石墨 / 瑞士正红焦点态） ──
+def _svg(paths: str, size: int = 18, stroke: float = 1.8) -> str:
+    return (
+        f'<svg viewBox="0 0 24 24" width="{size}" height="{size}" fill="none" '
+        f'stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" '
+        f'stroke-linejoin="round" aria-hidden="true">{paths}</svg>'
+    )
 
-def _split_menu_tokens(text: str) -> list:
-    """将菜单文案拆分为两端对齐排版单元：连续英文字母/数字作为整体（如 'AI'），每个汉字单独成元。"""
-    import re
-    return re.findall(r"[A-Za-z0-9]+|.", text)
+
+_GROUP_SVGS = {
+    "work": _svg(
+        '<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/>'
+        '<rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/>'
+        '<rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/>'
+        '<rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>'
+    ),
+    "voucher": _svg(
+        '<path d="M14 2.5H6.5A2 2 0 0 0 4.5 4.5v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/>'
+        '<polyline points="14 2.5 14 8 19.5 8"/>'
+        '<line x1="8.5" y1="13" x2="15.5" y2="13"/>'
+        '<line x1="8.5" y1="17" x2="13" y2="17"/>'
+    ),
+    "ledger": _svg(
+        '<path d="M2.5 5.5A2.5 2.5 0 0 1 5 3h5.5A1.5 1.5 0 0 1 12 4.5V20a2 2 0 0 0-2-2H5a2.5 2.5 0 0 1-2.5-2.5z"/>'
+        '<path d="M21.5 5.5A2.5 2.5 0 0 0 19 3h-5.5A1.5 1.5 0 0 0 12 4.5V20a2 2 0 0 1 2-2h5a2.5 2.5 0 0 0 2.5-2.5z"/>'
+    ),
+    "reports": _svg(
+        '<line x1="4" y1="20" x2="20" y2="20"/>'
+        '<rect x="5.5" y="11" width="3" height="6.5" rx="0.8"/>'
+        '<rect x="10.5" y="7" width="3" height="10.5" rx="0.8"/>'
+        '<rect x="15.5" y="4" width="3" height="13.5" rx="0.8"/>'
+    ),
+    "finance": _svg(
+        '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/>'
+        '<path d="M16 12h5.5"/>'
+        '<circle cx="16.5" cy="12" r="1.2" fill="currentColor" stroke="none"/>'
+        '<path d="M2.5 9.5h19"/>'
+    ),
+}
+
+_ITEM_SVGS = {
+    "dashboard": _svg('<circle cx="12" cy="13" r="7.5"/><path d="M12 13l3.2-3.2"/><path d="M12 5.5V7"/>', 14, 1.85),
+    "ai_assistant": _svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>', 14, 1.75),
+    "journal": _svg('<path d="M6 3h12a1.5 1.5 0 0 1 1.5 1.5v16l-2.5-1.5-2.5 1.5-2.5-1.5-2.5 1.5L7 19l-2.5 1.5v-16A1.5 1.5 0 0 1 6 3z"/><line x1="8.5" y1="9" x2="15.5" y2="9"/><line x1="8.5" y1="13" x2="13.5" y2="13"/>', 14, 1.75),
+    "journal_form": _svg('<path d="M12 20h8"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', 14, 1.75),
+    "voucher_template": _svg('<rect x="4" y="4" width="12" height="14" rx="1.5"/><path d="M8 20h10a1.5 1.5 0 0 0 1.5-1.5V8"/>', 14, 1.75),
+    "scheduled_vouchers": _svg('<circle cx="12" cy="12" r="8"/><polyline points="12 7.5 12 12 15 13.8"/>', 14, 1.75),
+    "invoices": _svg('<rect x="4" y="3.5" width="16" height="17" rx="2"/><line x1="8" y1="8.5" x2="16" y2="8.5"/><line x1="8" y1="12.5" x2="16" y2="12.5"/><line x1="8" y1="16.5" x2="12" y2="16.5"/>', 14, 1.75),
+    "payroll": _svg('<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/>', 14, 1.75),
+    "import": _svg('<path d="M12 15V4"/><polyline points="7.5 8.5 12 4 16.5 8.5"/><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/>', 14, 1.75),
+    "general_ledger": _svg('<path d="M3 9.5L12 4l9 5.5"/><line x1="5" y1="10" x2="5" y2="18"/><line x1="12" y1="10" x2="12" y2="18"/><line x1="19" y1="10" x2="19" y2="18"/><line x1="3" y1="19.5" x2="21" y2="19.5"/>', 14, 1.75),
+    "account_ledger": _svg('<rect x="3.5" y="4" width="17" height="16" rx="2"/><line x1="3.5" y1="9.5" x2="20.5" y2="9.5"/><line x1="9.5" y1="9.5" x2="9.5" y2="20"/>', 14, 1.75),
+    "trial_balance": _svg('<line x1="12" y1="4" x2="12" y2="20"/><line x1="6" y1="20" x2="18" y2="20"/><path d="M5 8h14"/><path d="M5 8l-2 5h4z"/><path d="M19 8l-2 5h4z"/>', 14, 1.75),
+    "cash_flow": _svg('<polyline points="16 4 20 8 16 12"/><line x1="4" y1="8" x2="20" y2="8"/><polyline points="8 20 4 16 8 12"/><line x1="20" y1="16" x2="4" y2="16"/>', 14, 1.75),
+    "reports_center": _svg('<path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M14.5 3.4A9 9 0 0 1 20.6 9.5H14.5z"/>', 14, 1.75),
+    "charts": _svg('<polyline points="4 17 9 11.5 13.5 14.5 20 7"/><polyline points="15 7 20 7 20 12"/>', 14, 1.75),
+    "compare": _svg('<rect x="3.5" y="5" width="7" height="14" rx="1.5"/><rect x="13.5" y="5" width="7" height="14" rx="1.5"/>', 14, 1.75),
+    "budget": _svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>', 14, 1.75),
+    "cashier": _svg('<rect x="3.5" y="4" width="17" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="8" y1="13.5" x2="10" y2="13.5"/><line x1="14" y1="13.5" x2="16" y2="13.5"/><line x1="8" y1="17" x2="16" y2="17"/>', 14, 1.75),
+    "bank_reconciliation": _svg('<polyline points="4.5 12.5 9 17 19.5 6.5"/>', 14, 1.9),
+    "fixed_assets": _svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><polyline points="4 7.5 12 12 20 7.5"/><line x1="12" y1="12" x2="12" y2="21"/>', 14, 1.75),
+    "auxiliary": _svg('<circle cx="12" cy="12" r="2.5"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><line x1="6.7" y1="7.4" x2="10" y2="10.2"/><line x1="17.3" y1="7.4" x2="14" y2="10.2"/><line x1="6.7" y1="16.6" x2="10" y2="13.8"/><line x1="17.3" y1="16.6" x2="14" y2="13.8"/>', 14, 1.65),
+    "tax": _svg('<line x1="18" y1="6" x2="6" y2="18"/><circle cx="7.5" cy="7.5" r="2"/><circle cx="16.5" cy="16.5" r="2"/>', 14, 1.8),
+    "multi_currency": _svg('<circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/><line x1="3.8" y1="12" x2="20.2" y2="12"/>', 14, 1.65),
+    "close_period": _svg('<path d="M20 12a8 8 0 0 0-13.7-5.6L4 8.7"/><polyline points="4 4.5 4 8.7 8.2 8.7"/><path d="M4 12a8 8 0 0 0 13.7 5.6L20 15.3"/><polyline points="20 19.5 20 15.3 15.8 15.3"/>', 14, 1.75),
+    "audit_log": _svg('<path d="M12 3l7 3v5.5c0 4.6-3 7.8-7 9.5-4-1.7-7-4.9-7-9.5V6z"/><polyline points="9 12 11 14 15.5 9.5"/>', 16, 1.75),
+    "export": _svg('<path d="M12 4v11"/><polyline points="7.5 10.5 12 15 16.5 10.5"/><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/>', 16, 1.75),
+    "import_export": _svg('<path d="M8 4v11"/><polyline points="4.5 7.5 8 4 11.5 7.5"/><path d="M16 20V9"/><polyline points="12.5 16.5 16 20 19.5 16.5"/>', 16, 1.75),
+    "settings": _svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 16, 1.65),
+    "about": _svg('<circle cx="12" cy="12" r="8.5"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="8" r="0.9" fill="currentColor" stroke="none"/>', 16, 1.75),
+}
+
+_GRIP_SVG = (
+    '<svg viewBox="0 0 12 16" width="10" height="14" fill="currentColor" aria-hidden="true">'
+    '<circle cx="3.5" cy="3.5" r="1.15"/><circle cx="8.5" cy="3.5" r="1.15"/>'
+    '<circle cx="3.5" cy="8" r="1.15"/><circle cx="8.5" cy="8" r="1.15"/>'
+    '<circle cx="3.5" cy="12.5" r="1.15"/><circle cx="8.5" cy="12.5" r="1.15"/>'
+    '</svg>'
+)
+_CHEVRON_SVG = _svg('<polyline points="9 6 15 12 9 18"/>', 14, 2.0)
+_COLLAPSE_SVG = _svg('<polyline points="11 7 6 12 11 17"/><polyline points="17 7 12 12 17 17"/>', 15, 1.9)
+_RESET_SVG = _svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3.5 3 8 7.5 8"/>', 13, 1.9)
 
 
-def _render_justified_menu_label(text: str, role_cls: str):
-    """渲染固定宽度的两端对齐菜单文字，确保所有 1 级/2 级菜单左右严格齐边、视觉长度完全一致。"""
-    with ui.element("div").classes(f"sidebar-text-justified {role_cls}"):
-        for tok in _split_menu_tokens(text):
-            ui.label(tok).classes("sidebar-char-unit")
+def _get_item_svg(key: str) -> str:
+    return _ITEM_SVGS.get(key, _svg('<circle cx="12" cy="12" r="3"/>', 14, 1.8))
+
+
+def _find_owner_group(page_key: str) -> str:
+    """查找页面所属的一级分组键，默认返回 work。"""
+    for group in _nav_groups:
+        for k, _label, _icon in group["items"]:
+            if k == page_key:
+                return group["key"]
+    return "work"
 
 
 def _build_sidebar_content(sidebar_el):
-    """向 sidebar 容器中填充纯文字两端对齐菜单（1级微软雅黑大1号加粗，2级思源宋体加粗，左右长度完全一致）"""
-    # ── 分组导航 ──
-    for group_idx, group in enumerate(_nav_groups):
-        gkey = group["key"]
-        glabel = group["label"]
-        items = group["items"]
-        is_expanded = state.sidebar_group_expanded.get(gkey, True)
+    """构建稳定、免重建的语义化侧边栏 DOM（手风琴分组 + 矢量主图标 + 底部工具区 + 固定折展底栏 + 拖拽调宽柄）"""
+    active_group = _find_owner_group(state.current_page)
 
-        if group_idx > 0:
-            with ui.element("div").classes("sidebar-group-divider"):
-                pass
+    # ── 中部可滚动主体（承载 5 个手风琴分组 + 底部工具入口 + 滑动瓷白胶囊） ──
+    with ui.element("div").props('id="sidebarScrollBody"').classes("sidebar-scroll-body"):
+        # 滑动选中指示器（由 script.js 驱动位置、拉伸与回弹）
+        ui.html('<div id="sidebarGlassCapsule" class="sidebar-active-capsule" aria-hidden="true"></div>', sanitize=False).classes("sidebar-contents")
 
-        # 1 级菜单（分组标题：比 2 级大 1 号并加粗，两端对齐与 2 级左右齐边）
-        header_classes = "sidebar-group-header" + (" sidebar-group-header--expanded" if is_expanded else "")
-        with ui.button(color=None, on_click=lambda _k=gkey: _toggle_sidebar_group(_k)).props(
-            'flat no-caps align="left"'
-        ).classes(header_classes):
-            if not state.sidebar_collapsed:
-                _render_justified_menu_label(glabel, "sidebar-group-label")
+        # 一级手风琴分组容器（支持分组级拖拽排序）
+        with ui.element("div").props('id="sidebarGroupsContainer"').classes("sidebar-groups-container"):
+            for group in _nav_groups:
+                gkey = group["key"]
+                glabel = group["label"]
+                items = group["items"]
+                group_svg = _GROUP_SVGS.get(gkey, _svg('<circle cx="12" cy="12" r="6"/>'))
+                is_expanded = bool(state.sidebar_group_expanded.get(gkey, gkey == active_group))
+                has_active_child = any(k == state.current_page for k, _, _ in items)
 
-        # 2 级菜单（思源宋体加粗，与 1 级共享同一左右对齐轨道）
-        if is_expanded and not state.sidebar_collapsed:
-            for key, label, _item_icon in items:
-                is_active = state.current_page == key
-                btn_classes = "sidebar-menu-item" + (" sidebar-menu-active" if is_active else "")
-                _p = f'flat no-caps align="left" data-page="{key}" data-label="{label}"'
-                with ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes):
-                    _render_justified_menu_label(label, "sidebar-menu-label")
+                block_cls = "sidebar-group-block"
+                if is_expanded:
+                    block_cls += " is-expanded"
+                if has_active_child:
+                    block_cls += " has-active-child"
 
-    # ── 底部固定区域 ──
-    with ui.element("div").classes("sidebar-spacer"):
-        pass
-    with ui.element("div").classes("sidebar-group-divider sidebar-bottom-divider"):
-        pass
+                with ui.element("div").props(
+                    f'data-group="{gkey}" data-group-label="{glabel}" draggable="true"'
+                ).classes(block_cls):
+                    # 一级分组头（含拖拽手柄 + 矢量主图标 + 幼圆标题 + 手风琴旋转箭头）
+                    header_cls = "sidebar-group-header" + (" sidebar-group-header--expanded" if is_expanded else "")
+                    expanded_str = "true" if is_expanded else "false"
+                    ui.html(
+                        f'<div class="{header_cls}" role="button" tabindex="0" '
+                        f'data-group="{gkey}" data-group-label="{glabel}" '
+                        f'aria-expanded="{expanded_str}">'
+                        f'<span class="sidebar-drag-grip" title="拖拽排序分组" aria-hidden="true">{_GRIP_SVG}</span>'
+                        f'<span class="sidebar-group-icon" aria-hidden="true">{group_svg}</span>'
+                        f'<span class="sidebar-group-label">{glabel}</span>'
+                        f'<span class="sidebar-group-chevron" aria-hidden="true">{_CHEVRON_SVG}</span>'
+                        f'</div>',
+                        sanitize=False,
+                    ).classes("sidebar-contents")
 
-    for key, label, _item_icon in _bottom_items:
-        is_active = state.current_page == key
-        btn_classes = "sidebar-menu-item" + (" sidebar-menu-active" if is_active else "")
-        _p = f'flat no-caps align="left" data-page="{key}" data-label="{label}"'
-        with ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes):
-            if state.sidebar_collapsed:
-                ui.label(label[0]).classes("sidebar-menu-label sidebar-menu-label--collapsed")
-            else:
-                _render_justified_menu_label(label, "sidebar-menu-label")
+                    # 手风琴二级菜单面板（CSS Grid 0fr <-> 1fr 丝滑折展，始终渲染子项便于悬浮导航与拖拽排序）
+                    with ui.element("div").classes("sidebar-group-body"):
+                        with ui.element("div").props(f'data-group-items="{gkey}"').classes("sidebar-group-body-inner"):
+                            for key, label, _item_icon in items:
+                                is_active = state.current_page == key
+                                btn_classes = "sidebar-menu-item" + (" sidebar-menu-active" if is_active else "")
+                                _p = (
+                                    f'flat no-caps align="left" draggable="true" '
+                                    f'data-page="{key}" data-label="{label}" data-group="{gkey}"'
+                                )
+                                with ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes):
+                                    ui.html(
+                                        f'<span class="sidebar-item-grip" title="拖拽排序菜单" aria-hidden="true">{_GRIP_SVG}</span>'
+                                        f'<span class="sidebar-item-icon" aria-hidden="true">{_get_item_svg(key)}</span>'
+                                        f'<span class="sidebar-menu-label">{label}</span>',
+                                        sanitize=False,
+                                    ).classes("sidebar-menu-item-inner")
 
-    # ── 折叠按钮（纯文字无图标） ──
-    with ui.element("div").classes("sidebar-collapse-row"):
-        collapse_text = "收起菜单" if not state.sidebar_collapsed else "展开"
-        ui.button(collapse_text, color=None, on_click=_toggle_sidebar_collapse).props("flat dense no-caps").classes("sidebar-collapse-btn")
+        # 底部工具区（置于滚动主体底部并通过 margin-top:auto 推底，共享同一滑动选中胶囊）
+        with ui.element("div").props('id="sidebarUtilitySection"').classes("sidebar-utility-section"):
+            ui.html('<div class="sidebar-group-divider sidebar-bottom-divider" aria-hidden="true"></div>', sanitize=False).classes("sidebar-contents")
+            with ui.element("div").props('id="sidebarUtilityList"').classes("sidebar-utility-list"):
+                for key, label, _item_icon in _bottom_items:
+                    is_active = state.current_page == key
+                    btn_classes = "sidebar-menu-item sidebar-utility-item" + (" sidebar-menu-active" if is_active else "")
+                    _p = (
+                        f'flat no-caps align="left" draggable="true" '
+                        f'data-page="{key}" data-label="{label}" data-utility="true"'
+                    )
+                    with ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes):
+                        ui.html(
+                            f'<span class="sidebar-item-grip" title="拖拽排序" aria-hidden="true">{_GRIP_SVG}</span>'
+                            f'<span class="sidebar-item-icon sidebar-utility-icon" aria-hidden="true">{_get_item_svg(key)}</span>'
+                            f'<span class="sidebar-menu-label">{label}</span>',
+                            sanitize=False,
+                        ).classes("sidebar-menu-item-inner")
+
+    # ── 固定底部折展栏（始终全宽贴底可见 + 恢复默认排序按钮） ──
+    ui.html(
+        '<div class="sidebar-footer">'
+        '<div class="sidebar-collapse-row">'
+        f'<button type="button" id="sidebarCollapseBtn" class="sidebar-collapse-btn" '
+        f'title="收起/展开侧边栏" aria-label="收起侧边栏">'
+        f'<span class="sidebar-collapse-icon" aria-hidden="true">{_COLLAPSE_SVG}</span>'
+        f'<span class="sidebar-collapse-label">收起菜单</span>'
+        f'</button>'
+        f'<button type="button" id="sidebarResetOrderBtn" class="sidebar-reset-order-btn" '
+        f'title="恢复默认菜单排序" aria-label="恢复默认菜单排序">{_RESET_SVG}</button>'
+        '</div>'
+        '</div>',
+        sanitize=False,
+    ).classes("sidebar-contents")
+
+    # ── 右侧边缘拖拽调宽手柄（支持 180px–340px 无级拖动，双击恢复 224px） ──
+    ui.html(
+        '<div id="sidebarResizeHandle" class="sidebar-resize-handle" '
+        'role="separator" aria-orientation="vertical" '
+        'title="拖拽调整侧边栏宽度（双击恢复默认）">'
+        '<span id="sidebarWidthBadge" class="sidebar-width-badge" aria-hidden="true">224px</span>'
+        '</div>',
+        sanitize=False,
+    ).classes("sidebar-contents")
 
 
 def render_sidebar():
     """左侧导航菜单 — 创建 sidebar 容器并填充内容（幂等：重复调用时刷新而非重建）"""
     _init_sidebar_state()
-    # 若容器仍存活则复用，避免每次页面加载都创建新 DOM 导致菜单翻倍
     if state._sidebar_container is not None:
         try:
             _ = state._sidebar_container.client
@@ -762,30 +922,28 @@ def render_sidebar():
 
 
 def _init_sidebar_state():
-    """初始化分组折叠状态（与 _nav_groups 分组键完全一致）"""
+    """初始化手风琴分组状态（默认仅展开当前页面所在分组，确保 1440×900 首屏零溢出）"""
     if state.sidebar_group_expanded is None:
+        owner = _find_owner_group(state.current_page)
         state.sidebar_group_expanded = {
-            "work": True,
-            "voucher": True,
-            "ledger": True,
-            "reports": True,
-            "finance": True,
+            g["key"]: (g["key"] == owner) for g in _nav_groups
         }
 
 
 def _toggle_sidebar_group(gkey):
-    """切换分组折叠状态并重新渲染 sidebar"""
+    """兼容后端调用：手风琴模式切换分组"""
     if state.sidebar_group_expanded is None:
-        state.sidebar_group_expanded = {}
-    current = state.sidebar_group_expanded.get(gkey, True)
-    state.sidebar_group_expanded[gkey] = not current
-    _refresh_sidebar()
+        _init_sidebar_state()
+    currently_open = state.sidebar_group_expanded.get(gkey, False)
+    for g in _nav_groups:
+        state.sidebar_group_expanded[g["key"]] = (g["key"] == gkey and not currently_open)
+    ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.toggleGroup('{gkey}')")
 
 
 def _toggle_sidebar_collapse():
-    """切换 sidebar 整体折叠状态并重新渲染 sidebar"""
+    """兼容后端调用：平滑折叠/展开侧边栏"""
     state.sidebar_collapsed = not state.sidebar_collapsed
-    _refresh_sidebar()
+    ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.toggleCollapse()")
 
 
 def _refresh_sidebar():
@@ -797,13 +955,11 @@ def _refresh_sidebar():
     except RuntimeError:
         state._sidebar_container = None
         return
-    # 更新 CSS 类
     if state.sidebar_collapsed:
         state._sidebar_container.classes("sidebar-collapsed")
     else:
         state._sidebar_container.classes(remove="sidebar-collapsed")
-    # 清空旧内容，重建
     state._sidebar_container.clear()
     with state._sidebar_container:
         _build_sidebar_content(state._sidebar_container)
-    ui.run_javascript("setTimeout(function(){window.sidebarCtrl&&window.sidebarCtrl.syncCapsule(false);}, 30);")
+    ui.run_javascript("setTimeout(function(){window.sidebarCtrl&&window.sidebarCtrl.init(true);}, 30);")

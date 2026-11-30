@@ -5,7 +5,7 @@ from app.components.ui_helpers import refresh_main, show_toast
 from app.components.ui_components import StatusBadge
 from app.services import VoucherService, AccountService
 from app.pages.journal_actions import (
-    do_submit_review, do_approve_voucher, do_post_voucher,
+    do_submit_review, do_approve_voucher, do_post_voucher, do_direct_post_voucher,
     show_reverse_dialog, show_reject_dialog, do_delete_voucher,
 )
 
@@ -17,26 +17,34 @@ def render_voucher_detail(voucher_no):
     user = state.current_user
     role = user.get("role", "viewer") if user else "viewer"
     status = detail.get("status", "draft")
-    status_labels = {"draft": "草稿", "posted": "已过账", "reversed": "已冲销", "pending_review": "待审核"}
-    status_colors = {"draft": "orange", "posted": "green", "reversed": "red", "pending_review": "blue"}
+    status_labels = {
+        "draft": "草稿", "pending_review": "待审核", "approved": "已审核",
+        "rejected": "已驳回", "posted": "已过账", "reversed": "已冲销",
+    }
+    status_colors = {
+        "draft": "orange", "pending_review": "blue", "approved": "teal",
+        "rejected": "deep-orange", "posted": "green", "reversed": "red",
+    }
 
-    # 流程可视化：草稿 → 待审核 → 已过账
+    # 流程可视化：草稿 → 待审核 → 已审核 → 已过账
     flow_steps = [
-        ("draft",         "草稿",  "edit"),
+        ("draft",          "草稿",   "edit"),
         ("pending_review", "待审核", "hourglass_empty"),
-        ("posted",        "已过账", "check_circle"),
+        ("approved",       "已审核", "verified"),
+        ("posted",         "已过账", "check_circle"),
     ]
+    _order = {"draft": 0, "rejected": 0, "pending_review": 1, "approved": 2, "posted": 3, "reversed": 3}
+    cur_rank = _order.get(status, 0)
     with ui.card().classes("w-full"):
         # ── 流程进度条 ──
         with ui.card_section().classes("py-1.5 px-3 border-b").style("border-color:var(--c-border-light)"):
             with ui.row().classes("items-center justify-center gap-0"):
                 for i, (skey, slabel, sicon) in enumerate(flow_steps):
                     is_active = status == skey
-                    is_passed = (skey == "draft" and status in ("pending_review", "posted", "reversed")) or \
-                                (skey == "pending_review" and status == "posted")
+                    is_passed = i < cur_rank
                     if i > 0:
                         ui.element("div").style(
-                            f"width:40px;height:2px;background:{'var(--c-success)' if is_passed or is_active else 'var(--c-border)'};flex-shrink:0"
+                            f"width:28px;height:2px;background:{'var(--c-success)' if is_passed or is_active else 'var(--c-border)'};flex-shrink:0"
                         )
                     with ui.column().classes("items-center gap-0").style("cursor:default"):
                         ui.icon(sicon).style(
@@ -111,18 +119,24 @@ def render_voucher_detail(voucher_no):
         # ── 操作按钮（按状态显示）──
         with ui.card_section().classes("py-1 px-3"):
             with ui.row().classes("justify-end gap-1"):
-                if status == "draft":
+                if status in ("draft", "rejected"):
                     if role in ("admin", "accountant"):
                         ui.button("编辑", icon="edit", on_click=lambda: _show_edit_dialog(detail)).props("flat dense")
                         ui.button("提交审核", color="blue", on_click=lambda: do_submit_review(voucher_no)).props("dense text-sm")
-                        ui.button("直接过账", color="green", on_click=lambda: do_post_voucher(voucher_no)).props("dense text-sm")
-                        ui.button("删除", icon="delete", color="red", on_click=lambda: do_delete_voucher(voucher_no)).props("flat dense")
+                        ui.button("直接过账", color="green", on_click=lambda: do_direct_post_voucher(voucher_no)).props("dense text-sm")
+                        if status == "draft":
+                            ui.button("删除", icon="delete", color="red", on_click=lambda: do_delete_voucher(voucher_no)).props("flat dense")
                 elif status == "pending_review":
                     if role in ("admin", "reviewer"):
                         ui.button("审核通过", icon="check", color="green", on_click=lambda: do_approve_voucher(voucher_no)).props("flat dense")
                         ui.button("驳回", icon="close", color="red", on_click=lambda: show_reject_dialog(voucher_no)).props("flat dense")
                     else:
                         ui.label("等待审核中...").classes("text-sm").style("color:var(--c-text-muted)")
+                elif status == "approved":
+                    if role in ("admin", "poster", "accountant"):
+                        ui.button("过账", icon="check_circle", color="green", on_click=lambda: do_post_voucher(voucher_no)).props("dense text-sm")
+                    else:
+                        ui.label("已审核，等待过账...").classes("text-sm").style("color:var(--c-text-muted)")
                 elif status == "posted":
                     if role in ("admin", "poster"):
                         ui.button("冲销", icon="undo", color="orange", on_click=lambda: show_reverse_dialog(voucher_no)).props("flat dense")

@@ -1,9 +1,19 @@
 /* ============================================================
-   Sidebar — AI 财务系统「瑞士私行 · 拉丝铂银 × 瓷白胶囊 × 正红珠宝线」
-   纯文字无图标 · 思源宋体真粗体 700 · 微软雅黑加粗分组眉标
+   Sidebar v3 — AI 财务系统「瑞士私行 · 拉丝铂银 × 瓷白胶囊 × 正红珠宝线」
+   六大旗舰升级：
+   1. 滑动式选中指示器（弹性拉伸回弹 + 折叠态自动追踪激活分组）
+   2. 主菜单单线矢量图标 + 悬浮式瓷白二级导航面板
+   3. 零重建 60fps 平滑折叠侧边栏 + 固定贴底折展栏
+   4. CSS Grid 手风琴式子菜单（默认单组展开，首屏零溢出）
+   5. 右侧边缘拖拽调宽手柄（180px–340px，双击恢复 224px）
+   6. 一级分组 & 二级菜单原生拖拽排序（持久化 + 一键恢复默认）
    ============================================================ */
 
-/* ── 容器 ── */
+.sidebar-contents {
+    display: contents;
+}
+
+/* ── 主容器（覆盖 NiceGUI ui.column 默认 gap 与 flex-start，自身不滚动） ── */
 .sidebar-wrapper {
     display: flex;
     flex-direction: column;
@@ -11,27 +21,72 @@
     overflow: hidden;
 }
 
-.sidebar-nav {
+.main-row .sidebar-nav {
     position: relative;
     width: var(--sidebar-width);
     min-width: var(--sidebar-width);
-    background: var(--gradient-sidebar) !important;
-    padding: 8px 0 8px 0;
-    overflow-y: auto;
-    overflow-x: hidden;
+    height: 100%;
+    max-height: calc(100vh - var(--header-h));
+    background: var(--gradient-sidebar);
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    transition: width var(--transition-slow), min-width var(--transition-slow);
+    flex-wrap: nowrap;
+    align-items: stretch;
     flex-shrink: 0;
     border-right: 1px solid var(--sidebar-divider);
-    box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.65);
-}
-.sidebar-nav.sidebar-collapsed {
-    width: var(--sidebar-width-collapsed) !important;
-    min-width: var(--sidebar-width-collapsed) !important;
+    box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.72);
+    transition: width 0.32s var(--anim-smooth), min-width 0.32s var(--anim-smooth);
 }
 
-/* ── 滑动瓷白高光胶囊指示器（左侧 3px 瑞士正红珠宝竖条） ── */
+.main-row .sidebar-nav.sidebar-collapsed {
+    width: var(--sidebar-width-collapsed);
+    min-width: var(--sidebar-width-collapsed);
+}
+
+.main-row .sidebar-nav.is-resizing {
+    transition: none;
+    user-select: none;
+}
+
+body.sidebar-resizing {
+    cursor: col-resize;
+    user-select: none;
+}
+
+/* ── 中部可滚动主体（承载手风琴分组 + 底部工具区 + 滑动指示器） ── */
+.sidebar-scroll-body {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 0 8px 0;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(100, 116, 139, 0.22) transparent;
+}
+
+.sidebar-scroll-body::-webkit-scrollbar {
+    width: 4px;
+}
+.sidebar-scroll-body::-webkit-scrollbar-track {
+    background: transparent;
+}
+.sidebar-scroll-body::-webkit-scrollbar-thumb {
+    background: rgba(100, 116, 139, 0.22);
+    border-radius: 3px;
+}
+.sidebar-scroll-body::-webkit-scrollbar-thumb:hover {
+    background: rgba(200, 16, 46, 0.36);
+}
+
+/* ── 1. 滑动瓷白高光胶囊指示器（左侧 3px 瑞士正红珠宝竖条 + 弹性回弹） ── */
 .sidebar-active-capsule {
     position: absolute;
     left: 8px;
@@ -45,317 +100,813 @@
     background: linear-gradient(135deg, #FFFFFF 0%, #FAFBFD 100%);
     border: 1px solid rgba(200, 16, 46, 0.22);
     box-shadow:
-        0 2px 10px rgba(15, 23, 42, 0.075),
+        0 2px 10px rgba(15, 23, 42, 0.08),
         0 1px 2px rgba(200, 16, 46, 0.08),
         inset 0 1px 0 #FFFFFF;
     will-change: transform, height, opacity;
+    transform-origin: center center;
     transition:
         transform 0.38s cubic-bezier(0.34, 1.48, 0.64, 1),
-        height 0.24s ease,
+        height 0.24s var(--anim-smooth),
+        left 0.28s var(--anim-smooth),
+        right 0.28s var(--anim-smooth),
         opacity 0.2s ease;
 }
-/* 胶囊左侧正红珠宝竖条 */
+
 .sidebar-active-capsule::before {
     content: '';
     position: absolute;
     left: -1px;
-    top: 7px;
-    bottom: 7px;
+    top: 6px;
+    bottom: 6px;
     width: 3px;
     border-radius: 0 3px 3px 0;
     background: linear-gradient(180deg, #DC143C 0%, #C8102E 60%, #9E0A22 100%);
-    box-shadow: 0 0 8px rgba(200, 16, 46, 0.42);
+    box-shadow: 0 0 8px rgba(200, 16, 46, 0.45);
 }
-/* 胶囊顶部微弱瓷釉高光 */
+
 .sidebar-active-capsule::after {
     content: '';
     position: absolute;
     top: 0;
-    left: 14px;
-    right: 14px;
+    left: 12px;
+    right: 12px;
     height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.95), transparent);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.96), transparent);
 }
+
 .sidebar-active-capsule.is-visible {
     opacity: 1;
 }
+
 .sidebar-active-capsule.is-stretching {
     transition:
-        transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+        transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
+        height 0.16s ease,
         opacity 0.15s ease;
 }
+
+.sidebar-active-capsule.is-group-target {
+    border-radius: 10px;
+}
+
 .sidebar-nav.sidebar-collapsed .sidebar-active-capsule {
-    left: 8px;
-    right: 8px;
+    left: 9px;
+    right: 9px;
+    border-radius: 11px;
 }
 
-/* ── 统一两端对齐文字轨道（所有 1 级 / 2 级菜单左右严格齐边、长度完全一致） ── */
-.sidebar-nav .sidebar-text-justified {
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: space-between !important;
-    width: 80px !important;
-    min-width: 80px !important;
-    max-width: 80px !important;
-    flex: 0 0 80px !important;
-    letter-spacing: 0 !important;
-    white-space: nowrap !important;
-    box-sizing: border-box !important;
-}
-.sidebar-nav .sidebar-char-unit {
-    display: inline-block !important;
-    font-family: inherit !important;
-    font-size: inherit !important;
-    font-weight: inherit !important;
-    color: inherit !important;
-    line-height: 1 !important;
-    letter-spacing: 0 !important;
-    margin: 0 !important;
-    padding: 0 !important;
-}
-
-/* ── 1 级菜单（分组标题：微软雅黑 16px 加粗，比 2 级大 1 号，与 2 级共享同一左右对齐轴线） ── */
-.sidebar-nav .sidebar-group-header,
-.sidebar-nav .sidebar-group-header.text-primary {
+/* ── 一级分组容器与块 ── */
+.sidebar-groups-container {
     position: relative;
     z-index: 1;
-    height: 34px !important;
-    min-height: 34px !important;
-    max-height: 34px !important;
-    padding: 0 12px 0 26px !important;
-    display: flex !important;
-    align-items: center !important;
-    cursor: pointer;
-    user-select: none;
-    margin: 6px 8px 2px 8px !important;
-    width: calc(100% - 16px) !important;
-    box-sizing: border-box !important;
-    background: transparent !important;
-    border: none !important;
-    border-radius: 8px !important;
-    transition: color 0.18s ease, background 0.18s ease;
-    color: #141B26 !important;
-    font-family: var(--font-display) !important;
-    font-size: 16px !important;
-    font-weight: 700 !important;
-    line-height: 1;
-}
-.sidebar-group-header .q-btn__content,
-.sidebar-menu-item .q-btn__content {
-    justify-content: flex-start !important;
-    align-items: center !important;
-    width: 100% !important;
-    flex-wrap: nowrap !important;
-    padding: 0 !important;
-}
-.sidebar-nav .sidebar-group-header:hover {
-    color: #C8102E !important;
-    background: rgba(255, 255, 255, 0.48) !important;
-}
-.sidebar-nav .sidebar-group-header--expanded {
-    color: #141B26 !important;
-}
-.sidebar-nav .sidebar-group-label {
-    font-family: var(--font-display) !important;
-    font-size: 16px !important;
-    font-weight: 700 !important;
-    color: inherit !important;
-    line-height: 1 !important;
-    transition: color var(--transition-fast);
-}
-
-/* 瑞士留白节律：以呼吸空白替代硬线条，仅底部工具区保留精钢银细线 */
-.sidebar-group-divider {
-    display: block;
-    height: 0;
-    background: transparent;
-    margin: 10px 14px 2px 14px;
-}
-.sidebar-group-divider.sidebar-bottom-divider {
-    height: 1px;
-    background: linear-gradient(90deg, transparent, #CBD3DF, transparent);
-    margin: 10px 16px 8px 16px;
-}
-
-/* ── 2 级菜单项（思源宋体 14px 真粗体 700，与 1 级左右齐边等宽） ── */
-.sidebar-nav .sidebar-menu-item,
-.sidebar-nav .sidebar-menu-item.text-primary {
-    position: relative;
-    z-index: 1;
-    display: flex !important;
-    align-items: center !important;
-    width: calc(100% - 16px) !important;
-    height: var(--sidebar-item-h) !important;
-    min-height: var(--sidebar-item-h) !important;
-    max-height: var(--sidebar-item-h) !important;
-    font-family: var(--font-serif-menu) !important;
-    font-size: 14px !important;
-    font-weight: 700 !important;
-    border-radius: 9px !important;
-    color: #374151 !important;
-    border: none !important;
-    transition: background var(--transition-fast), color var(--transition-fast),
-                transform 0.18s ease;
-    margin: 1px 8px !important;
-    padding: 0 12px 0 26px !important;
-    box-sizing: border-box !important;
-    overflow: hidden;
-    background: transparent !important;
-}
-.sidebar-nav .sidebar-menu-item .q-btn__content {
-    font-family: var(--font-serif-menu) !important;
-    font-weight: 700 !important;
-}
-.sidebar-nav .sidebar-menu-item:hover {
-    background: rgba(255, 255, 255, 0.65) !important;
-    color: #121721 !important;
-    transform: translateX(2px);
-}
-.sidebar-menu-item > * {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
     box-sizing: border-box;
 }
 
-/* ── 2 级文字标签（思源宋体 14px 真粗体 + 与 1 级同宽 80px 两端对齐） ── */
-.sidebar-nav .sidebar-menu-label {
-    font-family: var(--font-serif-menu) !important;
-    font-size: 14px !important;
-    font-weight: 700 !important;
-    line-height: 1 !important;
-    color: inherit !important;
-    transition: color var(--transition-fast);
-}
-.sidebar-nav .sidebar-menu-label--collapsed {
-    width: auto !important;
-    min-width: 0 !important;
-    max-width: none !important;
-    flex: 1 !important;
-    justify-content: center !important;
-    text-align: center !important;
+.sidebar-group-block {
+    position: relative;
+    width: 100%;
+    box-sizing: border-box;
+    transition: opacity 0.18s ease, transform 0.18s ease;
 }
 
-/* ── 选中态（瓷白胶囊托起 + 瑞士正红焦点文字） ── */
-.sidebar-nav .sidebar-menu-active,
-.sidebar-nav .sidebar-menu-active.text-primary {
-    background: #FFFFFF !important;
-    color: #B50D28 !important;
-    border-left-color: #C8102E !important;
-    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+/* ── 2. 一级主菜单头（拖拽手柄 + 精工矢量图标 + 幼圆标题 + 手风琴旋转箭头） ── */
+.sidebar-group-header {
+    position: relative;
+    z-index: 1;
+    height: var(--sidebar-group-h);
+    min-height: var(--sidebar-group-h);
+    margin: 0 8px;
+    padding: 0 10px 0 6px;
+    width: calc(100% - 16px);
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-radius: 10px;
+    cursor: pointer;
+    user-select: none;
+    color: #1A2230;
+    background: transparent;
+    transition:
+        background 0.18s ease,
+        color 0.18s ease,
+        padding 0.28s var(--anim-smooth),
+        gap 0.28s var(--anim-smooth);
 }
-.sidebar-nav.has-capsule .sidebar-menu-active,
-.sidebar-nav.has-capsule .sidebar-menu-active.text-primary {
-    background: transparent !important;
-    border-left-color: transparent !important;
-    box-shadow: none !important;
-    color: #B50D28 !important;
+
+.sidebar-group-header:hover {
+    background: rgba(255, 255, 255, 0.58);
+    color: #121721;
 }
-.sidebar-nav.has-capsule .sidebar-menu-active:hover {
-    background: transparent !important;
+
+.sidebar-group-header:focus-visible {
+    outline: 2px solid rgba(200, 16, 46, 0.4);
+    outline-offset: -2px;
+}
+
+.sidebar-group-block.has-active-child .sidebar-group-header {
+    color: #B50D28;
+}
+
+.sidebar-group-block.is-flyout-open .sidebar-group-header {
+    background: rgba(255, 255, 255, 0.82);
+    color: #C8102E;
+}
+
+/* 拖拽六点抓手（悬停显现） */
+.sidebar-drag-grip,
+.sidebar-item-grip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    flex-shrink: 0;
+    color: #94A0B2;
+    opacity: 0;
+    cursor: grab;
+    transition: opacity 0.16s ease, color 0.16s ease, width 0.24s var(--anim-smooth);
+}
+
+.sidebar-group-header:hover .sidebar-drag-grip,
+.sidebar-menu-item:hover .sidebar-item-grip {
+    opacity: 0.58;
+}
+
+.sidebar-drag-grip:hover,
+.sidebar-item-grip:hover {
+    opacity: 1;
+    color: #C8102E;
+}
+
+.sidebar-drag-grip:active,
+.sidebar-item-grip:active {
+    cursor: grabbing;
+}
+
+/* 主菜单图标徽章 */
+.sidebar-group-icon {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #4A566A;
+    background: rgba(255, 255, 255, 0.52);
+    border: 1px solid rgba(214, 220, 230, 0.78);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease, transform 0.2s ease;
+}
+
+.sidebar-group-header:hover .sidebar-group-icon,
+.sidebar-group-block.is-flyout-open .sidebar-group-header .sidebar-group-icon {
+    color: #C8102E;
+    background: #FFFFFF;
+    border-color: rgba(200, 16, 46, 0.22);
+    transform: translateY(-0.5px);
+}
+
+.sidebar-group-block.has-active-child .sidebar-group-header .sidebar-group-icon {
+    color: #C8102E;
+    background: rgba(200, 16, 46, 0.085);
+    border-color: rgba(200, 16, 46, 0.24);
+}
+
+/* 主菜单标签 */
+.sidebar-group-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-round-menu);
+    font-size: 14.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.03em;
+    color: inherit;
+    transition: opacity 0.2s ease, max-width 0.28s var(--anim-smooth);
+}
+
+/* 手风琴旋转箭头 */
+.sidebar-group-chevron {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #8490A3;
+    transition: transform 0.26s var(--anim-smooth), color 0.18s ease, opacity 0.2s ease, width 0.24s var(--anim-smooth);
+}
+
+.sidebar-group-block.is-expanded .sidebar-group-header .sidebar-group-chevron {
+    transform: rotate(90deg);
+    color: #C8102E;
+}
+
+.sidebar-group-header:hover .sidebar-group-chevron {
+    color: #C8102E;
+}
+
+/* ── 4. 手风琴式子菜单（CSS Grid 0fr <-> 1fr 平滑过渡） ── */
+.sidebar-group-body {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+        grid-template-rows 0.28s var(--anim-smooth),
+        opacity 0.2s ease;
+}
+
+.sidebar-group-block.is-expanded > .sidebar-group-body {
+    grid-template-rows: 1fr;
+    opacity: 1;
+}
+
+.sidebar-group-body-inner {
+    overflow: hidden;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 2px 0 4px 0;
+}
+
+/* ── 2 级菜单项（Quasar q-btn 精简覆盖，幼圆 13.5px 加粗） ── */
+.sidebar-nav .sidebar-menu-item {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    width: calc(100% - 16px);
+    height: var(--sidebar-item-h);
+    min-height: var(--sidebar-item-h);
+    max-height: var(--sidebar-item-h);
+    margin: 1px 8px;
+    padding: 0 10px 0 22px;
+    box-sizing: border-box;
+    overflow: hidden;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    font-family: var(--font-round-menu) !important;
+    font-size: 13.5px !important;
+    font-weight: 700 !important;
+    line-height: 1.2 !important;
+    border-radius: 9px !important;
+    color: #3E4858 !important;
+    transition: background 0.16s ease, color 0.16s ease, padding 0.28s var(--anim-smooth) !important;
+}
+
+.sidebar-nav .sidebar-menu-item:hover {
+    background: rgba(255, 255, 255, 0.65);
+    color: #121721 !important;
+    box-shadow: none;
     transform: none;
 }
-.sidebar-menu-active .sidebar-menu-label {
-    font-weight: 700 !important;
+
+.sidebar-nav .sidebar-menu-item:active {
+    transform: none !important;
+}
+
+.sidebar-nav .sidebar-menu-item .q-btn__content {
+    width: 100%;
+    min-width: 0;
+    justify-content: flex-start;
+    align-items: center;
+    flex-wrap: nowrap;
+    padding: 0;
+}
+
+.sidebar-menu-item-inner {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.sidebar-item-icon {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #778497;
+    transition: color 0.16s ease, transform 0.18s ease;
+}
+
+.sidebar-nav .sidebar-menu-item:hover .sidebar-item-icon {
+    color: #1F2633;
+}
+
+.sidebar-nav .sidebar-menu-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+    font-family: var(--font-round-menu);
+    font-size: 13.5px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: 0.02em;
+    color: inherit;
+    transition: opacity 0.2s ease, max-width 0.28s var(--anim-smooth);
+}
+
+/* ── 选中态（由滑动胶囊托底，文字与图标点亮瑞士正红） ── */
+.sidebar-nav .sidebar-menu-item.sidebar-menu-active {
+    background: #FFFFFF;
+    color: #B50D28 !important;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+}
+
+.sidebar-nav.has-capsule .sidebar-menu-item.sidebar-menu-active {
+    background: transparent;
+    box-shadow: none;
     color: #B50D28 !important;
 }
 
-/* ── 底部固定区域 ── */
-.sidebar-spacer { flex-grow: 1; }
+.sidebar-nav .sidebar-menu-item.sidebar-menu-active .sidebar-item-icon {
+    color: #C8102E;
+}
+
+/* ── 底部工具区（置于滚动主体内推底，共享同一滑动选中胶囊） ── */
+.sidebar-utility-section {
+    position: relative;
+    z-index: 1;
+    margin-top: auto;
+    padding-top: 8px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.sidebar-group-divider.sidebar-bottom-divider {
+    height: 1px;
+    background: linear-gradient(90deg, transparent, #CBD3DF, transparent);
+    margin: 4px 14px 8px 14px;
+}
+
+.sidebar-utility-list {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    width: 100%;
+}
+
+.sidebar-nav .sidebar-menu-item.sidebar-utility-item {
+    padding-left: 10px;
+}
+
+.sidebar-utility-icon {
+    width: 22px;
+    height: 22px;
+}
+
+/* ── 3. 固定贴底折展栏（始终全宽可见 + 一键重置拖拽排序） ── */
+.sidebar-footer {
+    flex-shrink: 0;
+    width: 100%;
+    box-sizing: border-box;
+    border-top: 1px solid var(--sidebar-divider);
+    background: rgba(232, 236, 242, 0.84);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: 4px 8px;
+    z-index: 3;
+}
+
 .sidebar-collapse-row {
-    height: 36px;
+    width: 100%;
+    height: 35px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    box-sizing: border-box;
+}
+
+.sidebar-collapse-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 34px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: #525E70;
+    cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
+    gap: 7px;
+    font-family: var(--font-round-menu);
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    transition: background 0.18s ease, color 0.18s ease, padding 0.26s var(--anim-smooth);
+}
+
+.sidebar-collapse-btn:hover {
+    background: rgba(255, 255, 255, 0.78);
+    color: #C8102E;
+}
+
+.sidebar-collapse-icon {
+    width: 18px;
+    height: 18px;
     flex-shrink: 0;
-    border-top: 1px solid var(--sidebar-divider);
-    margin-top: 4px;
-}
-.sidebar-nav .sidebar-collapse-btn,
-.sidebar-nav .sidebar-collapse-btn.text-primary {
-    font-family: var(--font-serif-menu) !important;
-    font-size: 12.5px !important;
-    font-weight: 700 !important;
-    letter-spacing: 0.08em;
-    color: #5B6678 !important;
-    min-height: 34px;
-    width: 100%;
-    border-radius: 8px;
-    transition: color var(--transition-fast), background var(--transition-fast);
-}
-.sidebar-nav .sidebar-collapse-btn:hover {
-    color: #C8102E !important;
-    background: rgba(255, 255, 255, 0.65) !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.32s var(--anim-smooth);
 }
 
-/* ── 折叠态 ── */
-.sidebar-nav.sidebar-collapsed .sidebar-group-label,
-.sidebar-nav.sidebar-collapsed .sidebar-group-header {
-    display: none;
-}
-.sidebar-nav.sidebar-collapsed .sidebar-menu-item {
-    justify-content: center !important;
-    width: 44px !important;
-    margin: 2px auto !important;
-    padding: 0 !important;
-    border-left: none !important;
-}
-.sidebar-nav.sidebar-collapsed .sidebar-menu-item .q-btn__content,
-.sidebar-nav.sidebar-collapsed .sidebar-menu-label {
-    justify-content: center !important;
-    text-align: center !important;
-}
-
-/* ── 折叠态 Tooltip ── */
-.sidebar-nav.sidebar-collapsed .sidebar-menu-item::before {
-    content: attr(data-label);
-    position: absolute;
-    left: 100%;
-    top: 50%;
-    transform: translateY(-50%);
-    margin-left: 10px;
-    padding: 5px 10px;
-    background: #1A202C;
-    color: #F8FAFC;
-    font-size: 12.5px;
-    font-weight: 500;
-    border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+.sidebar-collapse-label {
     white-space: nowrap;
+    overflow: hidden;
+    transition: opacity 0.2s ease, max-width 0.28s var(--anim-smooth);
+    max-width: 120px;
+}
+
+.sidebar-reset-order-btn {
+    width: 0;
+    height: 30px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: #64748B;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    transition: width 0.22s var(--anim-smooth), opacity 0.18s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.sidebar-nav.has-custom-order:not(.sidebar-collapsed) .sidebar-reset-order-btn {
+    width: 30px;
+    opacity: 1;
+    pointer-events: auto;
+    border-color: rgba(214, 220, 230, 0.85);
+    background: rgba(255, 255, 255, 0.55);
+}
+
+.sidebar-reset-order-btn:hover {
+    color: #C8102E;
+    background: #FFFFFF;
+    border-color: rgba(200, 16, 46, 0.28);
+}
+
+/* ── 3b. 折叠态平滑收拢为 64px 精工图标轨道 ── */
+.sidebar-nav.sidebar-collapsed .sidebar-drag-grip,
+.sidebar-nav.sidebar-collapsed .sidebar-item-grip,
+.sidebar-nav.sidebar-collapsed .sidebar-group-chevron {
+    width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.sidebar-nav.sidebar-collapsed .sidebar-group-label,
+.sidebar-nav.sidebar-collapsed .sidebar-menu-label,
+.sidebar-nav.sidebar-collapsed .sidebar-collapse-label {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.sidebar-nav.sidebar-collapsed .sidebar-group-header {
+    padding: 0;
+    gap: 0;
+    justify-content: center;
+    height: 42px;
+    min-height: 42px;
+}
+
+.sidebar-nav.sidebar-collapsed .sidebar-group-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+}
+
+.sidebar-nav.sidebar-collapsed .sidebar-group-body {
+    grid-template-rows: 0fr;
     opacity: 0;
     pointer-events: none;
-    transition: opacity var(--transition-fast), transform var(--transition-fast);
-    z-index: 9999;
-    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
 }
-.sidebar-nav.sidebar-collapsed .sidebar-menu-item:hover::before {
+
+.sidebar-nav.sidebar-collapsed .sidebar-menu-item.sidebar-utility-item {
+    padding: 0;
+    justify-content: center;
+    height: 38px;
+    min-height: 38px;
+    max-height: 38px;
+}
+
+.sidebar-nav.sidebar-collapsed .sidebar-menu-item.sidebar-utility-item .sidebar-menu-item-inner {
+    justify-content: center;
+    gap: 0;
+}
+
+.sidebar-nav.sidebar-collapsed .sidebar-collapse-btn {
+    padding: 0;
+    gap: 0;
+}
+
+.sidebar-nav.sidebar-collapsed .sidebar-collapse-icon {
+    transform: rotate(180deg);
+}
+
+/* ── 2b. 悬浮式瓷白二级导航面板（挂于 body，零 overflow 裁切） ── */
+.sidebar-flyout-popover {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 3200;
+    min-width: 196px;
+    max-width: 248px;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--sidebar-flyout-bg);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--sidebar-flyout-border);
+    box-shadow: var(--sidebar-flyout-shadow);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translate3d(-6px, 0, 0) scale(0.98);
+    transition: opacity 0.18s var(--anim-smooth), transform 0.2s var(--anim-smooth), visibility 0.18s;
+}
+
+/* 左侧隐形悬停桥接区，防止鼠标斜移进入悬浮菜单时意外收起 */
+.sidebar-flyout-popover::before {
+    content: '';
+    position: absolute;
+    top: -6px;
+    bottom: -6px;
+    left: -16px;
+    width: 16px;
+}
+
+.sidebar-flyout-popover.is-open {
     opacity: 1;
-    transform: translateY(-50%) translateX(4px);
+    visibility: visible;
+    pointer-events: auto;
+    transform: translate3d(0, 0, 0) scale(1);
 }
 
-/* ── 滚动条 ── */
-.sidebar-nav::-webkit-scrollbar {
-    width: 5px !important;
-}
-.sidebar-nav::-webkit-scrollbar-track {
-    background: transparent !important;
-}
-.sidebar-nav::-webkit-scrollbar-thumb {
-    background: rgba(100, 116, 139, 0.22) !important;
-    border-radius: 3px !important;
-}
-.sidebar-nav::-webkit-scrollbar-thumb:hover {
-    background: rgba(200, 16, 46, 0.36) !important;
+.sidebar-flyout-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px 8px 10px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid #E6EBF2;
 }
 
-/* ── 菜单轻量入场 ── */
-@keyframes sidebarItemFadeIn {
-    from { opacity: 0; transform: translateX(-8px); }
-    to   { opacity: 1; transform: translateX(0); }
+.sidebar-flyout-header-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(200, 16, 46, 0.08);
+    color: #C8102E;
+    flex-shrink: 0;
 }
-.sidebar-menu-item {
-    animation: sidebarItemFadeIn 0.24s ease backwards;
+
+.sidebar-flyout-header-icon svg {
+    width: 14px;
+    height: 14px;
+}
+
+.sidebar-flyout-title {
+    font-family: var(--font-round-menu);
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #121721;
+    flex: 1 1 auto;
+}
+
+.sidebar-flyout-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748B;
+    background: #F1F4F8;
+    padding: 1px 6px;
+    border-radius: 10px;
+}
+
+.sidebar-flyout-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.sidebar-flyout-item {
+    position: relative;
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: #374151;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    text-align: left;
+    font-family: var(--font-round-menu);
+    font-size: 13.5px;
+    font-weight: 700;
+    transition: background 0.14s ease, color 0.14s ease, transform 0.14s ease;
+}
+
+.sidebar-flyout-item:hover {
+    background: rgba(200, 16, 46, 0.065);
+    color: #121721;
+    transform: translateX(2px);
+}
+
+.sidebar-flyout-item.is-active {
+    background: rgba(200, 16, 46, 0.09);
+    color: #B50D28;
+}
+
+.sidebar-flyout-item.is-active::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 7px;
+    bottom: 7px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: #C8102E;
+}
+
+.sidebar-flyout-item-icon {
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #778497;
+    flex-shrink: 0;
+}
+
+.sidebar-flyout-item:hover .sidebar-flyout-item-icon,
+.sidebar-flyout-item.is-active .sidebar-flyout-item-icon {
+    color: #C8102E;
+}
+
+/* 折叠态工具项悬浮提示胶囊 */
+.sidebar-utility-tooltip {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 3250;
+    padding: 5px 11px;
+    border-radius: 8px;
+    background: #141B26;
+    color: #F8FAFC;
+    font-family: var(--font-round-menu);
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.24);
+    opacity: 0;
+    transform: translate3d(-4px, -50%, 0);
+    transition: opacity 0.15s ease, transform 0.16s var(--anim-smooth);
+}
+
+.sidebar-utility-tooltip.is-open {
+    opacity: 1;
+    transform: translate3d(0, -50%, 0);
+}
+
+/* ── 5. 右侧边缘拖拽调宽手柄 ── */
+.sidebar-resize-handle {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 6px;
+    z-index: 20;
+    cursor: col-resize;
+    touch-action: none;
+}
+
+.sidebar-resize-handle::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: 2px;
+    background: transparent;
+    transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.sidebar-resize-handle:hover::after,
+.sidebar-nav.is-resizing .sidebar-resize-handle::after {
+    background: var(--sidebar-drag-indicator);
+    box-shadow: 0 0 8px rgba(200, 16, 46, 0.35);
+}
+
+.sidebar-nav.sidebar-collapsed .sidebar-resize-handle {
+    pointer-events: none;
+    opacity: 0;
+}
+
+.sidebar-width-badge {
+    position: fixed;
+    top: 72px;
+    left: 232px;
+    z-index: 3300;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: #141B26;
+    color: #FFFFFF;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22);
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.sidebar-nav.is-resizing .sidebar-width-badge {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+/* ── 6. 菜单拖拽排序视觉反馈（正红插入标线 + 抬起虚化态） ── */
+.sidebar-group-block.is-dragging,
+.sidebar-menu-item.is-dragging {
+    opacity: 0.42;
+}
+
+.sidebar-group-block.drag-over-before::before,
+.sidebar-group-block.drag-over-after::after,
+.sidebar-menu-item.drag-over-before::before,
+.sidebar-menu-item.drag-over-after::after {
+    content: '';
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--sidebar-drag-indicator);
+    box-shadow: 0 0 8px rgba(200, 16, 46, 0.45);
+    pointer-events: none;
+    z-index: 15;
+}
+
+.sidebar-group-block.drag-over-before::before {
+    top: -2px;
+}
+
+.sidebar-group-block.drag-over-after::after {
+    bottom: -2px;
+}
+
+.sidebar-menu-item.drag-over-before::before {
+    top: 0;
+}
+
+.sidebar-menu-item.drag-over-after::after {
+    bottom: 0;
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .sidebar-nav,
     .sidebar-active-capsule,
+    .sidebar-group-body,
+    .sidebar-flyout-popover,
     .sidebar-menu-item {
         transition: none !important;
         animation: none !important;

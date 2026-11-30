@@ -23,14 +23,28 @@ class FixedAssetService:
     @staticmethod
     def create(ledger_id, asset_code, asset_name, original_value,
                useful_life_months, **kwargs):
+        code = str(asset_code or "").strip()
+        name = str(asset_name or "").strip()
+        if not code or not name:
+            raise ValueError("资产编码和资产名称不能为空")
+        if (original_value or 0) <= 0:
+            raise ValueError("资产原值必须大于 0")
+        if int(useful_life_months or 0) <= 0:
+            raise ValueError("使用年限（月）必须大于 0")
+        residual_rate = float(kwargs.get("residual_rate", 0.05) if kwargs.get("residual_rate") is not None else 0.05)
+        if residual_rate < 0 or residual_rate >= 1:
+            raise ValueError("残值率必须在 0 到 1 之间（不含 1）")
+        kwargs["residual_rate"] = residual_rate
         return run_async(_fa_repo.create(
-            ledger_id=ledger_id, asset_code=asset_code,
-            asset_name=asset_name, original_value=original_value,
-            useful_life_months=useful_life_months, **kwargs,
+            ledger_id=ledger_id, asset_code=code,
+            asset_name=name, original_value=original_value,
+            useful_life_months=int(useful_life_months), **kwargs,
         ))
 
     @staticmethod
     def dispose(asset_id, dispose_type, proceeds=0):
+        if (proceeds or 0) < 0:
+            raise ValueError("处置收入不能为负数")
         return run_async(_fa_repo.dispose(asset_id, dispose_type, proceeds=proceeds))
 
     # ── 折旧计算（业务逻辑，保留在服务层） ──

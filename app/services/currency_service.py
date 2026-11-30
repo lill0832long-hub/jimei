@@ -23,7 +23,13 @@ class CurrencyService:
 
     @staticmethod
     def create_currency(code, name, symbol=""):
-        return to_dict(run_async(_currency_repo.create_currency(code, name, symbol)))
+        clean_code = str(code or "").strip().upper()
+        clean_name = str(name or "").strip()
+        if not clean_code or not clean_code.isalpha() or not (2 <= len(clean_code) <= 5):
+            raise ValueError("币种代码须为 2–5 位英文字母（如 USD、EUR、GBP）")
+        if not clean_name:
+            raise ValueError("币种名称不能为空")
+        return to_dict(run_async(_currency_repo.create_currency(clean_code, clean_name, (symbol or "").strip())))
 
     @staticmethod
     def get_exchange_rate(from_currency, to_currency):
@@ -39,4 +45,13 @@ class CurrencyService:
 
     @staticmethod
     def add_rate(from_currency, to_currency, rate, date=None):
-        return to_dict(run_async(_rate_repo.add_rate(from_currency, to_currency, rate, date)))
+        src = str(from_currency or "").strip().upper()
+        dst = str(to_currency or "").strip().upper()
+        if not src or not dst:
+            raise ValueError("请选择源币种和目标币种")
+        if src == dst:
+            raise ValueError("源币种与目标币种不能相同")
+        rate_val = float(rate or 0)
+        if rate_val <= 0:
+            raise ValueError("汇率必须大于 0")
+        return to_dict(run_async(_rate_repo.add_rate(src, dst, rate_val, date)))

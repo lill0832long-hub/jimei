@@ -6,8 +6,50 @@ from app.components.ui_helpers import show_toast, refresh_main
 from app.services import VoucherService, AccountService
 
 
+def render_scheduled_tasks_panel(lid: int):
+    """独立渲染定时自动凭证 + 快速模板区域（供合并后的「凭证中心 → 模板与定时」复用，消除模板列表重复）"""
+    with ui.card().classes("w-full mt-3"):
+        with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
+            SectionHeader("定时自动凭证任务", icon="schedule", action=lambda: _show_schedule_dialog(lid), action_icon="新建任务", action_color="primary")
+
+        schedules = VoucherService.get_scheduled(lid)
+        if schedules:
+            cols = [
+                {"name": "name", "label": "任务名称", "field": "name", "align": "left", "headerClasses": "table-header-cell text-uppercase"},
+                {"name": "template", "label": "关联模板", "field": "template_name", "align": "left", "headerClasses": "table-header-cell text-uppercase"},
+                {"name": "cron", "label": "Cron表达式", "field": "cron_expression", "align": "center", "headerClasses": "table-header-cell text-uppercase", "style": "width:140px"},
+                {"name": "next_run", "label": "下次执行", "field": "next_run_at", "align": "center", "headerClasses": "table-header-cell text-uppercase", "style": "width:140px"},
+                {"name": "last_run", "label": "上次执行", "field": "last_run_at", "align": "center", "headerClasses": "table-header-cell text-uppercase", "style": "width:140px"},
+            ]
+            rows = [
+                {
+                    "id": s["id"],
+                    "name": s["name"],
+                    "template": s.get("template_name", "—") or "—",
+                    "cron": s["cron_expression"],
+                    "next_run": s.get("next_run_at", "—") or "—",
+                    "last_run": s.get("last_run_at", "—") or "—",
+                }
+                for s in schedules
+            ]
+            ui.table(columns=cols, rows=rows, row_key="id",
+                     pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+        else:
+            EmptyState(message="暂无定时任务", hint="点击右上角「新建任务」关联凭证模板自动生单")
+
+    # ── 快速模板：租金摊销/工资计提/折旧计提 ──
+    with ui.card().classes("w-full mt-3"):
+        with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
+            ui.label("⚡ 快速创建常用模板").classes("text-sm font-semibold")
+        with ui.card_section().classes("py-2 px-3"):
+            with ui.row().classes("gap-2"):
+                ui.button("🏠 租金摊销", on_click=lambda: _quick_template(lid, "rent")).props("outline dense")
+                ui.button("💰 工资计提", on_click=lambda: _quick_template(lid, "salary")).props("outline dense")
+                ui.button("📦 折旧计提", on_click=lambda: _quick_template(lid, "depreciation")).props("outline dense")
+
+
 def render_scheduled_vouchers():
-    """定时自动凭证主页面"""
+    """定时自动凭证主页面（合并展示完整模板管理 + 定时任务，避免双份重复模板表）"""
     if not state.selected_ledger_id:
         from app.services import LedgerService
         ledgers = LedgerService.get_all()
@@ -17,63 +59,9 @@ def render_scheduled_vouchers():
     if not lid:
         return
 
-    # ── 凭证模板区域 + 定时任务区域（统一等宽等高双栏） ──
-    with ui.element("div").classes("panel-grid-2"):
-        with ui.card():
-            with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-                SectionHeader("凭证模板", icon="description", action=lambda: _show_template_dialog(lid))
-
-            templates = VoucherService.get_templates(lid)
-            if templates:
-                cols = [
-                    {"name":"name","label":"模板名称","field":"name","align":"left","headerClasses":"table-header-cell text-uppercase"},
-                    {"name":"type","label":"凭证类型","field":"voucher_type","align":"center","headerClasses":"table-header-cell text-uppercase","style":"width:80px"},
-                    {"name":"desc","label":"说明","field":"description","align":"left","headerClasses":"table-header-cell text-uppercase"},
-                ]
-                rows = [{**t, "desc": t.get("description","") or "—"} for t in templates]
-                ui.table(columns=cols, rows=rows, row_key="id",
-                         pagination={"rowsPerPage": 10}).classes("w-full text-sm")
-            else:
-                EmptyState(message="暂无凭证模板", hint="点击右上角按钮创建模板")
-
-        # ── 定时任务区域 ──
-        with ui.card():
-            with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-                SectionHeader("定时任务", icon="schedule", action=lambda: _show_schedule_dialog(lid), action_color="blue")
-
-            schedules = VoucherService.get_scheduled(lid)
-            if schedules:
-                cols = [
-                    {"name":"name","label":"任务名称","field":"name","align":"left","headerClasses":"table-header-cell text-uppercase"},
-                    {"name":"template","label":"关联模板","field":"template_name","align":"left","headerClasses":"table-header-cell text-uppercase"},
-                    {"name":"cron","label":"Cron表达式","field":"cron_expression","align":"center","headerClasses":"table-header-cell text-uppercase","style":"width:140px"},
-                    {"name":"next_run","label":"下次执行","field":"next_run_at","align":"center","headerClasses":"table-header-cell text-uppercase","style":"width:140px"},
-                    {"name":"last_run","label":"上次执行","field":"last_run_at","align":"center","headerClasses":"table-header-cell text-uppercase","style":"width:140px"},
-                ]
-                rows = []
-                for s in schedules:
-                    rows.append({
-                        "id": s["id"],
-                        "name": s["name"],
-                        "template": s.get("template_name","—") or "—",
-                        "cron": s["cron_expression"],
-                        "next_run": s.get("next_run_at","—") or "—",
-                        "last_run": s.get("last_run_at","—") or "—",
-                    })
-                ui.table(columns=cols, rows=rows, row_key="id",
-                         pagination={"rowsPerPage": 10}).classes("w-full text-sm")
-            else:
-                EmptyState(message="暂无定时任务", hint="点击右上角按钮创建任务")
-
-    # ── 快速模板：租金摊销/工资计提 ──
-    with ui.card().classes("w-full mt-1"):
-        with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-            ui.label("⚡ 快速创建常用模板").classes("text-sm font-semibold")
-        with ui.card_section().classes("py-2 px-3"):
-            with ui.row().classes("gap-2"):
-                ui.button("🏠 租金摊销", on_click=lambda: _quick_template(lid, "rent")).props("outline dense")
-                ui.button("💰 工资计提", on_click=lambda: _quick_template(lid, "salary")).props("outline dense")
-                ui.button("📦 折旧计提", on_click=lambda: _quick_template(lid, "depreciation")).props("outline dense")
+    from app.pages.voucher_template import render_voucher_template
+    render_voucher_template()
+    render_scheduled_tasks_panel(lid)
 
 
 def _show_template_dialog(ledger_id: int):

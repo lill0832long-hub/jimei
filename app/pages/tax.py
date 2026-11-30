@@ -31,9 +31,9 @@ def render_tax():
                         label="纳税人类型", value=config.get("taxpayer_type","general") if config else "general"
                     ).props("outlined dense").classes("w-48")
                     tp_rate = ui.number(
-                        label="默认税率", value=config.get("default_tax_rate",0.13) if config else 0.13,
-                        format="%.2f", step=0.01
-                    ).props("outlined dense").classes("w-32")
+                        label="默认税率 (0-1)", value=config.get("default_tax_rate", 0.13) if config else 0.13,
+                        min=0, max=1, format="%.2f", step=0.01
+                    ).props("outlined dense").classes("w-36")
 
         with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
@@ -150,8 +150,8 @@ def _show_add_rate_dialog(ledger_id):
         with ui.card_section():
             ui.label("➕ 添加税率").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2"):
-            rate_name = ui.input("税率名称", placeholder="如：13%税率").props("outlined dense").classes("w-full")
-            rate_val = ui.number(label="税率", value=0.13, format="%.4f", step=0.01).props("outlined dense").classes("w-full")
+            rate_name = ui.input("税率名称 *", placeholder="如：13%税率").props("outlined dense").classes("w-full")
+            rate_val = ui.number(label="税率 (0-1，如 0.13)", value=0.13, min=0, max=1, format="%.4f", step=0.01).props("outlined dense").classes("w-full")
             rate_desc = ui.input("说明", placeholder="选填").props("outlined dense").classes("w-full")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):

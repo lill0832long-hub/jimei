@@ -1,7 +1,7 @@
 """固定资产"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast
+from app.components.ui_helpers import show_toast, refresh_main
 from app.components.ui_components import KpiCard, EmptyState, SectionHeader, StatusBadge
 from app.services.fixed_asset_service import FixedAssetService
 
@@ -85,14 +85,12 @@ def render_fixed_assets():
 
     def _do_depreciate(asset):
         try:
-            from datetime import datetime as dt
-            now = dt.now()
-            amount = FixedAssetService.calculate_depreciation(asset.id, now.year, now.month)
+            amount = FixedAssetService.calculate_depreciation(asset.id, state.selected_year, state.selected_month)
             if amount > 0:
-                show_toast(f"✅ 折旧计提成功：¥{amount/100:,.2f}", "success")
-                _refresh()
+                show_toast(f"✅ {state.selected_year}年{state.selected_month}月 折旧计提成功：¥{amount/100:,.2f}", "success")
+                refresh_main()
             else:
-                show_toast("该资产无需计提折旧", "info")
+                show_toast("该资产本期无需计提折旧", "info")
         except Exception as e:
             show_toast(f"❌ 折旧计提失败: {e}", "error")
 
@@ -116,6 +114,9 @@ def render_fixed_assets():
         dlg.open()
 
     def _confirm_dispose(asset, dlg, dtype, proceeds_yuan):
+        if proceeds_yuan < 0:
+            show_toast("处置收入不能为负数", "warning")
+            return
         try:
             proceeds_fen = int(round(proceeds_yuan * 100))
             result = FixedAssetService.dispose(asset.id, dtype, proceeds_fen)
@@ -124,7 +125,7 @@ def render_fixed_assets():
                 msg = f"处置完成，{'收益' if gl >= 0 else '损失'}：¥{abs(gl):,.2f}"
                 show_toast(f"✅ {msg}", "success")
                 dlg.close()
-                _refresh()
+                refresh_main()
             else:
                 show_toast("资产不存在", "error")
         except Exception as e:
@@ -159,22 +160,30 @@ def render_fixed_assets():
         dlg.open()
 
     def _do_add(dlg, code, name, ov, life, rr, dept, loc, method):
+        code = (code or "").strip()
+        name = (name or "").strip()
         if not code or not name:
             show_toast("请填写资产编码和名称", "warning")
             return
         if ov <= 0:
-            show_toast("原值必须大于0", "warning")
+            show_toast("原值必须大于 0", "warning")
+            return
+        if life <= 0:
+            show_toast("使用年限（月）必须大于 0", "warning")
+            return
+        if rr < 0 or rr >= 1:
+            show_toast("残值率必须在 0 到 1 之间（例如 5% 请填 0.05）", "warning")
             return
         try:
             ov_fen = int(round(ov * 100))
             FixedAssetService.create(
                 lid, code, name, ov_fen, life,
-                residual_rate=rr, department=dept, location=loc,
+                residual_rate=rr, department=(dept or "").strip(), location=(loc or "").strip(),
                 depreciation_method=method,
             )
             show_toast(f"✅ 资产 {code} 添加成功", "success")
             dlg.close()
-            _refresh()
+            refresh_main()
         except Exception as e:
             show_toast(f"❌ 添加失败: {e}", "error")
 

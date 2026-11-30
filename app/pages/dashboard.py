@@ -372,7 +372,7 @@ def render_dashboard():
                 with ui.column().classes("gap-1"):
                     _quick_actions = [
                         ("journal_form",         "add",           "新增凭证",   "var(--c-primary)"),
-                        ("account_ledger",       "table_chart",   "科目余额",   ""),
+                        ("accounts",             "table_chart",   "科目余额",   ""),
                         ("balance_sheet",        "account_balance","资产负债表", ""),
                         ("income_statement",     "trending_up",   "利润表",     ""),
                         ("close_period",         "sync_alt",      "期末结转",   ""),

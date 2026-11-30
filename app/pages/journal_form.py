@@ -1,4 +1,5 @@
 """凭证表单 — 内联页面版（无弹窗，直接在主内容区渲染）"""
+from datetime import date as _date
 import html as html_mod
 import json
 
@@ -8,7 +9,7 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, navigate
 from app.services import AccountService, LedgerService, VoucherService
 from app.pages.journal_form_v2 import (
-    _VC_JS, _generate_voucher_no, _collect_entries,
+    _VC_JS, _FormValidationError, _generate_voucher_no, _collect_entries,
     _do_save_v3, _do_edit_v3,
 )
 
@@ -30,7 +31,7 @@ def render_journal_form(detail=None):
     # ── 顶部操作栏（返回 + 标题）──
     with ui.row().classes("w-full items-center justify-between mb-3"):
         with ui.row().classes("items-center gap-2"):
-            ui.button(icon="arrow_left", on_click=lambda: navigate("journal")) \
+            ui.button(icon="arrow_left", on_click=lambda: navigate("journal_list")) \
                 .props("flat dense round").classes("text-sm")
             ui.label("编辑凭证" if is_edit else "新增记账凭证") \
                 .classes("text-lg font-bold").style("color:var(--c-text-primary)")
@@ -40,16 +41,24 @@ def render_journal_form(detail=None):
             .classes("text-sm font-mono font-bold px-3 py-1 rounded") \
             .style("background:var(--c-primary-light);color:var(--c-primary)")
 
-    # ── 注入 JS ──
-    ui.add_body_html(_VC_JS)
-
+    # ── 分录明细表格（全局 script.js 已委托绑定 .vctd-num 实时重算） ──
     # ── 科目数据 ──
     _acct_data = AccountService.get_all()
     acct_opts_list = sorted([(a["code"], f"{a['code']} {a['name']}") for a in _acct_data])
     _acct_map = {a["code"]: a for a in _acct_data}
 
-    # 初始化分录数据
+    # 初始化分录数据（支持从模板页带入 _pending_template_id 自动预填）
     init_entries = []
+    pending_tpl = None
+    if not is_edit and getattr(state, "_pending_template_id", None):
+        try:
+            _pending_id = state._pending_template_id
+            state._pending_template_id = None
+            _all_tpls = VoucherService.get_templates(lid) or []
+            pending_tpl = next((t for t in _all_tpls if t["id"] == _pending_id), None)
+        except Exception:
+            pending_tpl = None
+
     if is_edit and detail:
         for entry in detail.get("entries", []):
             init_entries.append({
@@ -57,6 +66,21 @@ def render_journal_form(detail=None):
                 "summary": entry.get("summary", ""),
                 "debit": str(entry.get("debit", 0) or ""),
                 "credit": str(entry.get("credit", 0) or ""),
+            })
+    elif pending_tpl:
+        for entry in pending_tpl.get("entries", []):
+            direction = entry.get("direction", "debit")
+            raw_amt = float(entry.get("amount", 0) or 0)
+            dr_val = float(entry.get("debit", 0) or 0)
+            cr_val = float(entry.get("credit", 0) or 0)
+            if dr_val == 0 and cr_val == 0 and raw_amt > 0:
+                dr_val = raw_amt if direction == "debit" else 0
+                cr_val = raw_amt if direction == "credit" else 0
+            init_entries.append({
+                "acct_code": entry.get("account_code", ""),
+                "summary": entry.get("summary", ""),
+                "debit": f"{dr_val:.2f}" if dr_val > 0 else "",
+                "credit": f"{cr_val:.2f}" if cr_val > 0 else "",
             })
     while len(init_entries) < 6:
         init_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
@@ -76,8 +100,18 @@ def render_journal_form(detail=None):
 
     vtype_opts = {"记": "记", "收": "收", "付": "付"}
     default_vtype = detail.get("voucher_type", "记") if is_edit else "记"
-    default_date = detail.get("date", "") if is_edit else ""
-    default_desc = detail.get("description", "") if is_edit else ""
+    _today = _date.today()
+    _default_new_date = (
+        _today.isoformat()
+        if (_today.year == state.selected_year and _today.month == state.selected_month)
+        else f"{state.selected_year:04d}-{state.selected_month:02d}-01"
+    )
+    default_date = detail.get("date", "") if is_edit else _default_new_date
+    default_desc = (
+        detail.get("description", "")
+        if is_edit
+        else ((pending_tpl.get("description") or pending_tpl.get("name") or "") if pending_tpl else "")
+    )
     attach_count = detail.get("attach_count", 0) if is_edit else 0
 
     def _build_rows_html(entries):
@@ -124,7 +158,7 @@ def render_journal_form(detail=None):
     </tr>
     <tr>
         <td colspan="6" class="vctfoot-balance">
-            <span id="vcBalance" class="vc-bal-ok">借贷平衡</span>
+            <span id="vcBalance" class="vc-balance-ok">借贷平衡</span>
         </td>
     </tr>
 </tfoot>
@@ -174,32 +208,31 @@ def render_journal_form(detail=None):
                             if not tpl:
                                 show_toast("模板不存在", "error")
                                 return
-                            desc_input.value = tpl.get("description", "")
+                            desc_input.value = tpl.get("description", "") or tpl.get("name", "")
                             entries = tpl.get("entries", [])
                             new_entries = []
                             for entry in entries:
                                 direction = entry.get("direction", "debit")
-                                amount = entry.get("amount", 0) or 0
+                                raw_amt = float(entry.get("amount", 0) or 0)
+                                dr_val = float(entry.get("debit", 0) or 0)
+                                cr_val = float(entry.get("credit", 0) or 0)
+                                if dr_val == 0 and cr_val == 0 and raw_amt > 0:
+                                    dr_val = raw_amt if direction == "debit" else 0
+                                    cr_val = raw_amt if direction == "credit" else 0
                                 new_entries.append({
                                     "acct_code": entry.get("account_code", ""),
                                     "summary": entry.get("summary", ""),
-                                    "debit": str(amount) if direction == "debit" else "",
-                                    "credit": str(amount) if direction == "credit" else "",
+                                    "debit": f"{dr_val:.2f}" if dr_val > 0 else "",
+                                    "credit": f"{cr_val:.2f}" if cr_val > 0 else "",
                                 })
                             while len(new_entries) < 6:
                                 new_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
                             acct_opts_json = json.dumps(_acct_options_html())
                             entries_json = json.dumps(new_entries)
-                            ui.add_head_html(f"""
-                            <script>
-                            (function() {{
-                                window._v5PendingRebuild = {{acctOpts: {acct_opts_json}, entries: {entries_json}}};
-                                if (typeof v5rebuildTable === 'function' && document.getElementById('vcBody')) {{
-                                    v5rebuildTable(window._v5PendingRebuild.acctOpts, window._v5PendingRebuild.entries);
-                                }}
-                            }})();
-                            </script>
-                            """)
+                            ui.run_javascript(
+                                f"if (typeof v5rebuildTable === 'function') "
+                                f"{{ v5rebuildTable({acct_opts_json}, {entries_json}); }}"
+                            )
                             show_toast(f"已应用模板：{tpl['name']}", "success")
                         except Exception as e:
                             show_toast(f"应用模板失败: {e}", "error")
@@ -210,31 +243,14 @@ def render_journal_form(detail=None):
         with ui.card_section().classes("vcsection-table").style("padding:0"):
             table_html = _build_table_html(init_entries)
             ui.html(table_html, sanitize=False)
-            ui.add_head_html("""
-            <script>
-            (function() {
-                function initV5Table() {
-                    if (!document.getElementById('vcBody')) {
-                        setTimeout(initV5Table, 100);
-                        return;
-                    }
-                    document.querySelectorAll('#vcBody .vctd-num').forEach(function(inp) {
-                        inp.addEventListener('input', v5calcTotals);
-                    });
-                    v5calcTotals();
-                }
-                if (document.readyState === 'loading') {
-                    document.addEventListener('DOMContentLoaded', initV5Table);
-                } else {
-                    setTimeout(initV5Table, 50);
-                }
-            })();
-            </script>
-            """)
 
-        # ── 底部签章 ──
+        # ── 底部签章 + 添加行按钮 ──
         with ui.card_section().classes("vcsection-footer"):
-            with ui.row().classes("gap-8"):
+            with ui.row().classes("gap-6 items-center"):
+                ui.button(
+                    "➕ 添加分录行",
+                    on_click=lambda: ui.run_javascript(f"if(typeof v5addRow==='function') v5addRow({json.dumps(_acct_options_html())});"),
+                ).props("flat dense no-caps color=primary").classes("text-xs")
                 maker = state.current_user.get('username', '') if state.current_user else ''
                 ui.label(f"制单人：{maker}").classes("vc-sign-label")
                 ui.label("审核人：").classes("vc-sign-label")
@@ -243,7 +259,7 @@ def render_journal_form(detail=None):
 
     # ── 底部操作栏（独立区域，始终可见）──
     with ui.row().classes("w-full items-center justify-between mt-3"):
-        ui.button("返回列表", icon="arrow_left", on_click=lambda: navigate("journal")) \
+        ui.button("返回列表", icon="arrow_left", on_click=lambda: navigate("journal_list")) \
             .props("flat").style("font-size:14px")
         with ui.row().classes("gap-3"):
             ui.button("🖨️ 打印", on_click=lambda: ui.run_javascript("window.print();")) \
@@ -256,24 +272,26 @@ def render_journal_form(detail=None):
                     edit_save_btn.props("loading")
                     try:
                         voucher_no = detail.get("voucher_no", "")
-                        date_str = date_input.value or ""
-                        desc = desc_input.value or ""
-                        entries, total_dr, total_cr = await _collect_entries(_acct_map)
+                        date_str = (date_input.value or "").strip()
+                        desc = (desc_input.value or "").strip()
                         if not date_str:
-                            show_toast("请填写日期", "warning")
+                            show_toast("请填写凭证日期", "warning")
                             return
+                        entries, total_dr, total_cr = await _collect_entries(_acct_map)
                         VoucherService.update(
                             voucher_no, date_str=date_str, description=desc,
                             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
                                      for e in entries],
                             user_id=state.current_user.get("id") if state.current_user else None,
+                            ledger_id=lid,
                         )
                         show_toast(f"✅ 凭证 {voucher_no} 修改成功！", "success")
-                        navigate("journal")
+                        navigate("journal_list")
+                    except _FormValidationError:
+                        return
                     except Exception as e:
-                        if "借贷不平衡" not in str(e) and "请选择" not in str(e) and "空分录" not in str(e):
-                            show_toast(f"❌ 修改失败: {e}", "error")
+                        show_toast(f"❌ 修改失败: {e}", "error")
                     finally:
                         edit_save_btn.props(remove="loading")
                 edit_save_btn.on_click(_on_edit_click)
@@ -282,16 +300,14 @@ def render_journal_form(detail=None):
                 async def _on_save_click():
                     new_save_btn.props("loading")
                     try:
-                        # _do_save_v3 expects a dialog arg, but we're not in a dialog
-                        # Call the save logic directly
-                        date_str = date_input.value or ""
-                        desc = desc_input.value or ""
-                        entries, total_dr, total_cr = await _collect_entries(_acct_map)
+                        date_str = (date_input.value or "").strip()
+                        desc = (desc_input.value or "").strip()
                         if not date_str:
-                            show_toast("请填写日期", "warning")
+                            show_toast("请填写凭证日期", "warning")
                             return
+                        entries, total_dr, total_cr = await _collect_entries(_acct_map)
                         status = "draft" if save_draft.value else "posted"
-                        vn = VoucherService.create(
+                        created = VoucherService.create(
                             lid, date_str, desc,
                             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
@@ -299,11 +315,13 @@ def render_journal_form(detail=None):
                             status=status,
                             user_id=state.current_user.get("id") if state.current_user else None,
                         )
-                        show_toast(f"✅ 凭证 {vn} 保存成功！", "success")
-                        navigate("journal")
+                        vn_label = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
+                        show_toast(f"✅ 凭证 {vn_label} 保存成功！", "success")
+                        navigate("journal_list")
+                    except _FormValidationError:
+                        return
                     except Exception as e:
-                        if "借贷不平衡" not in str(e) and "请选择" not in str(e) and "空分录" not in str(e):
-                            show_toast(f"❌ 保存失败: {e}", "error")
+                        show_toast(f"❌ 保存失败: {e}", "error")
                     finally:
                         new_save_btn.props(remove="loading")
                 new_save_btn.on_click(_on_save_click)

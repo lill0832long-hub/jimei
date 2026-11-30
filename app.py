@@ -89,37 +89,46 @@ from app.pages.bank_reconciliation import render_bank_reconciliation
 from app.pages.cash_flow_statement import render_cash_flow_statement
 from app.pages.auth import render_login
 from app.pages.journal_form import render_journal_form
+from app.pages.hubs import (
+    render_voucher_hub,
+    render_invoice_tax_hub,
+    render_ledger_hub,
+    render_analysis_hub,
+    render_cashier_hub,
+    render_data_hub,
+)
 from app.components.ui_helpers import render_header, render_sidebar
 from app.components.state import state
 
-# ── 注册页面路由表 ──
+# ── 注册页面路由表（主入口使用合并后的一体化多 Tab 工作台，兼容全部旧路由） ──
 register_page("dashboard", render_dashboard)
-register_page("journal", render_journal)
+register_page("journal", render_voucher_hub)
 register_page("voucher_detail", render_voucher_detail_page)
 register_page("accounts", render_accounts)
 register_page("balance_sheet", render_balance_sheet)
 register_page("trial_balance", render_trial_balance)
 register_page("income_statement", render_income_statement)
 register_page("close_period", render_close_period)
-register_page("charts", render_charts)
+register_page("charts", render_analysis_hub)
 register_page("compare", render_compare)
 register_page("ai_assistant", render_ai_assistant)
 register_page("import", render_import)
 register_page("export", render_export)
+register_page("import_export", render_data_hub)
 register_page("fixed_assets", render_fixed_assets)
-register_page("cashier", render_cashier)
+register_page("cashier", render_cashier_hub)
 register_page("auxiliary", render_auxiliary)
 register_page("tax", render_tax)
 register_page("cash_flow", render_cash_flow)
 register_page("budget", render_budget)
 register_page("scheduled_vouchers", render_scheduled_vouchers)
-register_page("invoices", render_invoices)
+register_page("invoices", render_invoice_tax_hub)
 register_page("payroll", render_payroll)
 register_page("multi_currency", render_multi_currency)
 register_page("setup_wizard", render_setup_wizard)
 register_page("voucher_template", render_voucher_template)
 register_page("account_ledger", render_account_ledger)
-register_page("general_ledger", render_general_ledger)
+register_page("general_ledger", render_ledger_hub)
 register_page("bank_reconciliation", render_bank_reconciliation)
 register_page("cash_flow_statement", render_cash_flow_statement)
 register_page("about", render_about)
@@ -210,7 +219,15 @@ def index():
         try:
             _page_param = context.client.request.query_params.get("page")
             if _page_param:
-                state.current_page = _page_param
+                from app.components.ui_helpers import _MERGED_PAGE_ALIASES
+                _alias = _MERGED_PAGE_ALIASES.get(_page_param)
+                if _alias:
+                    state.current_page = _alias[0]
+                    if getattr(state, "_hub_tabs", None) is None:
+                        state._hub_tabs = {}
+                    state._hub_tabs[_alias[0]] = _alias[1]
+                else:
+                    state.current_page = _page_param
         except Exception:
             pass
 

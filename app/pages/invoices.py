@@ -283,6 +283,7 @@ def _do_generate_voucher(
 
 
 def _show_add_invoice_dialog(ledger_id: int):
+    from datetime import date as _date
     dialog = ui.dialog()
     with dialog, ui.card().classes("w-[620px] max-w-full"):
         with ui.card_section():
@@ -295,8 +296,8 @@ def _show_add_invoice_dialog(ledger_id: int):
                     label="发票类型",
                 ).props("outlined dense").classes("w-40")
                 invoice_code = ui.input("发票代码", placeholder="选填").props("outlined dense").classes("flex-1")
-                invoice_no = ui.input("发票号码").props("outlined dense").classes("flex-1")
-            invoice_date = ui.input("开票日期", placeholder="YYYY-MM-DD").props("outlined dense").classes("w-full")
+                invoice_no = ui.input("发票号码 *").props("outlined dense").classes("flex-1")
+            invoice_date = ui.input("开票日期", value=_date.today().isoformat()).props("type=date outlined dense").classes("w-full")
             with ui.row().classes("w-full gap-2"):
                 seller = ui.input("销售方名称").props("outlined dense").classes("flex-1")
                 seller_tax_no = ui.input("销售方税号").props("outlined dense").classes("flex-1")
@@ -304,9 +305,14 @@ def _show_add_invoice_dialog(ledger_id: int):
                 buyer = ui.input("购买方名称").props("outlined dense").classes("flex-1")
                 buyer_tax_no = ui.input("购买方税号").props("outlined dense").classes("flex-1")
             with ui.row().classes("w-full gap-2"):
-                amount = ui.number(label="不含税金额", value=0, format="%.2f").props("outlined dense").classes("flex-1")
-                tax_amount = ui.number(label="税额", value=0, format="%.2f").props("outlined dense").classes("flex-1")
-                total = ui.number(label="价税合计", value=0, format="%.2f").props("outlined dense").classes("flex-1")
+                def _sync_total(_e=None):
+                    a = float(amount.value or 0)
+                    t = float(tax_amount.value or 0)
+                    total.value = round(a + t, 2)
+
+                amount = ui.number(label="不含税金额 *", value=0, min=0, format="%.2f", on_change=_sync_total).props("outlined dense").classes("flex-1")
+                tax_amount = ui.number(label="税额", value=0, min=0, format="%.2f", on_change=_sync_total).props("outlined dense").classes("flex-1")
+                total = ui.number(label="价税合计（自动计算）", value=0, min=0, format="%.2f").props("outlined dense").classes("flex-1")
             remark = ui.input("备注", placeholder="选填").props("outlined dense").classes("w-full")
         with ui.card_section().classes("row justify-end gap-2"):
             ui.button("取消", on_click=dialog.close).props("flat")
@@ -349,23 +355,39 @@ def _do_add_invoice(
     total,
     remark,
 ):
+    clean_no = (invoice_no or "").strip()
+    if not clean_no:
+        show_toast("请填写发票号码", "warning")
+        return
+    amt_val = float(amount if amount is not None else 0)
+    tax_val = float(tax if tax is not None else 0)
+    tot_val = float(total if total is not None else round(amt_val + tax_val, 2))
+    if amt_val <= 0:
+        show_toast("不含税金额必须大于 0", "warning")
+        return
+    if tax_val < 0:
+        show_toast("税额不能为负数", "warning")
+        return
+    if abs(tot_val - (amt_val + tax_val)) > 0.02:
+        show_toast(f"价税合计（¥{tot_val:,.2f}）与 不含税金额+税额（¥{amt_val + tax_val:,.2f}）不一致", "warning")
+        return
     try:
         InvoiceService.create(
             ledger_id,
             invoice_type=invoice_type,
-            invoice_no=invoice_no,
-            invoice_code=invoice_code,
-            invoice_date=invoice_date,
-            seller_name=seller or "",
-            seller_tax_no=seller_tax_no or "",
-            buyer_name=buyer or "",
-            buyer_tax_no=buyer_tax_no or "",
-            total_amount=float(amount if amount is not None else 0),
-            tax_amount=float(tax if tax is not None else 0),
-            total_with_tax=float(total if total is not None else 0),
-            remark=remark or "",
+            invoice_no=clean_no,
+            invoice_code=(invoice_code or "").strip(),
+            invoice_date=(invoice_date or "").strip(),
+            seller_name=(seller or "").strip(),
+            seller_tax_no=(seller_tax_no or "").strip(),
+            buyer_name=(buyer or "").strip(),
+            buyer_tax_no=(buyer_tax_no or "").strip(),
+            total_amount=amt_val,
+            tax_amount=tax_val,
+            total_with_tax=tot_val,
+            remark=(remark or "").strip(),
         )
-        show_toast(f"发票 {invoice_no} 录入成功", "success")
+        show_toast(f"发票 {clean_no} 录入成功", "success")
         dialog.close()
         refresh_main()
     except Exception as exc:

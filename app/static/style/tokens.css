@@ -5,11 +5,12 @@
    ============================================================ */
 
 :root {
-    /* ── 三轨字体架构（私行典雅思源宋体菜单 + 微软雅黑加粗标题 + 金融等宽数据） ── */
+    /* ── 三轨字体架构（圆润幼圆菜单 + 微软雅黑/Inter 标题 + 金融等宽数据） ── */
     --font-stack:      "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
                        "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
     --font-display:    "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "PingFang SC", sans-serif;
     --font-serif-menu: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", "宋体", serif;
+    --font-round-menu: "YouYuan", "幼圆", "PingFang SC", "DengXian", "Microsoft YaHei", sans-serif;
     --font-mono:       "JetBrains Mono", "SF Mono", "Consolas", "Monaco", monospace;
 
     /* ── 全局色板（瑞银正红 / 深松石绿 / 沉稳琥珀 / 精钢银灰） ── */
@@ -86,10 +87,17 @@
     --sidebar-logo-text:      #121721;
     --sidebar-logo-icon:      #C8102E;
     --sidebar-width:          224px;
-    --sidebar-width-collapsed: 60px;
+    --sidebar-width-min:      180px;
+    --sidebar-width-max:      340px;
+    --sidebar-width-collapsed: 64px;
     --sidebar-logo-h:         52px;
-    --sidebar-group-h:        32px;
-    --sidebar-item-h:         36px;
+    --sidebar-group-h:        38px;
+    --sidebar-item-h:         34px;
+    --sidebar-footer-h:       44px;
+    --sidebar-flyout-bg:      rgba(255, 255, 255, 0.96);
+    --sidebar-flyout-border:  #D6DDE8;
+    --sidebar-flyout-shadow:  0 14px 36px rgba(15, 23, 42, 0.13), 0 3px 10px rgba(200, 16, 46, 0.06);
+    --sidebar-drag-indicator: #C8102E;
 
     /* ── 顶部栏专属（磨砂冷白玻璃） ── */
     --header-bg:             rgba(255, 255, 255, 0.90);

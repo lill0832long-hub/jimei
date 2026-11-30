@@ -22,35 +22,36 @@ class State:
     # 页面 key -> 中文标签映射（与 sidebar 菜单一致）
     _tab_labels = {
         "dashboard": "仪表盘",
-        "journal": "记账凭证",
+        "journal": "凭证中心",
         "voucher_detail": "凭证详情",
         "accounts": "科目余额表",
         "balance_sheet": "资产负债表",
         "trial_balance": "试算平衡表",
         "income_statement": "利润表",
         "close_period": "期末结转",
-        "charts": "图表分析",
-        "compare": "对比分析",
+        "charts": "经营分析",
+        "compare": "期间对比",
         "ai_assistant": "AI助手",
         "import": "批量导入",
         "export": "数据导出",
+        "import_export": "数据中心",
         "fixed_assets": "固定资产",
-        "cashier": "出纳管理",
+        "cashier": "出纳与对账",
         "auxiliary": "辅助核算",
         "settings": "系统设置",
         "about": "关于",
         "tax": "增值税管理",
-        "cash_flow": "现金流",
+        "cash_flow": "现金流量表",
         "budget": "预算管理",
         "scheduled_vouchers": "定时凭证",
-        "invoices": "发票管理",
+        "invoices": "发票与税务",
         "payroll": "工资管理",
         "multi_currency": "多币种",
         "audit_log": "审计日志",
         "setup_wizard": "设置向导",
         "voucher_template": "凭证模板",
         "account_ledger": "科目明细账",
-        "general_ledger": "总分类账",
+        "general_ledger": "账簿查询",
         "bank_reconciliation": "银行对账",
         "cash_flow_statement": "现金流量表",
         "reports_center": "报表中心",
@@ -83,6 +84,7 @@ class State:
         self.drill_down_voucher_no = None
         self._tabs = None
         self._active_tab_idx = 0
+        self._hub_tabs = {}
         self._tab_bar_container = None
         self._tab_contents = None
         self._navigate_timer = None
