@@ -7,7 +7,7 @@ import json
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
-from app.security import enforce_ledger_access, extract_api_user
+from app.security import enforce_ledger_access, extract_api_user, is_secure_request
 from app.services.fixed_asset_service import FixedAssetService
 from app.services.account_service import AccountService
 from app.services.ledger_service import LedgerService
@@ -144,6 +144,13 @@ def register_routes(app):
 
         response = await call_next(request)
         duration = time.time() - start
+
+        # 统一注入生产级 HTTP 安全响应头
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if is_secure_request(request):
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
         if path.startswith("/api/"):
             logger.info(

@@ -1,0 +1,257 @@
+"""Nivo V5.1 生产级基础设施与安全加固测试（Items 6–9）：
+- Item 6: Alembic 兼容版本化迁移（upgrade / idempotent / downgrade / re-upgrade + PostgreSQL DDL）
+- Item 7: 纯标准库 AWS SigV4 对象存储适配器（MinIO / S3 / 阿里云 OSS 端到端 PUT/GET 闭环）
+- Item 8: 登录防爆破限流 (429 + Retry-After) + JWT 黑名单登出即时失效 + 停用/改密实时作废旧 Token
+- Item 9: 生产安全响应头 + HTTPS 反代 X-Forwarded-Proto 自动 Secure Cookie & HSTS
+（全程使用独立临时数据库与本地 Mock HTTP 服务器，绝不触碰生产库与外网）
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+import sqlite3
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.routes import register_routes
+from app.security import login_rate_limiter
+from app.services import AuthService, CounterpartyService, LedgerService, PortalService
+from scripts.migrate_db import (
+    dump_postgres_ddl,
+    get_current_revision,
+    run_downgrade,
+    run_upgrade,
+)
+from tests.test_cross_form_burnin import IsolatedBurnInTestCase
+
+
+class ProductionSecurityAndStorageTests(IsolatedBurnInTestCase):
+    """Items 7 / 8 / 9 端到端安全加固与对象存储测试"""
+
+    def setUp(self):
+        super().setUp()
+        login_rate_limiter.reset_all()
+        self.app = FastAPI()
+        register_routes(self.app)
+        self.client = TestClient(self.app)
+
+        self.lid1 = self._bootstrap_ledger("安全加固测试账套")
+        AuthService.create("admin_sec", "Admin@123", role="admin", ledger_id=None)
+        AuthService.create("acc_sec", "Acc@123", role="accountant", ledger_id=self.lid1)
+        self.cp_a = CounterpartyService.create(
+            self.lid1, code="SEC01", name="安全测试客户", role_type="customer", payment_term_days=30,
+        )
+
+    def tearDown(self):
+        login_rate_limiter.reset_all()
+        try:
+            self.client.close()
+        finally:
+            super().tearDown()
+
+    def test_01_login_rate_limiter_lockout_and_success_reset(self):
+        with patch.dict(os.environ, {"NIVO_LOGIN_MAX_ATTEMPTS": "3", "NIVO_LOGIN_LOCKOUT_SEC": "120"}):
+            # 连续 3 次错密码 -> 401
+            for _ in range(3):
+                r = self.client.post("/api/v1/auth/login", json={"username": "admin_sec", "password": "wrong"})
+                self.assertEqual(r.status_code, 401)
+            # 第 4 次即使用正确密码也被临时锁定 -> 429 + Retry-After
+            r_locked = self.client.post("/api/v1/auth/login", json={"username": "admin_sec", "password": "Admin@123"})
+            self.assertEqual(r_locked.status_code, 429)
+            self.assertIn("retry-after", {k.lower() for k in r_locked.headers.keys()})
+
+            # 不同 IP/用户不受影响；清空后正常登录成功
+            login_rate_limiter.reset_all()
+            r_ok = self.client.post("/api/v1/auth/login", json={"username": "admin_sec", "password": "Admin@123"})
+            self.assertEqual(r_ok.status_code, 200)
+
+    def test_02_jwt_logout_blacklist_and_realtime_invalidation(self):
+        # 1. 登录后登出 -> 旧 Access JWT 立即 401（无需等待 2 小时过期）
+        r_in = self.client.post("/api/v1/auth/login", json={"username": "admin_sec", "password": "Admin@123"})
+        tok = r_in.json()["access_token"]
+        h = {"Authorization": f"Bearer {tok}"}
+        self.assertEqual(self.client.get("/api/v1/auth/me", headers=h).status_code, 200)
+
+        r_out = self.client.post("/api/v1/auth/logout", headers=h)
+        self.assertEqual(r_out.status_code, 200)
+        self.assertGreaterEqual(r_out.json()["revoked_tokens"], 1)
+        self.assertEqual(self.client.get("/api/v1/auth/me", headers=h).status_code, 401)
+
+        # 2. 客户门户账号被停用 -> 已有 Access Token 立即 401
+        acc_tok = self.client.post("/api/v1/auth/login", json={"username": "acc_sec", "password": "Acc@123"}).json()["access_token"]
+        acc_h = {"Authorization": f"Bearer {acc_tok}"}
+        p_acc = PortalService.create_account(self.lid1, "live_portal_u", "Init@123", counterparty_id=self.cp_a["id"])
+        p_login = self.client.post("/api/v1/portal/auth/login", json={"username": "live_portal_u", "password": "Init@123"}).json()
+        p_h = {"Authorization": f"Bearer {p_login['access_token']}"}
+        self.assertEqual(self.client.get("/api/v1/portal/summary", headers=p_h).status_code, 200)
+
+        self.client.post(
+            f"/api/v1/portal/accounts/{p_acc['id']}/toggle?ledger_id={self.lid1}",
+            headers=acc_h,
+            json={"is_active": False},
+        )
+        self.assertEqual(self.client.get("/api/v1/portal/summary", headers=p_h).status_code, 401)
+
+        # 重新启用并登录后改密 -> 旧 Access Token 与旧 Refresh Token 全部即时作废
+        self.client.post(
+            f"/api/v1/portal/accounts/{p_acc['id']}/toggle?ledger_id={self.lid1}",
+            headers=acc_h,
+            json={"is_active": True},
+        )
+        p_login2 = self.client.post("/api/v1/portal/auth/login", json={"username": "live_portal_u", "password": "Init@123"}).json()
+        p_h2 = {"Authorization": f"Bearer {p_login2['access_token']}"}
+        self.assertEqual(
+            self.client.post(
+                "/api/v1/portal/auth/change-password",
+                headers=p_h2,
+                json={"old_password": "Init@123", "new_password": "NewPass@999"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(self.client.get("/api/v1/portal/summary", headers=p_h2).status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/v1/auth/refresh", json={"refresh_token": p_login2["refresh_token"]}).status_code,
+            401,
+        )
+
+    def test_03_https_secure_cookie_and_security_headers(self):
+        # 普通 HTTP：含基础安全头，不含 HSTS
+        r_http = self.client.post("/api/v1/auth/login", json={"username": "admin_sec", "password": "Admin@123"})
+        self.assertEqual(r_http.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r_http.headers.get("x-frame-options"), "SAMEORIGIN")
+        self.assertIsNone(r_http.headers.get("strict-transport-security"))
+
+        # HTTPS 反向代理（X-Forwarded-Proto: https）：自动附加 HSTS 且 Cookie 带 Secure 标志
+        r_https = self.client.post(
+            "/api/v1/auth/login",
+            headers={"X-Forwarded-Proto": "https"},
+            json={"username": "admin_sec", "password": "Admin@123"},
+        )
+        self.assertEqual(r_https.status_code, 200)
+        self.assertIn("max-age=", r_https.headers.get("strict-transport-security", ""))
+        set_cookie = r_https.headers.get("set-cookie", "")
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("Secure", set_cookie)
+
+    def test_04_s3_oss_sigv4_storage_backend_roundtrip(self):
+        store: dict[str, bytes] = {}
+        seen_auths: list[str] = []
+
+        class _MockS3Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_PUT(self):
+                seen_auths.append(self.headers.get("Authorization", ""))
+                length = int(self.headers.get("Content-Length", "0"))
+                store[self.path] = self.rfile.read(length)
+                self.send_response(200)
+                self.end_headers()
+
+            def do_GET(self):
+                seen_auths.append(self.headers.get("Authorization", ""))
+                data = store.get(self.path)
+                if data is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockS3Handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        try:
+            s3_env = {
+                "NIVO_STORAGE_BACKEND": "s3",
+                "NIVO_S3_ENDPOINT": f"http://127.0.0.1:{port}",
+                "NIVO_S3_BUCKET": "nivo-vault",
+                "NIVO_S3_REGION": "cn-shanghai",
+                "NIVO_S3_ACCESS_KEY": "AKIA_TEST_KEY",
+                "NIVO_S3_SECRET_KEY": "SECRET_TEST_KEY_123456",
+                "NIVO_S3_PREFIX": "portal",
+            }
+            PortalService.create_account(self.lid1, "s3_cust", "Pass@123", counterparty_id=self.cp_a["id"])
+            p_tok = self.client.post("/api/v1/portal/auth/login", json={"username": "s3_cust", "password": "Pass@123"}).json()["access_token"]
+            p_h = {"Authorization": f"Bearer {p_tok}"}
+
+            with patch.dict(os.environ, s3_env):
+                pdf_payload = b"%PDF-1.4\n%NIVO_S3_SIGV4_TEST\n%%EOF"
+                r_up = self.client.post(
+                    "/api/v1/portal/documents",
+                    headers=p_h,
+                    files={"file": ("cloud_invoice.pdf", pdf_payload, "application/pdf")},
+                    data={"doc_category": "invoice", "client_note": "云端存储测试"},
+                )
+                self.assertEqual(r_up.status_code, 200, r_up.text)
+                doc = r_up.json()["data"]
+                self.assertTrue(doc["file_path"].startswith("s3://nivo-vault/portal/"))
+
+                r_dl = self.client.get(f"/api/v1/portal/documents/{doc['id']}/download", headers=p_h)
+                self.assertEqual(r_dl.status_code, 200)
+                self.assertEqual(r_dl.content, pdf_payload)
+
+            self.assertGreaterEqual(len(seen_auths), 2)
+            self.assertTrue(all(a.startswith("AWS4-HMAC-SHA256 Credential=AKIA_TEST_KEY/") for a in seen_auths))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class AlembicVersionedMigrationTests(unittest.TestCase):
+    """Item 6 版本化迁移（upgrade / idempotent / downgrade / re-upgrade + PG DDL）"""
+
+    def test_05_alembic_versioned_lifecycle_and_pg_ddl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "mig_test.db")
+            conn = sqlite3.connect(db)
+            conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT, role TEXT)")
+            conn.execute("CREATE TABLE invoices (id INTEGER PRIMARY KEY, ledger_id INTEGER, invoice_no TEXT)")
+            conn.execute("CREATE TABLE documents (id INTEGER PRIMARY KEY, ledger_id INTEGER, file_name TEXT)")
+            conn.commit()
+            conn.close()
+
+            self.assertIsNone(get_current_revision(db_path=db))
+
+            # 1. 首次升级（依次应用 0001 与 0002）
+            r1 = run_upgrade(db_path=db)
+            self.assertEqual(r1["current"], "0002_user_registration_and_sms")
+            self.assertEqual(r1["applied"], ["0001_customer_backend_p1_p2", "0002_user_registration_and_sms"])
+            self.assertIn("users.token_version", r1["added_columns"])
+            self.assertIn("documents.review_note", r1["added_columns"])
+            self.assertEqual(get_current_revision(db_path=db), "0002_user_registration_and_sms")
+
+            # 2. 幂等二次升级
+            r2 = run_upgrade(db_path=db)
+            self.assertEqual(r2["applied"], [])
+            self.assertEqual(r2["added_columns"], [])
+
+            # 3. 依次回滚 0002 -> 0001 -> None（保留既有主表）
+            rd2 = run_downgrade(db_path=db)
+            self.assertEqual(rd2["downgraded"], "0002_user_registration_and_sms")
+            self.assertEqual(rd2["current"], "0001_customer_backend_p1_p2")
+            rd1 = run_downgrade(db_path=db)
+            self.assertIsNone(rd1["current"])
+            self.assertEqual(rd1["downgraded"], "0001_customer_backend_p1_p2")
+            self.assertIn("revoked_tokens", rd1["dropped_tables"])
+            self.assertIn("counterparties", rd1["dropped_tables"])
+
+            # 4. 重新升级恢复至最新
+            r3 = run_upgrade(db_path=db)
+            self.assertEqual(r3["current"], "0002_user_registration_and_sms")
+
+        # 5. PostgreSQL 全库 DDL 包含全部新增安全表
+        ddl = dump_postgres_ddl()
+        for tbl in ("revoked_tokens", "api_idempotency_records", "portal_tickets", "counterparties"):
+            self.assertIn(f"CREATE TABLE {tbl}", ddl)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,6 +10,7 @@ _audit_repo = AuditRepository()
 
 # ── 角色与权限常量 ──
 ROLE_ADMIN = "admin"
+ROLE_TENANT_ADMIN = "tenant_admin"  # SaaS 自助注册企业管理员：本账套全权限，严禁跨账套
 ROLE_ACCOUNTANT = "accountant"
 ROLE_REVIEWER = "reviewer"
 ROLE_POSTER = "poster"
@@ -17,33 +18,33 @@ ROLE_VIEWER = "viewer"
 ROLE_CLIENT_PORTAL = "client_portal"
 
 PERMISSIONS = {
-    "create_voucher": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "edit_voucher": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "delete_voucher": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "submit_review": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "approve_voucher": {ROLE_ADMIN, ROLE_REVIEWER},
-    "reject_voucher": {ROLE_ADMIN, ROLE_REVIEWER},
-    "post_voucher": {ROLE_ADMIN, ROLE_POSTER},
-    "reverse_voucher": {ROLE_ADMIN, ROLE_POSTER},
-    "manage_users": {ROLE_ADMIN},
-    "manage_settings": {ROLE_ADMIN},
-    "view_reports": {ROLE_ADMIN, ROLE_ACCOUNTANT, ROLE_REVIEWER, ROLE_POSTER, ROLE_VIEWER},
-    "export_data": {ROLE_ADMIN, ROLE_ACCOUNTANT},
+    "create_voucher": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "edit_voucher": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "delete_voucher": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "submit_review": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "approve_voucher": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_REVIEWER},
+    "reject_voucher": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_REVIEWER},
+    "post_voucher": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_POSTER},
+    "reverse_voucher": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_POSTER},
+    "manage_users": {ROLE_ADMIN, ROLE_TENANT_ADMIN},
+    "manage_settings": {ROLE_ADMIN, ROLE_TENANT_ADMIN},
+    "view_reports": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT, ROLE_REVIEWER, ROLE_POSTER, ROLE_VIEWER},
+    "export_data": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
     "manage_ledger": {ROLE_ADMIN},
-    "manage_budget": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_tax": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_period": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_fixed_asset": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_invoice": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_cash_flow": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_auxiliary": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_bank_account": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_counterparty": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "manage_arap": {ROLE_ADMIN, ROLE_ACCOUNTANT},
-    "view_arap": {ROLE_ADMIN, ROLE_ACCOUNTANT, ROLE_REVIEWER, ROLE_POSTER, ROLE_VIEWER},
+    "manage_budget": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_tax": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_period": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_fixed_asset": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_invoice": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_cash_flow": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_auxiliary": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_bank_account": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_counterparty": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "manage_arap": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
+    "view_arap": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT, ROLE_REVIEWER, ROLE_POSTER, ROLE_VIEWER},
     "portal_access": {ROLE_ADMIN, ROLE_CLIENT_PORTAL},
-    "manage_ai_rules": {ROLE_ADMIN},
-    "view_audit_log": {ROLE_ADMIN},
+    "manage_ai_rules": {ROLE_ADMIN, ROLE_TENANT_ADMIN},
+    "view_audit_log": {ROLE_ADMIN, ROLE_TENANT_ADMIN},
     "backup_restore": {ROLE_ADMIN},
 }
 
@@ -89,6 +90,7 @@ class AuthService:
             "counterparty_id": getattr(user, "counterparty_id", None),
             "display_name": getattr(user, "display_name", None),
             "phone": getattr(user, "phone", None),
+            "token_version": int(getattr(user, "token_version", None) or 1),
             "is_active": user.is_active if hasattr(user, "is_active") else 1,
             "created_at": user.created_at if hasattr(user, "created_at") else None,
         }
@@ -109,6 +111,7 @@ class AuthService:
                 "ledger_id": user.ledger_id,
                 "counterparty_id": getattr(user, "counterparty_id", None),
                 "display_name": getattr(user, "display_name", None),
+                "token_version": int(getattr(user, "token_version", None) or 1),
                 "is_active": user.is_active if hasattr(user, 'is_active') else 1,
                 "created_at": user.created_at if hasattr(user, 'created_at') else None,
             }

@@ -17,6 +17,8 @@ class User(Base, TimestampMixin, SoftDeleteMixin):
     counterparty_id = Column(Integer, nullable=True)
     display_name = Column(Text, nullable=True)
     phone = Column(Text, nullable=True)
+    # 生产安全加固：令牌版本（改密/重置/停用时递增，即时作废历史 JWT）
+    token_version = Column(Integer, default=1)
 
     # Relationships
     ledger = relationship("Ledger", back_populates="users")

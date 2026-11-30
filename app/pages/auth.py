@@ -221,18 +221,35 @@ def render_login():
                         })();
                     """)
 
-                # 底部状态说明
+                # 底部状态说明 + SaaS 新企业注册入口
                 with ui.element("div").classes("login-footer"):
-                    ui.label("本地账套直连 · 请联系管理员获取账号").classes("login-hint-text")
-                    ui.label("© 2026 Nivo V5.1").classes("login-hint-copy")
+                    ui.button(
+                        "没有账号？免费注册企业账套 →",
+                        color=None,
+                        on_click=_show_saas_register_dialog,
+                    ).props("flat dense no-caps").classes("login-hint-text text-xs").style("color:#FCA5A5; padding:0;")
+                    ui.link("客户门户 /portal", "/portal").classes("login-hint-copy text-xs").style("color:#CBD5E1; text-decoration:none;")
 
 
 def do_login(username, password, login_btn, remember, username_input):
-    """执行登录逻辑"""
+    """执行登录逻辑（含防暴力破解限流与 HTTPS 自动 Secure Cookie）"""
+    from fastapi import HTTPException
+    from nicegui import context
+    from app.security import get_client_ip, login_rate_limiter, sign_session_cookie
+
     login_btn.props("loading")
+    req = getattr(getattr(context, "client", None), "request", None)
+    ip = get_client_ip(req)
+    try:
+        login_rate_limiter.check_allowed(ip, username)
+    except HTTPException as exc:
+        show_toast(str(exc.detail), "error")
+        login_btn.props(remove="loading")
+        return
 
     user = AuthService.authenticate(username, password)
     if user:
+        login_rate_limiter.record_success(ip, username)
         import json as _json
         if remember:
             ui.run_javascript(
@@ -248,17 +265,96 @@ def do_login(username, password, login_btn, remember, username_input):
             state.selected_ledger_id = ledgers[0].get("id")
         show_toast(f"✅ 欢迎，{user.get('username', '')}！", "success")
         login_btn.props(remove="loading")
-        from app.security import sign_session_cookie
         signed_tok = sign_session_cookie(user, ttl_seconds=86400)
         ui.run_javascript(
             "try{"
             f"var tok={_json.dumps(signed_tok)};"
-            "document.cookie='nivo_sess='+tok+';path=/;max-age=86400;SameSite=Lax';"
-            "document.cookie='sess='+tok+';path=/;max-age=86400;SameSite=Lax';"
+            "var sec=(location.protocol==='https:')?';Secure':'';"
+            "document.cookie='nivo_sess='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
+            "document.cookie='sess='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
             "window.location.href='/';}catch(e){console.error(e)}"
         )
     else:
+        left = login_rate_limiter.record_failure(ip, username)
+        hint = f"（还可重试 {left} 次）" if left > 0 else "（账号已临时锁定）"
         username_input.props("error")
         username_input.props("title=用户名或密码错误")
-        show_toast("用户名或密码错误，请重新输入", "error")
+        show_toast(f"用户名或密码错误{hint}", "error")
         login_btn.props(remove="loading")
+
+
+def _show_saas_register_dialog():
+    """SaaS 多租户企业公开注册弹窗（短信验证 -> 自动创建隔离新账套 + 初始化科目 -> 直接登录）"""
+    import json as _json
+    from nicegui import context
+    from app.security import get_client_ip, sign_session_cookie
+    from app.services import RegistrationService, SmsService
+
+    dlg = ui.dialog()
+    with dlg, ui.card().classes("w-[520px] max-w-full"):
+        with ui.card_section().classes("pb-2"):
+            ui.label("注册新企业账号（SaaS 独立账套）").classes("text-lg font-bold")
+            ui.label("系统将自动为您创建完全隔离的企业账套、初始化会计科目表并直达工作台。").classes("text-xs text-grey-6")
+        with ui.card_section().classes("gap-2.5 pt-1"):
+            comp_inp = ui.input("企业名称 *", placeholder="例如：星海智能科技有限公司").props("outlined dense").classes("w-full")
+            with ui.row().classes("w-full gap-2 items-center"):
+                phone_inp = ui.input("手机号（11位）*", placeholder="用于接收短信验证码").props("outlined dense").classes("flex-1")
+                def _send_sms():
+                    try:
+                        req = getattr(getattr(context, "client", None), "request", None)
+                        res = SmsService.send_code(phone_inp.value or "", "saas_register", client_ip=get_client_ip(req))
+                        dbg = res.get("debug_code")
+                        if dbg:
+                            show_toast(f"验证码已发送（本地模拟模式验证码：{dbg}，5分钟有效）", "success", duration=8000)
+                        else:
+                            show_toast("短信验证码已发送，请注意查收", "success")
+                    except Exception as exc:
+                        show_toast(str(exc), "error")
+                ui.button("获取验证码", color="primary", on_click=_send_sms).props("dense outline no-caps")
+            with ui.row().classes("w-full gap-2"):
+                sms_inp = ui.input("短信验证码（6位）*", placeholder="输入 6 位数字").props("outlined dense").classes("w-44")
+                std_sel = ui.select(
+                    options={"small_business": "小企业会计准则", "enterprise": "企业会计准则"},
+                    value="small_business",
+                    label="默认会计准则",
+                ).props("outlined dense").classes("flex-1")
+            user_inp = ui.input("管理员账号 *", placeholder="3-40 位字母、数字或下划线").props("outlined dense").classes("w-full")
+            with ui.row().classes("w-full gap-2"):
+                pwd_inp = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
+                pwd2_inp = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
+
+        def _do_register():
+            if (pwd_inp.value or "") != (pwd2_inp.value or ""):
+                show_toast("两次输入的密码不一致", "warning")
+                return
+            try:
+                res = RegistrationService.register_saas_enterprise(
+                    company_name=(comp_inp.value or "").strip(),
+                    username=(user_inp.value or "").strip(),
+                    password=pwd_inp.value or "",
+                    phone=(phone_inp.value or "").strip(),
+                    sms_code=(sms_inp.value or "").strip(),
+                    accounting_standard=std_sel.value or "small_business",
+                )
+                user = res["user"]
+                state.current_user = user
+                state.selected_ledger_id = res["ledger"]["id"]
+                state.current_page = "dashboard"
+                signed_tok = sign_session_cookie(user, ttl_seconds=86400)
+                show_toast(f"企业账套「{res['ledger']['name']}」创建成功，正在进入工作台…", "success")
+                dlg.close()
+                ui.run_javascript(
+                    "try{"
+                    f"var tok={_json.dumps(signed_tok)};"
+                    "var sec=(location.protocol==='https:')?';Secure':'';"
+                    "document.cookie='nivo_sess='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
+                    "document.cookie='sess='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
+                    "window.location.href='/';}catch(e){console.error(e)}"
+                )
+            except Exception as exc:
+                show_toast(str(exc), "error")
+
+        with ui.card_section().classes("row justify-end gap-2 pt-0"):
+            ui.button("取消", on_click=dlg.close).props("flat no-caps")
+            ui.button("注册并创建账套", color="primary", on_click=_do_register).props("no-caps")
+    dlg.open()

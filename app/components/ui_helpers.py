@@ -526,6 +526,11 @@ def render_header():
                 with ui.element("div").classes("header-divider"):
                     pass
                 ledgers = get_ledgers()
+                _u_cur = state.current_user or {}
+                if _u_cur.get("role") != "admin" and _u_cur.get("ledger_id") is not None:
+                    _bound_lid = int(_u_cur["ledger_id"])
+                    ledgers = [l for l in ledgers if int(l["id"]) == _bound_lid]
+                    state.selected_ledger_id = _bound_lid
                 ledger_options = {l["id"]: l['name'] for l in ledgers}
                 _period_refs = {}
                 if ledger_options:
@@ -606,10 +611,98 @@ def render_header():
                     ui.button(icon="search", color=None, on_click=lambda: do_inline_search(search_inline)) \
                         .props("flat dense round").classes("header-search-icon-btn")
                 if state.current_user:
+                    _notif_cnt = 0
+                    try:
+                        from app.services import PortalService as _PortalSvc
+                        _lid_notif = state.selected_ledger_id or (ledgers[0]["id"] if ledgers else None)
+                        if _lid_notif:
+                            _notif_cnt = int((_PortalSvc.get_accountant_notifications(int(_lid_notif)) or {}).get("total_badge") or 0)
+                    except Exception:
+                        _notif_cnt = 0
+
+                    def _open_notif_center():
+                        from app.services import PortalService as _PortalSvc
+                        _cur_lid = state.selected_ledger_id
+                        if not _cur_lid:
+                            show_toast("请先选择账套", "warning")
+                            return
+                        prev_dlg = getattr(state, "_notif_dialog", None)
+                        if prev_dlg is not None:
+                            try:
+                                prev_dlg.close()
+                                prev_dlg.delete()
+                            except Exception:
+                                pass
+                        data = _PortalSvc.get_accountant_notifications(int(_cur_lid))
+                        counts = data.get("counts") or {}
+                        items = data.get("items") or []
+
+                        dlg = ui.dialog()
+                        state._notif_dialog = dlg
+                        def _close_dlg():
+                            try:
+                                dlg.close()
+                            except Exception:
+                                pass
+                        with dlg, ui.card().classes("w-[520px] max-w-full"):
+                            with ui.card_section().classes("row items-center justify-between pb-2"):
+                                with ui.row().classes("items-center gap-2"):
+                                    ui.icon("notifications_active", color="primary", size="22px")
+                                    ui.label("实时财务与客户待办中心").classes("text-base font-bold")
+                                ui.badge(f"{data.get('total_badge', 0)} 项待办", color="primary" if data.get("total_badge") else "positive")
+                            with ui.card_section().classes("pt-0 gap-2"):
+                                with ui.row().classes("w-full gap-2 flex-wrap text-xs"):
+                                    ui.badge(f"待审票据 {counts.get('pending_docs_count', 0)}", color="orange").props("outline")
+                                    ui.badge(f"待回工单 {counts.get('open_tickets_count', 0)}", color="blue").props("outline")
+                                    ui.badge(f"待审注册 {counts.get('pending_registrations_count', 0)}", color="teal").props("outline")
+                                    ui.badge(f"对账异议 {counts.get('disputed_statements_count', 0)}", color="negative").props("outline")
+                                    ui.badge(f"逾期应收 {counts.get('overdue_bills_count', 0)}", color="negative").props("outline")
+                                    ui.badge(f"超授信 {counts.get('over_credit_count', 0)}", color="purple").props("outline")
+                                ui.separator()
+                                if not items:
+                                    with ui.column().classes("w-full items-center py-6 gap-1"):
+                                        ui.icon("verified", color="positive", size="32px")
+                                        ui.label("全部待办已清空").classes("text-sm font-semibold")
+                                        ui.label("当前账套无待审客户票据、未回工单、对账异议或逾期催收预警。").classes("text-xs text-grey-6")
+                                else:
+                                    for it in items:
+                                        sev_col = {"negative": "negative", "warning": "orange", "info": "blue"}.get(it.get("severity"), "primary")
+                                        def _jump(_e=None, pg=it["page"], st=it["subtab"]):
+                                            if getattr(state, "_hub_tabs", None) is None:
+                                                state._hub_tabs = {}
+                                            state._hub_tabs[pg] = st
+                                            dlg.close()
+                                            navigate(pg)
+                                        with ui.row().classes("w-full items-center justify-between p-2.5 rounded border cursor-pointer hover:bg-grey-1").style("border-color:#E2E8F0").on("click", _jump):
+                                            with ui.column().classes("gap-0 flex-1"):
+                                                ui.label(it["title"]).classes("text-sm font-semibold")
+                                                ui.label(it["detail"]).classes("text-xs text-grey-6")
+                                            ui.badge("去处理 →", color=sev_col).props("outline")
+                            with ui.card_section().classes("row justify-between items-center pt-0"):
+                                with ui.row().classes("gap-1"):
+                                    def _go_aging():
+                                        if getattr(state, "_hub_tabs", None) is None:
+                                            state._hub_tabs = {}
+                                        state._hub_tabs["counterparties"] = "aging"
+                                        dlg.close()
+                                        navigate("counterparties")
+                                    def _go_portal_tab():
+                                        if getattr(state, "_hub_tabs", None) is None:
+                                            state._hub_tabs = {}
+                                        state._hub_tabs["counterparties"] = "portal"
+                                        dlg.close()
+                                        navigate("counterparties")
+                                    ui.button("账龄与催收", on_click=_go_aging).props("flat dense no-caps size=sm color=primary")
+                                    ui.button("客户门户协同", on_click=_go_portal_tab).props("flat dense no-caps size=sm color=primary")
+                                ui.button("关闭", on_click=_close_dlg).props("flat dense no-caps")
+                        dlg.open()
+
                     with ui.element("div").classes("header-notif-wrapper"):
-                        ui.icon("notifications").classes("header-notif-icon")
-                        with ui.element("div").classes("header-notif-dot"):
-                            pass
+                        ui.button(icon="notifications", color=None, on_click=_open_notif_center) \
+                            .props("flat dense round").classes("header-icon-btn").tooltip("实时待办与催收提醒中心")
+                        if _notif_cnt > 0:
+                            lbl_cnt = "99+" if _notif_cnt > 99 else str(_notif_cnt)
+                            ui.badge(lbl_cnt, color="negative").props("floating rounded").classes("text-[10px]")
                     with ui.row(wrap=False).classes("items-center").style("gap: 8px;"):
                         _username = state.current_user.get('username', '') if state.current_user else ''
                         first_letter = _username[0].upper() if _username else "U"
@@ -617,7 +710,14 @@ def render_header():
                             ui.label(first_letter)
                         with ui.column().classes("gap-0 leading-tight"):
                             ui.label(_username).classes("header-username")
-                            role_text = "管理员" if (state.current_user or {}).get('role') == 'admin' else "操作员"
+                            _r_code = (state.current_user or {}).get("role")
+                            role_text = {
+                                "admin": "平台管理员",
+                                "tenant_admin": "企业管理员",
+                                "accountant": "会计",
+                                "reviewer": "复核员",
+                                "poster": "记账员",
+                            }.get(_r_code, "操作员")
                             ui.label(role_text).classes("header-role")
                     ui.button(icon="biotech", color=None, on_click=lambda: ui.run_javascript("window.swarmHud&&window.swarmHud.toggle()")) \
                         .props("flat dense round").classes("header-icon-btn").props('id=swarmHudToggleBtn').tooltip("Swarm 布局体检 (Ctrl+Shift+D)")

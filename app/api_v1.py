@@ -1,7 +1,7 @@
 """标准 REST API v1 — 认证、往来单位主档与应收应付（AR/AP）业财闭环"""
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -9,17 +9,24 @@ from app.security import (
     ACCESS_TOKEN_TTL,
     LEGACY_COOKIE_NAME,
     SESSION_COOKIE_NAME,
+    _verify_live_claims,
     create_access_token,
     create_refresh_token,
     decode_jwt,
     enforce_ledger_access,
     enforce_permission,
+    get_client_ip,
+    is_secure_request,
+    login_rate_limiter,
     require_api_user,
+    revoke_request_tokens,
     sign_session_cookie,
 )
 from app.services.arap_service import ArApService
 from app.services.auth_service import AuthService
 from app.services.counterparty_service import CounterpartyService
+from app.services.idempotency_service import IdempotencyService
+from app.services.invoice_service import InvoiceService
 from app.services.ledger_service import LedgerService
 
 
@@ -87,6 +94,29 @@ class BillCreate(BaseModel):
     ar_ap_subject_code: str = Field(default="", max_length=32)
     summary: str = Field(default="", max_length=500)
     description: str = Field(default="", max_length=500)
+    portal_visible: bool = True
+
+
+class BillVisibilityRequest(BaseModel):
+    ledger_id: Optional[int] = Field(default=None, gt=0)
+    portal_visible: bool
+
+
+class InvoiceCreateV1(BaseModel):
+    ledger_id: int = Field(..., gt=0)
+    invoice_type: str = Field(..., pattern="^(input|output)$")
+    invoice_no: str = Field(..., min_length=1, max_length=64)
+    invoice_code: str = Field(default="", max_length=64)
+    invoice_date: str = Field(..., min_length=8, max_length=20)
+    seller_name: str = Field(default="", max_length=200)
+    seller_tax_no: str = Field(default="", max_length=64)
+    buyer_name: str = Field(default="", max_length=200)
+    buyer_tax_no: str = Field(default="", max_length=64)
+    total_amount: float = Field(..., gt=0)
+    tax_amount: float = Field(default=0.0, ge=0)
+    total_with_tax: Optional[float] = Field(default=None, gt=0)
+    remark: str = Field(default="", max_length=500)
+    counterparty_id: Optional[int] = Field(default=None, gt=0)
 
 
 class BillConfirmRequest(BaseModel):
@@ -145,11 +175,18 @@ router = APIRouter(prefix="/api/v1", tags=["Customer & AR/AP Backend v1"])
 
 # 1) 认证接口
 @router.post("/auth/login")
-async def api_v1_login(body: LoginRequest):
-    user = AuthService.authenticate(body.username.strip(), body.password)
-    if not user:
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
+async def api_v1_login(body: LoginRequest, request: Request):
+    uname = body.username.strip()
+    ip = get_client_ip(request)
+    login_rate_limiter.check_allowed(ip, uname)
 
+    user = AuthService.authenticate(uname, body.password)
+    if not user:
+        left = login_rate_limiter.record_failure(ip, uname)
+        hint = f"（还可重试 {left} 次）" if left > 0 else "（账号已临时锁定）"
+        raise HTTPException(status_code=401, detail=f"用户名或密码错误{hint}")
+
+    login_rate_limiter.record_success(ip, uname)
     access_token = create_access_token(user)
     refresh_token = create_refresh_token(user)
     sess_token = sign_session_cookie(user)
@@ -175,6 +212,7 @@ async def api_v1_login(body: LoginRequest):
         max_age=86400,
         path="/",
         httponly=True,
+        secure=is_secure_request(request),
         samesite="lax",
     )
     return resp
@@ -186,6 +224,7 @@ async def api_v1_refresh(body: RefreshRequest):
         claims = decode_jwt(body.refresh_token, expected_type="refresh")
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc))
+    _verify_live_claims(claims)
 
     uid = claims.get("id")
     fresh_user = AuthService.get_by_id(uid) if uid else None
@@ -200,6 +239,7 @@ async def api_v1_refresh(body: RefreshRequest):
             "role": claims.get("role", "viewer"),
             "ledger_id": claims.get("ledger_id"),
             "counterparty_id": claims.get("counterparty_id"),
+            "token_version": claims.get("tv", 1),
         }
 
     new_access = create_access_token(user_payload)
@@ -212,8 +252,9 @@ async def api_v1_refresh(body: RefreshRequest):
 
 
 @router.post("/auth/logout")
-async def api_v1_logout():
-    resp = JSONResponse({"success": True, "message": "已退出登录"})
+async def api_v1_logout(request: Request):
+    revoked = revoke_request_tokens(request, reason="logout")
+    resp = JSONResponse({"success": True, "message": "已退出登录", "revoked_tokens": revoked})
     resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
     return resp
@@ -334,17 +375,28 @@ async def api_v1_list_bills(
 @router.post("/arap/bills")
 async def api_v1_create_bill(
     body: BillCreate,
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: dict = Depends(require_api_user),
 ):
     lid = _resolve_ledger_id(user, None, body.ledger_id)
     enforce_permission(user, "manage_arap")
+    scope = f"POST:/api/v1/arap/bills:L{lid}"
+    req_dict = body.model_dump()
+    try:
+        replay = IdempotencyService.check_replay(scope, idempotency_key_header, req_dict)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if replay is not None:
+        return JSONResponse(replay["body"], status_code=replay["status_code"])
     try:
         payload = body.model_dump(exclude={"ledger_id", "description"})
         if not payload.get("summary") and body.description:
             payload["summary"] = body.description
         payload["created_by"] = user.get("id")
         bill = ArApService.create_bill(lid, **payload)
-        return {"success": True, "data": bill}
+        resp_body = {"success": True, "data": bill, "idempotent_replay": False}
+        IdempotencyService.save_response(lid, scope, idempotency_key_header, req_dict, resp_body, 200)
+        return resp_body
     except Exception as exc:
         raise _map_domain_error(exc)
 
@@ -368,6 +420,7 @@ async def api_v1_confirm_bill(
     bill_id: int,
     body: Optional[BillConfirmRequest] = None,
     ledger_id: Optional[int] = Query(default=None, gt=0),
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: dict = Depends(require_api_user),
 ):
     req = body or BillConfirmRequest()
@@ -375,6 +428,14 @@ async def api_v1_confirm_bill(
     enforce_permission(user, "manage_arap")
     if req.direct_post:
         enforce_permission(user, "post_voucher")
+    scope = f"POST:/api/v1/arap/bills/{bill_id}/confirm:L{lid}"
+    req_dict = req.model_dump()
+    try:
+        replay = IdempotencyService.check_replay(scope, idempotency_key_header, req_dict)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if replay is not None:
+        return JSONResponse(replay["body"], status_code=replay["status_code"])
     try:
         bill = ArApService.confirm_bill(
             lid,
@@ -383,7 +444,9 @@ async def api_v1_confirm_bill(
             direct_post=req.direct_post,
             user_id=user.get("id"),
         )
-        return {"success": True, "data": bill}
+        resp_body = {"success": True, "data": bill, "idempotent_replay": False}
+        IdempotencyService.save_response(lid, scope, idempotency_key_header, req_dict, resp_body, 200)
+        return resp_body
     except Exception as exc:
         raise _map_domain_error(exc)
 
@@ -437,6 +500,63 @@ async def api_v1_void_bill(
         raise _map_domain_error(exc)
 
 
+@router.post("/arap/bills/{bill_id}/visibility")
+async def api_v1_bill_visibility(
+    bill_id: int,
+    body: BillVisibilityRequest,
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
+    enforce_permission(user, "manage_arap")
+    try:
+        bill = ArApService.set_portal_visibility(lid, bill_id, body.portal_visible)
+        return {"success": True, "data": bill}
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+@router.post("/invoices")
+async def api_v1_create_invoice(
+    body: InvoiceCreateV1,
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    user: dict = Depends(require_api_user),
+):
+    lid = _resolve_ledger_id(user, None, body.ledger_id)
+    enforce_permission(user, "manage_invoice")
+    scope = f"POST:/api/v1/invoices:L{lid}"
+    req_dict = body.model_dump()
+    try:
+        replay = IdempotencyService.check_replay(scope, idempotency_key_header, req_dict)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if replay is not None:
+        return JSONResponse(replay["body"], status_code=replay["status_code"])
+    try:
+        tot = body.total_with_tax if body.total_with_tax is not None else round(body.total_amount + body.tax_amount, 2)
+        inv = InvoiceService.create(
+            lid,
+            invoice_type=body.invoice_type,
+            invoice_no=body.invoice_no.strip(),
+            invoice_code=body.invoice_code.strip(),
+            invoice_date=body.invoice_date.strip(),
+            seller_name=body.seller_name.strip(),
+            seller_tax_no=body.seller_tax_no.strip(),
+            buyer_name=body.buyer_name.strip(),
+            buyer_tax_no=body.buyer_tax_no.strip(),
+            total_amount=body.total_amount,
+            tax_amount=body.tax_amount,
+            total_with_tax=tot,
+            remark=body.remark.strip(),
+            counterparty_id=body.counterparty_id,
+        )
+        resp_body = {"success": True, "data": inv, "idempotent_replay": False}
+        IdempotencyService.save_response(lid, scope, idempotency_key_header, req_dict, resp_body, 200)
+        return resp_body
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
 @router.get("/arap/aging")
 async def api_v1_aging_report(
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -474,7 +594,9 @@ async def api_v1_statement(
 
 
 def register_api_v1(app) -> None:
-    """将 /api/v1/* 及二期 /api/v1/portal/* 路由挂载至 FastAPI / NiceGUI 应用。"""
+    """将 /api/v1/*、二期 /api/v1/portal/* 及注册/短信 API 挂载至 FastAPI / NiceGUI 应用。"""
     app.include_router(router)
     from app.api_portal import register_api_portal
     register_api_portal(app)
+    from app.api_registration import register_api_registration
+    register_api_registration(app)

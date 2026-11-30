@@ -74,6 +74,10 @@ class ArApService:
         return run_async(_arap_repo.void_bill(ledger_id, bill_id))
 
     @staticmethod
+    def set_portal_visibility(ledger_id: int, bill_id: int, visible: bool):
+        return run_async(_arap_repo.set_portal_visibility(ledger_id, bill_id, visible))
+
+    @staticmethod
     def get_aging_report(ledger_id: int, bill_type: str = "receivable", as_of_date: Optional[str] = None):
         return run_async(_arap_repo.get_aging_report(ledger_id, bill_type=bill_type, as_of_date=as_of_date))
 

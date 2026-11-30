@@ -1,0 +1,314 @@
+"""用户注册与短信验证码 REST API（SaaS 多租户公开注册 + 客户门户邀请码注册 + 自主申请待审绑定）"""
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from app.security import (
+    ACCESS_TOKEN_TTL,
+    PORTAL_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    create_access_token,
+    create_refresh_token,
+    enforce_ledger_access,
+    enforce_permission,
+    get_client_ip,
+    is_secure_request,
+    require_api_user,
+    sign_portal_cookie,
+    sign_session_cookie,
+)
+from app.services.registration_service import RegistrationService
+from app.services.sms_service import SmsService
+
+reg_router = APIRouter(prefix="/api/v1", tags=["Registration & SMS v1"])
+
+
+# ── Pydantic v2 请求契约 ──
+
+class SmsSendRequest(BaseModel):
+    phone: str = Field(..., min_length=11, max_length=20)
+    purpose: str = Field(..., pattern="^(saas_register|portal_invite|portal_apply)$")
+
+
+class SaasRegisterRequest(BaseModel):
+    company_name: str = Field(..., min_length=2, max_length=200)
+    username: str = Field(..., min_length=3, max_length=40)
+    password: str = Field(..., min_length=8, max_length=128)
+    phone: str = Field(..., min_length=11, max_length=20)
+    sms_code: str = Field(..., min_length=6, max_length=6)
+    accounting_standard: str = Field(default="small_business", pattern="^(small_business|enterprise)$")
+    display_name: str = Field(default="", max_length=100)
+
+
+class PortalInviteCreateRequest(BaseModel):
+    ledger_id: Optional[int] = Field(default=None, gt=0)
+    counterparty_id: Optional[int] = Field(default=None, gt=0)
+    expire_days: int = Field(default=7, ge=1, le=90)
+    max_uses: int = Field(default=1, ge=1, le=50)
+    note: str = Field(default="", max_length=200)
+
+
+class PortalInviteRegisterRequest(BaseModel):
+    invite_code: str = Field(..., min_length=4, max_length=40)
+    username: str = Field(..., min_length=3, max_length=40)
+    password: str = Field(..., min_length=8, max_length=128)
+    phone: str = Field(..., min_length=11, max_length=20)
+    sms_code: str = Field(..., min_length=6, max_length=6)
+    display_name: str = Field(default="", max_length=100)
+
+
+class PortalApplyRequest(BaseModel):
+    company_name: str = Field(..., min_length=2, max_length=200)
+    tax_no: str = Field(default="", max_length=64)
+    contact_name: str = Field(default="", max_length=100)
+    phone: str = Field(..., min_length=11, max_length=20)
+    sms_code: str = Field(..., min_length=6, max_length=6)
+    desired_username: str = Field(..., min_length=3, max_length=40)
+    password: str = Field(..., min_length=8, max_length=128)
+    ledger_id: Optional[int] = Field(default=None, gt=0)
+
+
+class PortalApplicationReviewRequest(BaseModel):
+    ledger_id: Optional[int] = Field(default=None, gt=0)
+    action: str = Field(..., pattern="^(approve|reject)$")
+    counterparty_id: Optional[int] = Field(default=None, gt=0)
+    auto_create_counterparty: bool = False
+    review_note: str = Field(default="", max_length=500)
+
+
+def _map_err(exc: Exception) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
+    if isinstance(exc, (FileNotFoundError, LookupError)):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, PermissionError):
+        return HTTPException(status_code=429 if "频繁" in str(exc) else 403, detail=str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    return HTTPException(status_code=500, detail=f"注册服务异常: {exc}")
+
+
+# ── 1) 短信验证码发送（公开接口，60s 同号冷却防刷） ──
+
+@reg_router.post("/auth/sms/send")
+async def api_v1_sms_send(body: SmsSendRequest, request: Request):
+    try:
+        res = SmsService.send_code(body.phone, body.purpose, client_ip=get_client_ip(request))
+        return {"success": True, "data": res}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+# ── 2) SaaS 多租户企业公开注册（自动新建隔离账套 + tenant_admin + 直接登录） ──
+
+@reg_router.post("/auth/register")
+async def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
+    try:
+        res = RegistrationService.register_saas_enterprise(
+            company_name=body.company_name,
+            username=body.username,
+            password=body.password,
+            phone=body.phone,
+            sms_code=body.sms_code,
+            accounting_standard=body.accounting_standard,
+            display_name=body.display_name,
+        )
+        user = res["user"]
+        access = create_access_token(user)
+        refresh = create_refresh_token(user)
+        sess_tok = sign_session_cookie(user)
+        resp = JSONResponse({
+            "success": True,
+            "access_token": access,
+            "refresh_token": refresh,
+            "token_type": "bearer",
+            "expires_in": ACCESS_TOKEN_TTL,
+            "user": user,
+            "ledger": res["ledger"],
+        })
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=sess_tok,
+            max_age=86400,
+            path="/",
+            httponly=True,
+            secure=is_secure_request(request),
+            samesite="lax",
+        )
+        return resp
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+# ── 3) 客户门户邀请码校验 & 凭邀请码自助设密注册 ──
+
+@reg_router.get("/portal/invites/verify/{code}")
+async def api_v1_verify_invite(code: str):
+    try:
+        info = RegistrationService.inspect_portal_invite(code)
+        return {"success": True, "data": info}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+@reg_router.post("/portal/auth/register-invite")
+async def api_v1_register_via_invite(body: PortalInviteRegisterRequest, request: Request):
+    try:
+        user = RegistrationService.register_via_portal_invite(
+            invite_code=body.invite_code,
+            username=body.username,
+            password=body.password,
+            phone=body.phone,
+            sms_code=body.sms_code,
+            display_name=body.display_name,
+        )
+        access = create_access_token(user)
+        refresh = create_refresh_token(user)
+        portal_tok = sign_portal_cookie(user)
+        resp = JSONResponse({
+            "success": True,
+            "access_token": access,
+            "refresh_token": refresh,
+            "token_type": "bearer",
+            "expires_in": ACCESS_TOKEN_TTL,
+            "user": user,
+        })
+        resp.set_cookie(
+            key=PORTAL_COOKIE_NAME,
+            value=portal_tok,
+            max_age=86400,
+            path="/",
+            httponly=True,
+            secure=is_secure_request(request),
+            samesite="lax",
+        )
+        return resp
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+# ── 4) 客户门户自主提交申请（待会计审批） ──
+
+@reg_router.post("/portal/auth/apply")
+async def api_v1_portal_apply(body: PortalApplyRequest):
+    try:
+        req = RegistrationService.submit_portal_application(
+            company_name=body.company_name,
+            contact_name=body.contact_name,
+            phone=body.phone,
+            sms_code=body.sms_code,
+            desired_username=body.desired_username,
+            password=body.password,
+            tax_no=body.tax_no,
+            ledger_id=body.ledger_id,
+        )
+        return {"success": True, "data": req}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+# ── 5) 会计端：邀请码生成/列表/撤销 & 外部申请审批 ──
+
+@reg_router.get("/portal/invites")
+async def api_v1_list_invites(
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    lid = ledger_id if ledger_id is not None else user.get("ledger_id")
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "view_arap")
+    items = RegistrationService.list_portal_invites(int(lid))
+    return {"success": True, "data": items, "count": len(items)}
+
+
+@reg_router.post("/portal/invites")
+async def api_v1_create_invite(
+    body: PortalInviteCreateRequest,
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "manage_counterparty")
+    try:
+        inv = RegistrationService.create_portal_invite(
+            ledger_id=int(lid),
+            counterparty_id=body.counterparty_id,
+            expire_days=body.expire_days,
+            max_uses=body.max_uses,
+            note=body.note,
+            created_by=user.get("id"),
+        )
+        return {"success": True, "data": inv}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+@reg_router.post("/portal/invites/{invite_id}/revoke")
+async def api_v1_revoke_invite(
+    invite_id: int,
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    lid = ledger_id if ledger_id is not None else user.get("ledger_id")
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "manage_counterparty")
+    try:
+        res = RegistrationService.revoke_portal_invite(int(lid), invite_id)
+        return {"success": True, "data": res}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+@reg_router.get("/portal/registrations")
+async def api_v1_list_registrations(
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    status: Optional[str] = Query(default=None),
+    user: dict = Depends(require_api_user),
+):
+    lid = ledger_id if ledger_id is not None else user.get("ledger_id")
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "view_arap")
+    items = RegistrationService.list_portal_applications(int(lid), status=status)
+    return {"success": True, "data": items, "count": len(items)}
+
+
+@reg_router.post("/portal/registrations/{request_id}/review")
+async def api_v1_review_registration(
+    request_id: int,
+    body: PortalApplicationReviewRequest,
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "manage_counterparty")
+    try:
+        res = RegistrationService.review_portal_application(
+            ledger_id=int(lid),
+            request_id=request_id,
+            action=body.action,
+            reviewer_id=user.get("id"),
+            counterparty_id=body.counterparty_id,
+            auto_create_counterparty=body.auto_create_counterparty,
+            review_note=body.review_note,
+        )
+        return {"success": True, "data": res}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+def register_api_registration(app) -> None:
+    app.include_router(reg_router)

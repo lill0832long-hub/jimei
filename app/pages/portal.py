@@ -23,6 +23,8 @@ from app.services import (
     CounterpartyService,
     LedgerService,
     PortalService,
+    RegistrationService,
+    SmsService,
 )
 
 _DOC_CAT_LABELS = {
@@ -150,6 +152,31 @@ def render_portal_page():
             "window.location.href='/portal';"
         )
 
+    def _open_change_pwd():
+        dlg = ui.dialog()
+        with dlg, ui.card().classes("w-[420px] max-w-full"):
+            with ui.card_section():
+                ui.label("修改登录密码").classes("text-base font-bold")
+                ui.label("修改成功后下次登录请使用新密码。").classes("text-xs").style("color:var(--p-muted)")
+            with ui.card_section().classes("gap-2.5 pt-0"):
+                old_p = ui.input("当前原密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
+                new_p = ui.input("新密码（至少 6 位）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
+                cfm_p = ui.input("确认新密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
+            def _do_chg():
+                if (new_p.value or "") != (cfm_p.value or ""):
+                    _toast("两次输入的新密码不一致", "warning")
+                    return
+                try:
+                    PortalService.change_own_password(int(puser["id"]), old_p.value or "", new_p.value or "")
+                    _toast("登录密码已修改成功！", "success")
+                    dlg.close()
+                except Exception as exc:
+                    _toast(str(exc), "error")
+            with ui.card_section().classes("row justify-end gap-2 pt-0"):
+                ui.button("取消", on_click=dlg.close).props("flat no-caps")
+                ui.button("确认修改", color="primary", on_click=_do_chg).props("no-caps")
+        dlg.open()
+
     # ── 顶部固定栏 ──
     with ui.element("header").classes("portal-topbar w-full"):
         with ui.element("div").classes("portal-topbar-inner"):
@@ -162,6 +189,7 @@ def render_portal_page():
             with ui.row().classes("items-center gap-1.5 no-wrap"):
                 if puser.get("role") == "admin":
                     ui.button("返回会计端", icon="arrow_back", on_click=lambda: ui.navigate.to("/")).props("flat dense no-caps size=sm color=grey-8")
+                ui.button("改密", icon="vpn_key", on_click=_open_change_pwd).props("flat dense no-caps size=sm color=grey-8")
                 ui.button("退出", icon="logout", on_click=_do_logout).props("flat dense no-caps size=sm color=negative")
 
     # ── 主内容区 ──
@@ -206,42 +234,179 @@ def render_portal_page():
 
 
 def _render_portal_login():
-    with ui.column().classes("w-full min-h-screen items-center justify-center px-4"):
-        with ui.card().classes("w-full max-w-[400px] p-6 portal-card"):
+    from app.security import get_client_ip, login_rate_limiter
+
+    # 自动识别 /portal?invite=INV-XXXX-XXXX 邀请链接参数
+    init_invite = ""
+    try:
+        qp = getattr(getattr(context.client, "request", None), "query_params", None)
+        if qp:
+            init_invite = (qp.get("invite") or "").strip().upper()
+    except Exception:
+        init_invite = ""
+
+    default_tab = "invite" if init_invite else "login"
+
+    with ui.column().classes("w-full min-h-screen items-center justify-center px-4 py-6"):
+        with ui.card().classes("w-full max-w-[440px] p-5 portal-card"):
             with ui.row().classes("items-center gap-2.5 mb-1"):
                 ui.html('<span class="portal-brand-dot">N</span>', sanitize=False)
                 ui.label("Nivo 客户自助门户").classes("text-lg font-bold")
-            ui.label("传票进度追踪 · 经营与纳税简报 · 在线对账签认 · 专属会计沟通").classes("text-xs mb-5").style("color:var(--p-muted)")
+            ui.label("传票进度追踪 · 经营与纳税简报 · 在线对账签认 · 专属会计沟通").classes("text-xs mb-3").style("color:var(--p-muted)")
 
-            uname = ui.input("客户登录账号", placeholder="请输入专属会计开通的账号").props("outlined dense").classes("w-full mb-3")
-            pwd = ui.input("密码", password=True, password_toggle_button=True, placeholder="请输入密码").props("outlined dense").classes("w-full mb-4")
+            with ui.tabs(value=default_tab).classes("w-full border-b mb-3").style("border-color:var(--p-border)") as auth_tabs:
+                ui.tab("login", label="账号登录").props("no-caps")
+                ui.tab("invite", label="邀请码注册").props("no-caps")
+                ui.tab("apply", label="申请开通").props("no-caps")
 
-            def _submit():
-                u = (uname.value or "").strip()
-                p = pwd.value or ""
-                if not u or not p:
-                    _toast("请输入账号和密码", "warning")
-                    return
-                user = AuthService.authenticate(u, p)
-                if not user:
-                    _toast("账号或密码错误，请核对后重试", "error")
-                    return
-                if user.get("role") not in ("client_portal", "admin"):
-                    _toast("内部财务账号请从主工作台登录", "warning")
-                    return
-                if user.get("role") == "client_portal" and not user.get("ledger_id"):
-                    _toast("该门户账号未绑定账套，请联系专属会计", "error")
-                    return
-                tok = sign_portal_cookie(user, ttl_seconds=86400)
-                ui.run_javascript(
-                    f"var tok={_json.dumps(tok)};"
-                    f"document.cookie='{PORTAL_COOKIE_NAME}='+tok+';path=/;max-age=86400;SameSite=Lax';"
-                    "window.location.href='/portal';"
-                )
+            with ui.tab_panels(auth_tabs, value=default_tab).classes("w-full bg-transparent"):
+                # 1) 账号登录
+                with ui.tab_panel("login").classes("p-0"):
+                    uname = ui.input("客户登录账号", placeholder="请输入专属会计开通或自注册的账号").props("outlined dense").classes("w-full mb-3")
+                    pwd = ui.input("密码", password=True, password_toggle_button=True, placeholder="请输入密码").props("outlined dense").classes("w-full mb-4")
 
-            uname.on("keydown.enter", _submit)
-            pwd.on("keydown.enter", _submit)
-            ui.button("登录客户门户", color="primary", on_click=_submit).props("unelevated no-caps").classes("w-full")
+                    def _submit():
+                        from fastapi import HTTPException
+                        u = (uname.value or "").strip()
+                        p = pwd.value or ""
+                        if not u or not p:
+                            _toast("请输入账号和密码", "warning")
+                            return
+                        req = getattr(getattr(context, "client", None), "request", None)
+                        ip = get_client_ip(req)
+                        try:
+                            login_rate_limiter.check_allowed(ip, u)
+                        except HTTPException as exc:
+                            _toast(str(exc.detail), "error")
+                            return
+                        user = AuthService.authenticate(u, p)
+                        if not user:
+                            left = login_rate_limiter.record_failure(ip, u)
+                            hint = f"（还可重试 {left} 次）" if left > 0 else "（账号已临时锁定）"
+                            _toast(f"账号或密码错误{hint}", "error")
+                            return
+                        if user.get("role") not in ("client_portal", "admin"):
+                            _toast("内部财务账号请从主工作台登录", "warning")
+                            return
+                        if user.get("role") == "client_portal" and not user.get("ledger_id"):
+                            _toast("该门户账号未绑定账套，请联系专属会计", "error")
+                            return
+                        login_rate_limiter.record_success(ip, u)
+                        tok = sign_portal_cookie(user, ttl_seconds=86400)
+                        ui.run_javascript(
+                            f"var tok={_json.dumps(tok)};"
+                            "var sec=(location.protocol==='https:')?';Secure':'';"
+                            f"document.cookie='{PORTAL_COOKIE_NAME}='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
+                            "window.location.href='/portal';"
+                        )
+
+                    uname.on("keydown.enter", _submit)
+                    pwd.on("keydown.enter", _submit)
+                    ui.button("登录客户门户", color="primary", on_click=_submit).props("unelevated no-caps").classes("w-full")
+
+                # 2) 邀请码自助设密注册
+                with ui.tab_panel("invite").classes("p-0 gap-2.5"):
+                    inv_info_lbl = ui.label("").classes("text-xs font-medium mb-1")
+                    inv_code_inp = ui.input("专属邀请码 *", value=init_invite, placeholder="例如：INV-A1B2-C3D4").props("outlined dense").classes("w-full mb-2")
+
+                    def _check_invite(_e=None):
+                        c = (inv_code_inp.value or "").strip()
+                        if not c:
+                            inv_info_lbl.text = ""
+                            return
+                        try:
+                            info = RegistrationService.inspect_portal_invite(c)
+                            inv_info_lbl.text = f"✓ 已校验：{info['ledger_name']} · {info['counterparty_name']}（有效至 {info['expires_at'][:16]}）"
+                            inv_info_lbl.style("color:#0F766E")
+                        except Exception as exc:
+                            inv_info_lbl.text = f"✗ {exc}"
+                            inv_info_lbl.style("color:#C8102E")
+
+                    if init_invite:
+                        _check_invite()
+                    inv_code_inp.on("blur", _check_invite)
+
+                    with ui.row().classes("w-full gap-2 items-center mb-2"):
+                        inv_phone = ui.input("手机号（11位）*").props("outlined dense").classes("flex-1")
+                        def _send_inv_sms():
+                            try:
+                                req = getattr(getattr(context, "client", None), "request", None)
+                                res = SmsService.send_code(inv_phone.value or "", "portal_invite", client_ip=get_client_ip(req))
+                                dbg = res.get("debug_code")
+                                _toast(f"验证码已发送（模拟验证码：{dbg}）" if dbg else "验证码已发送", "success")
+                            except Exception as exc:
+                                _toast(str(exc), "error")
+                        ui.button("获取验证码", color="primary", on_click=_send_inv_sms).props("dense outline no-caps")
+
+                    inv_sms = ui.input("短信验证码（6位）*").props("outlined dense").classes("w-full mb-2")
+                    inv_user = ui.input("设置登录账号 *", placeholder="3-40 位字母、数字或下划线").props("outlined dense").classes("w-full mb-2")
+                    inv_pwd = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full mb-2")
+                    inv_pwd2 = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("w-full mb-3")
+
+                    def _submit_invite():
+                        if (inv_pwd.value or "") != (inv_pwd2.value or ""):
+                            _toast("两次输入的密码不一致", "warning")
+                            return
+                        try:
+                            user = RegistrationService.register_via_portal_invite(
+                                invite_code=(inv_code_inp.value or "").strip(),
+                                username=(inv_user.value or "").strip(),
+                                password=inv_pwd.value or "",
+                                phone=(inv_phone.value or "").strip(),
+                                sms_code=(inv_sms.value or "").strip(),
+                            )
+                            tok = sign_portal_cookie(user, ttl_seconds=86400)
+                            _toast("邀请注册成功，正在进入客户门户…", "success")
+                            ui.run_javascript(
+                                f"var tok={_json.dumps(tok)};"
+                                "var sec=(location.protocol==='https:')?';Secure':'';"
+                                f"document.cookie='{PORTAL_COOKIE_NAME}='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
+                                "window.location.href='/portal';"
+                            )
+                        except Exception as exc:
+                            _toast(str(exc), "error")
+
+                    ui.button("完成注册并进入门户", color="primary", on_click=_submit_invite).props("unelevated no-caps").classes("w-full")
+
+                # 3) 自主申请开通（待专属会计审批绑定）
+                with ui.tab_panel("apply").classes("p-0"):
+                    ui.label("没有邀请码？填写企业信息提交申请，专属会计核对税号并审批通过后即可登录。").classes("text-[11px] mb-2").style("color:var(--p-muted)")
+                    ap_comp = ui.input("企业名称 *").props("outlined dense").classes("w-full mb-2")
+                    with ui.row().classes("w-full gap-2 mb-2"):
+                        ap_tax = ui.input("纳税人识别号（税号）").props("outlined dense").classes("flex-1")
+                        ap_contact = ui.input("联系人姓名").props("outlined dense").classes("w-32")
+                    with ui.row().classes("w-full gap-2 items-center mb-2"):
+                        ap_phone = ui.input("手机号（11位）*").props("outlined dense").classes("flex-1")
+                        def _send_ap_sms():
+                            try:
+                                req = getattr(getattr(context, "client", None), "request", None)
+                                res = SmsService.send_code(ap_phone.value or "", "portal_apply", client_ip=get_client_ip(req))
+                                dbg = res.get("debug_code")
+                                _toast(f"验证码已发送（模拟验证码：{dbg}）" if dbg else "验证码已发送", "success")
+                            except Exception as exc:
+                                _toast(str(exc), "error")
+                        ui.button("获取验证码", color="primary", on_click=_send_ap_sms).props("dense outline no-caps")
+                    ap_sms = ui.input("短信验证码（6位）*").props("outlined dense").classes("w-full mb-2")
+                    ap_user = ui.input("期望登录账号 *", placeholder="3-40 位字母、数字或下划线").props("outlined dense").classes("w-full mb-2")
+                    ap_pwd = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full mb-3")
+
+                    def _submit_apply():
+                        try:
+                            RegistrationService.submit_portal_application(
+                                company_name=(ap_comp.value or "").strip(),
+                                tax_no=(ap_tax.value or "").strip(),
+                                contact_name=(ap_contact.value or "").strip(),
+                                phone=(ap_phone.value or "").strip(),
+                                sms_code=(ap_sms.value or "").strip(),
+                                desired_username=(ap_user.value or "").strip(),
+                                password=ap_pwd.value or "",
+                            )
+                            _toast("申请已提交！请等待专属会计审核通过后登录", "success")
+                            auth_tabs.value = "login"
+                        except Exception as exc:
+                            _toast(str(exc), "error")
+
+                    ui.button("提交开通申请", color="primary", on_click=_submit_apply).props("unelevated no-caps").classes("w-full")
 
             ui.separator().classes("my-4")
             with ui.row().classes("w-full items-center justify-between text-xs").style("color:var(--p-muted)"):
@@ -686,28 +851,67 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                 with ui.element("div").classes(cls):
                                     ui.label(f"{m.get('sender_name') or role_tag}（{role_tag}） · {m.get('created_at', '')[:16]}").classes("text-[11px] font-medium mb-1").style("color:var(--p-muted)")
                                     ui.label(m["body"]).classes("text-sm whitespace-pre-wrap")
+                                    if m.get("attachment_path"):
+                                        att_lbl = m.get("attachment_name") or "查看附件"
+                                        ui.link(
+                                            f"📎 {att_lbl}",
+                                            f"/api/v1/portal/messages/{m['id']}/attachment",
+                                            new_tab=True,
+                                        ).classes("text-xs text-primary font-medium mt-1 inline-block")
 
                         if detail["status"] != "closed":
-                            with ui.row().classes("w-full items-end gap-2"):
-                                reply_inp = ui.input(placeholder="输入补充说明或回复...").props("outlined dense").classes("flex-1")
-                                def _send_reply(tid=detail["id"]):
-                                    txt = (reply_inp.value or "").strip()
-                                    if not txt:
-                                        return
+                            with ui.column().classes("w-full gap-2"):
+                                with ui.row().classes("w-full items-end gap-2"):
+                                    reply_inp = ui.input(placeholder="输入补充说明或回复...").props("outlined dense").classes("flex-1")
+                                    def _send_reply(tid=detail["id"]):
+                                        txt = (reply_inp.value or "").strip()
+                                        if not txt:
+                                            return
+                                        try:
+                                            PortalService.post_message(
+                                                ledger_id=ledger_id,
+                                                ticket_id=tid,
+                                                body=txt,
+                                                sender_id=puser.get("id"),
+                                                sender_name=puser.get("username") or "",
+                                                sender_role=puser.get("role") or "client_portal",
+                                                counterparty_id=cp_id,
+                                            )
+                                            _render_body()
+                                        except Exception as exc:
+                                            _toast(str(exc), "error")
+                                    reply_inp.on("keydown.enter", _send_reply)
+                                    ui.button("发送", color="primary", icon="send", on_click=_send_reply).props("dense unelevated no-caps")
+
+                                async def _upload_msg_file(event, tid=detail["id"]):
                                     try:
-                                        PortalService.post_message(
+                                        fobj = getattr(event, "file", None)
+                                        if fobj is not None:
+                                            fname = fobj.name
+                                            raw = await fobj.read()
+                                        else:
+                                            fname = getattr(event, "name", "attachment.pdf")
+                                            raw = event.content.read()
+                                        PortalService.post_message_with_attachment(
                                             ledger_id=ledger_id,
                                             ticket_id=tid,
-                                            body=txt,
+                                            body=(reply_inp.value or "").strip(),
                                             sender_id=puser.get("id"),
                                             sender_name=puser.get("username") or "",
                                             sender_role=puser.get("role") or "client_portal",
                                             counterparty_id=cp_id,
+                                            file_name=fname,
+                                            file_bytes=raw,
                                         )
+                                        _toast(f"附件「{fname}」已发送", "success")
                                         _render_body()
                                     except Exception as exc:
                                         _toast(str(exc), "error")
-                                reply_inp.on("keydown.enter", _send_reply)
-                                ui.button("发送", color="primary", icon="send", on_click=_send_reply).props("dense unelevated no-caps")
+
+                                ui.upload(
+                                    label="📎 直接发送图片 / PDF / 表格附件（≤10MB）",
+                                    auto_upload=True,
+                                    on_upload=_upload_msg_file,
+                                ).props("accept=.jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv flat bordered dense").classes("w-full")
 
     _render_body()

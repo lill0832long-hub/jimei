@@ -1,8 +1,8 @@
 """二期外部客户自助门户 REST API（/api/v1/portal/*）— 严守 client_portal 行级隔离与会计协同鉴权"""
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from app.security import (
@@ -13,8 +13,12 @@ from app.security import (
     enforce_ledger_access,
     enforce_permission,
     enforce_portal_scope,
+    get_client_ip,
+    is_secure_request,
+    login_rate_limiter,
     require_api_user,
     require_portal_user,
+    revoke_request_tokens,
     sign_portal_cookie,
 )
 from app.services.auth_service import AuthService
@@ -83,6 +87,40 @@ class TicketStatusRequest(BaseModel):
     status: str = Field(..., pattern="^(open|in_progress|resolved|closed)$")
 
 
+class PortalPasswordResetRequest(BaseModel):
+    ledger_id: Optional[int] = Field(default=None, gt=0)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class PortalChangePasswordRequest(BaseModel):
+    old_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class DocumentConvertRequest(BaseModel):
+    ledger_id: Optional[int] = Field(default=None, gt=0)
+    mode: str = Field(..., pattern="^(voucher|invoice)$")
+    # voucher fields
+    voucher_date: Optional[str] = None
+    amount_yuan: Optional[float] = None
+    debit_code: Optional[str] = None
+    credit_code: Optional[str] = None
+    summary: str = ""
+    direct_post: bool = False
+    # invoice fields
+    invoice_type: str = "input"
+    invoice_no: Optional[str] = None
+    invoice_date: Optional[str] = None
+    total_amount: Optional[float] = None
+    tax_amount: float = 0.0
+    auto_voucher: bool = True
+
+
+class DunningRequest(BaseModel):
+    ledger_id: Optional[int] = Field(default=None, gt=0)
+    custom_note: str = Field(default="", max_length=500)
+
+
 def _map_err(exc: Exception) -> HTTPException:
     if isinstance(exc, HTTPException):
         return exc
@@ -98,15 +136,22 @@ def _map_err(exc: Exception) -> HTTPException:
 # ── 1) 门户专用登录 / 退出（独立 nivo_portal_sess Cookie，不覆盖会计端登录态） ──
 
 @portal_router.post("/auth/login")
-async def portal_login(body: PortalLoginRequest):
-    user = AuthService.authenticate(body.username.strip(), body.password)
+async def portal_login(body: PortalLoginRequest, request: Request):
+    uname = body.username.strip()
+    ip = get_client_ip(request)
+    login_rate_limiter.check_allowed(ip, uname)
+
+    user = AuthService.authenticate(uname, body.password)
     if not user:
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
+        left = login_rate_limiter.record_failure(ip, uname)
+        hint = f"（还可重试 {left} 次）" if left > 0 else "（账号已临时锁定）"
+        raise HTTPException(status_code=401, detail=f"用户名或密码错误{hint}")
     if user.get("role") not in ("client_portal", "admin"):
         raise HTTPException(status_code=403, detail="该账号非客户门户账号，请使用会计工作台登录")
     if user.get("role") == "client_portal" and not user.get("ledger_id"):
         raise HTTPException(status_code=403, detail="客户门户账号尚未绑定企业账套")
 
+    login_rate_limiter.record_success(ip, uname)
     access = create_access_token(user)
     refresh = create_refresh_token(user)
     cookie_tok = sign_portal_cookie(user)
@@ -131,16 +176,33 @@ async def portal_login(body: PortalLoginRequest):
         max_age=86400,
         path="/",
         httponly=True,
+        secure=is_secure_request(request),
         samesite="lax",
     )
     return resp
 
 
 @portal_router.post("/auth/logout")
-async def portal_logout():
-    resp = JSONResponse({"success": True, "message": "已退出客户门户"})
+async def portal_logout(request: Request):
+    revoked = revoke_request_tokens(request, reason="portal_logout")
+    resp = JSONResponse({"success": True, "message": "已退出客户门户", "revoked_tokens": revoked})
     resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
     return resp
+
+
+@portal_router.post("/auth/change-password")
+async def portal_change_own_password(
+    body: PortalChangePasswordRequest,
+    user: dict = Depends(require_portal_user),
+):
+    uid = user.get("id")
+    if not uid:
+        raise HTTPException(status_code=401, detail="无效登录态")
+    try:
+        res = PortalService.change_own_password(int(uid), body.old_password, body.new_password)
+        return {"success": True, "data": res}
+    except Exception as exc:
+        raise _map_err(exc)
 
 
 # ── 2) 门户首页简报（客户往来视角 / 企业老板月度经营与纳税预估简报） ──
@@ -218,7 +280,17 @@ async def portal_download_document(
     doc = PortalService.get_document(lid, doc_id, counterparty_id=cp_id)
     if not doc:
         raise HTTPException(status_code=404, detail="文档不存在或无权访问")
-    abs_path = StorageService.resolve_safe_path(doc.get("file_path"))
+    fp = doc.get("file_path") or ""
+    if fp.startswith("s3://"):
+        raw = StorageService.read_bytes(fp)
+        if raw is None:
+            raise HTTPException(status_code=404, detail="云端附件文件不存在")
+        return Response(
+            content=raw,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{doc["file_name"]}"'},
+        )
+    abs_path = StorageService.resolve_safe_path(fp)
     if not abs_path:
         raise HTTPException(status_code=404, detail="附件文件不存在")
     return FileResponse(abs_path, filename=doc["file_name"])
@@ -246,6 +318,50 @@ async def portal_review_document(
             linked_voucher_no=body.linked_voucher_no,
         )
         return {"success": True, "data": updated}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+@portal_router.post("/documents/{doc_id}/convert")
+async def portal_convert_document(
+    doc_id: int,
+    body: DocumentConvertRequest,
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "manage_arap")
+    if body.mode == "voucher" and body.direct_post:
+        enforce_permission(user, "post_voucher")
+    try:
+        if body.mode == "voucher":
+            res = PortalService.convert_document_to_voucher(
+                ledger_id=int(lid),
+                doc_id=doc_id,
+                voucher_date=body.voucher_date or "",
+                amount_yuan=float(body.amount_yuan or 0),
+                debit_code=body.debit_code or "",
+                credit_code=body.credit_code or "",
+                summary=body.summary,
+                direct_post=body.direct_post,
+                reviewer_id=user.get("id"),
+            )
+        else:
+            res = PortalService.convert_document_to_invoice(
+                ledger_id=int(lid),
+                doc_id=doc_id,
+                invoice_type=body.invoice_type,
+                invoice_no=body.invoice_no or "",
+                invoice_date=body.invoice_date or "",
+                total_amount=float(body.total_amount or 0),
+                tax_amount=float(body.tax_amount or 0),
+                auto_voucher=body.auto_voucher,
+                reviewer_id=user.get("id"),
+            )
+        return {"success": True, "data": res}
     except Exception as exc:
         raise _map_err(exc)
 
@@ -430,6 +546,61 @@ async def portal_update_ticket_status(
         raise _map_err(exc)
 
 
+@portal_router.post("/tickets/{ticket_id}/messages/upload")
+async def portal_post_message_upload(
+    ticket_id: int,
+    body: str = Form(default=""),
+    file: Optional[UploadFile] = File(default=None),
+    ledger_id: Optional[int] = Form(default=None),
+    user: dict = Depends(require_portal_user),
+):
+    lid, cp_id = enforce_portal_scope(user, ledger_id, None)
+    try:
+        raw = await file.read() if file is not None else None
+        fname = file.filename if file is not None else None
+        msg = PortalService.post_message_with_attachment(
+            ledger_id=lid,
+            ticket_id=ticket_id,
+            body=body,
+            sender_id=user.get("id"),
+            sender_name=user.get("username") or "",
+            sender_role=user.get("role") or "client_portal",
+            counterparty_id=cp_id,
+            file_name=fname,
+            file_bytes=raw,
+        )
+        return {"success": True, "data": msg}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+@portal_router.get("/messages/{message_id}/attachment")
+async def portal_download_message_attachment(
+    message_id: int,
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_portal_user),
+):
+    lid, cp_id = enforce_portal_scope(user, ledger_id, None)
+    meta = PortalService.get_message_attachment(lid, message_id, counterparty_id=cp_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="消息附件不存在或无权访问")
+    fp = meta.get("attachment_path") or ""
+    fname = meta.get("attachment_name") or "attachment"
+    if fp.startswith("s3://"):
+        raw = StorageService.read_bytes(fp)
+        if raw is None:
+            raise HTTPException(status_code=404, detail="云端附件文件不存在")
+        return Response(
+            content=raw,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    abs_path = StorageService.resolve_safe_path(fp)
+    if not abs_path:
+        raise HTTPException(status_code=404, detail="附件文件不存在")
+    return FileResponse(abs_path, filename=fname)
+
+
 # ── 6) 管理员 / 会计开通与管理客户门户账号（严格拒收 client_portal 角色） ──
 
 @portal_router.get("/accounts")
@@ -481,6 +652,70 @@ async def portal_toggle_account(
     enforce_permission(user, "manage_counterparty")
     try:
         res = PortalService.toggle_account(int(lid), user_id, body.is_active)
+        return {"success": True, "data": res}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+@portal_router.post("/accounts/{user_id}/reset-password")
+async def portal_reset_account_password(
+    user_id: int,
+    body: PortalPasswordResetRequest,
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "manage_counterparty")
+    try:
+        res = PortalService.reset_account_password(int(lid), user_id, body.new_password)
+        return {"success": True, "data": res}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+# ── 7) 会计端实时待办通知中心 & 逾期催收提醒 ──
+
+@portal_router.get("/notifications")
+async def portal_accountant_notifications(
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    lid = ledger_id if ledger_id is not None else user.get("ledger_id")
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "view_arap")
+    try:
+        data = PortalService.get_accountant_notifications(int(lid))
+        return {"success": True, "data": data}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+@portal_router.post("/dunning/{counterparty_id}")
+async def portal_send_dunning(
+    counterparty_id: int,
+    body: Optional[DunningRequest] = None,
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    req = body or DunningRequest()
+    lid = ledger_id if ledger_id is not None else (req.ledger_id or user.get("ledger_id"))
+    if not lid:
+        raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
+    enforce_ledger_access(user, int(lid), allow_portal=False)
+    enforce_permission(user, "manage_arap")
+    try:
+        res = PortalService.send_dunning_reminder(
+            ledger_id=int(lid),
+            counterparty_id=counterparty_id,
+            sender_id=user.get("id"),
+            sender_name=user.get("username") or "专属会计",
+            custom_note=req.custom_note,
+        )
         return {"success": True, "data": res}
     except Exception as exc:
         raise _map_err(exc)

@@ -338,6 +338,259 @@ class PortalPhase2EndToEndTests(IsolatedBurnInTestCase):
             403,
         )
 
+    def test_05_universal_idempotency_key_bills_confirm_and_invoices(self):
+        acc_h = self._internal_headers("acc_p2", "Acc@123")
+
+        # 1. 新建应收单通用 Idempotency-Key：同参重放返回同一单据，异参冲突返回 409
+        bill_payload = {
+            "ledger_id": self.lid1,
+            "bill_type": "receivable",
+            "counterparty_id": self.cp_a["id"],
+            "bill_date": "2026-06-10",
+            "total_amount_fen": 450000,
+            "summary": "幂等建单测试",
+        }
+        r1 = self.client.post("/api/v1/arap/bills", headers={**acc_h, "Idempotency-Key": "bill-idem-001"}, json=bill_payload)
+        self.assertEqual(r1.status_code, 200, r1.text)
+        self.assertFalse(r1.json()["idempotent_replay"])
+        bill_id = r1.json()["data"]["id"]
+
+        r2 = self.client.post("/api/v1/arap/bills", headers={**acc_h, "Idempotency-Key": "bill-idem-001"}, json=bill_payload)
+        self.assertEqual(r2.status_code, 200, r2.text)
+        self.assertTrue(r2.json()["idempotent_replay"])
+        self.assertEqual(r2.json()["data"]["id"], bill_id)
+
+        r_conflict = self.client.post(
+            "/api/v1/arap/bills",
+            headers={**acc_h, "Idempotency-Key": "bill-idem-001"},
+            json={**bill_payload, "total_amount_fen": 999999},
+        )
+        self.assertEqual(r_conflict.status_code, 409)
+
+        # 2. 确认单据幂等重放
+        c1 = self.client.post(
+            f"/api/v1/arap/bills/{bill_id}/confirm?ledger_id={self.lid1}",
+            headers={**acc_h, "Idempotency-Key": "conf-idem-001"},
+            json={"auto_voucher": True, "direct_post": False},
+        )
+        self.assertEqual(c1.status_code, 200, c1.text)
+        c2 = self.client.post(
+            f"/api/v1/arap/bills/{bill_id}/confirm?ledger_id={self.lid1}",
+            headers={**acc_h, "Idempotency-Key": "conf-idem-001"},
+            json={"auto_voucher": True, "direct_post": False},
+        )
+        self.assertEqual(c2.status_code, 200, c2.text)
+        self.assertTrue(c2.json()["idempotent_replay"])
+        self.assertEqual(c2.json()["data"]["voucher_no"], c1.json()["data"]["voucher_no"])
+
+        # 3. /api/v1/invoices 开票幂等重放 + 冲突 409
+        inv_payload = {
+            "ledger_id": self.lid1,
+            "invoice_type": "output",
+            "invoice_no": "IDEM-INV-202601",
+            "invoice_date": "2026-06-12",
+            "buyer_name": self.cp_a["name"],
+            "total_amount": 5000.0,
+            "tax_amount": 300.0,
+            "counterparty_id": self.cp_a["id"],
+        }
+        i1 = self.client.post("/api/v1/invoices", headers={**acc_h, "Idempotency-Key": "inv-idem-001"}, json=inv_payload)
+        self.assertEqual(i1.status_code, 200, i1.text)
+        i2 = self.client.post("/api/v1/invoices", headers={**acc_h, "Idempotency-Key": "inv-idem-001"}, json=inv_payload)
+        self.assertEqual(i2.status_code, 200, i2.text)
+        self.assertTrue(i2.json()["idempotent_replay"])
+        self.assertEqual(i2.json()["data"]["id"], i1.json()["data"]["id"])
+
+        i_conf = self.client.post(
+            "/api/v1/invoices",
+            headers={**acc_h, "Idempotency-Key": "inv-idem-001"},
+            json={**inv_payload, "total_amount": 8888.0},
+        )
+        self.assertEqual(i_conf.status_code, 409)
+
+    def test_06_ticket_message_attachments_and_password_flows(self):
+        acc_h = self._internal_headers("acc_p2", "Acc@123")
+        u_a = PortalService.create_account(self.lid1, "pwd_cust_a", "Init@123", counterparty_id=self.cp_a["id"])
+        PortalService.create_account(self.lid1, "pwd_cust_b", "Init@123", counterparty_id=self.cp_b["id"])
+        ca_h = self._portal_headers("pwd_cust_a", "Init@123")
+        cb_h = self._portal_headers("pwd_cust_b", "Init@123")
+
+        # 1. 工单消息附件上传与行级隔离下载
+        tk = self.client.post("/api/v1/portal/tickets", headers=ca_h, json={"title": "银行回单确认", "body": "请查收附件"}).json()["data"]
+        png_bytes = b"\x89PNG\r\n\x1a\nNIVO_RECEIPT"
+        r_att = self.client.post(
+            f"/api/v1/portal/tickets/{tk['id']}/messages/upload",
+            headers=ca_h,
+            files={"file": ("bank_slip.png", png_bytes, "image/png")},
+            data={"body": "附上招行回单"},
+        )
+        self.assertEqual(r_att.status_code, 200, r_att.text)
+        msg_id = r_att.json()["data"]["id"]
+        self.assertEqual(r_att.json()["data"]["attachment_name"], "bank_slip.png")
+
+        # 甲客户与会计均可下载，乙客户 404 拦截
+        self.assertEqual(self.client.get(f"/api/v1/portal/messages/{msg_id}/attachment", headers=ca_h).content, png_bytes)
+        self.assertEqual(self.client.get(f"/api/v1/portal/messages/{msg_id}/attachment?ledger_id={self.lid1}", headers=acc_h).content, png_bytes)
+        self.assertEqual(self.client.get(f"/api/v1/portal/messages/{msg_id}/attachment", headers=cb_h).status_code, 404)
+
+        # 2. 会计重置客户密码
+        r_rst = self.client.post(
+            f"/api/v1/portal/accounts/{u_a['id']}/reset-password?ledger_id={self.lid1}",
+            headers=acc_h,
+            json={"new_password": "Reset@456"},
+        )
+        self.assertEqual(r_rst.status_code, 200, r_rst.text)
+        self.assertEqual(self.client.post("/api/v1/portal/auth/login", json={"username": "pwd_cust_a", "password": "Init@123"}).status_code, 401)
+        ca_h2 = self._portal_headers("pwd_cust_a", "Reset@456")
+
+        # 3. 客户在 /portal 自助改密（错原密码 -> 400；正确改密 -> 新密码可登录）
+        self.assertEqual(
+            self.client.post("/api/v1/portal/auth/change-password", headers=ca_h2, json={"old_password": "Wrong", "new_password": "Self@789"}).status_code,
+            400,
+        )
+        r_chg = self.client.post(
+            "/api/v1/portal/auth/change-password",
+            headers=ca_h2,
+            json={"old_password": "Reset@456", "new_password": "Self@789"},
+        )
+        self.assertEqual(r_chg.status_code, 200, r_chg.text)
+        self._portal_headers("pwd_cust_a", "Self@789")
+
+    def test_07_bill_portal_visibility_toggle(self):
+        acc_h = self._internal_headers("acc_p2", "Acc@123")
+        PortalService.create_account(self.lid1, "vis_cust_a", "Pass@123", counterparty_id=self.cp_a["id"])
+        ca_h = self._portal_headers("vis_cust_a", "Pass@123")
+
+        # 建一张对门户隐藏的内部暂估单并确认
+        r_b = self.client.post(
+            "/api/v1/arap/bills",
+            headers=acc_h,
+            json={
+                "ledger_id": self.lid1,
+                "bill_type": "receivable",
+                "counterparty_id": self.cp_a["id"],
+                "bill_date": "2026-06-15",
+                "total_amount_fen": 220000,
+                "portal_visible": False,
+            },
+        )
+        bid = r_b.json()["data"]["id"]
+        self.assertFalse(r_b.json()["data"]["portal_visible"])
+        ArApService.confirm_bill(self.lid1, bid, auto_voucher=False)
+
+        # 客户门户不可见
+        self.assertEqual(self.client.get("/api/v1/portal/bills", headers=ca_h).json()["count"], 0)
+
+        # 会计切换为门户可见 -> 客户立即可见
+        r_show = self.client.post(
+            f"/api/v1/arap/bills/{bid}/visibility?ledger_id={self.lid1}",
+            headers=acc_h,
+            json={"portal_visible": True},
+        )
+        self.assertEqual(r_show.status_code, 200)
+        self.assertTrue(r_show.json()["data"]["portal_visible"])
+        self.assertEqual(self.client.get("/api/v1/portal/bills", headers=ca_h).json()["count"], 1)
+
+    def test_08_document_one_click_convert_to_voucher_and_invoice(self):
+        admin_h = self._internal_headers("admin_p2", "Admin@123")
+        PortalService.create_account(self.lid1, "conv_cust_a", "Pass@123", counterparty_id=self.cp_a["id"])
+        ca_h = self._portal_headers("conv_cust_a", "Pass@123")
+
+        # 1. 客户传票 -> 一键生成已过账凭证并自动回填 booked + voucher_no
+        d1 = self.client.post(
+            "/api/v1/portal/documents",
+            headers=ca_h,
+            files={"file": ("fee_receipt.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")},
+            data={"doc_category": "bank_slip", "client_note": "办公费用回单"},
+        ).json()["data"]
+
+        r_cv = self.client.post(
+            f"/api/v1/portal/documents/{d1['id']}/convert?ledger_id={self.lid1}",
+            headers=admin_h,
+            json={
+                "mode": "voucher",
+                "voucher_date": "2026-06-20",
+                "amount_yuan": 1200.0,
+                "debit_code": "5602",
+                "credit_code": "1002",
+                "summary": "一键转凭证测试",
+                "direct_post": True,
+            },
+        )
+        self.assertEqual(r_cv.status_code, 200, r_cv.text)
+        vno = r_cv.json()["data"]["voucher_no"]
+        self.assertTrue(vno)
+        self.assertEqual(r_cv.json()["data"]["document"]["review_status"], "booked")
+        self.assertEqual(r_cv.json()["data"]["document"]["linked_voucher_no"], vno)
+
+        # 2. 客户传票 -> 一键转入发票台账并自动生成草稿凭证
+        d2 = self.client.post(
+            "/api/v1/portal/documents",
+            headers=ca_h,
+            files={"file": ("vat_invoice.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")},
+            data={"doc_category": "invoice", "client_note": "销项专票"},
+        ).json()["data"]
+
+        r_ci = self.client.post(
+            f"/api/v1/portal/documents/{d2['id']}/convert?ledger_id={self.lid1}",
+            headers=admin_h,
+            json={
+                "mode": "invoice",
+                "invoice_type": "output",
+                "invoice_no": "CONV-INV-9001",
+                "invoice_date": "2026-06-21",
+                "total_amount": 10000.0,
+                "tax_amount": 600.0,
+                "auto_voucher": True,
+            },
+        )
+        self.assertEqual(r_ci.status_code, 200, r_ci.text)
+        ci_data = r_ci.json()["data"]
+        self.assertEqual(ci_data["invoice"]["counterparty_id"], self.cp_a["id"])
+        self.assertTrue(ci_data["voucher_no"])
+        self.assertEqual(ci_data["document"]["review_status"], "booked")
+        self.assertEqual(ci_data["document"]["linked_voucher_no"], ci_data["voucher_no"])
+
+    def test_09_notification_center_and_overdue_dunning(self):
+        acc_h = self._internal_headers("acc_p2", "Acc@123")
+        CounterpartyService.update(self.lid1, self.cp_a["id"], credit_limit_fen=100000)  # 授信 ¥1,000
+        PortalService.create_account(self.lid1, "dun_cust_a", "Pass@123", counterparty_id=self.cp_a["id"])
+        ca_h = self._portal_headers("dun_cust_a", "Pass@123")
+
+        # 制造：1 笔逾期+超授信应收单（¥3,000）+ 1 份待审票据
+        b_over = ArApService.create_bill(
+            self.lid1, bill_type="receivable", counterparty_id=self.cp_a["id"],
+            bill_date="2025-01-01", due_date="2025-01-31", total_amount_fen=300000, summary="历史逾期款",
+        )
+        ArApService.confirm_bill(self.lid1, b_over["id"], auto_voucher=False)
+        self.client.post(
+            "/api/v1/portal/documents",
+            headers=ca_h,
+            files={"file": ("pending_doc.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")},
+            data={"doc_category": "invoice"},
+        )
+
+        # 实时待办通知中心应准确聚合
+        r_notif = self.client.get(f"/api/v1/portal/notifications?ledger_id={self.lid1}", headers=acc_h)
+        self.assertEqual(r_notif.status_code, 200, r_notif.text)
+        ndata = r_notif.json()["data"]
+        self.assertGreaterEqual(ndata["counts"]["pending_docs_count"], 1)
+        self.assertEqual(ndata["counts"]["overdue_bills_count"], 1)
+        self.assertEqual(ndata["counts"]["over_credit_count"], 1)
+        self.assertGreaterEqual(ndata["total_badge"], 3)
+
+        # 会计一键发送逾期催收提醒 -> 客户在 /portal/tickets 立刻收到加急催收单
+        r_dun = self.client.post(
+            f"/api/v1/portal/dunning/{self.cp_a['id']}?ledger_id={self.lid1}",
+            headers=acc_h,
+            json={"custom_note": "请于本周内完成回款"},
+        )
+        self.assertEqual(r_dun.status_code, 200, r_dun.text)
+        self.assertEqual(r_dun.json()["data"]["overdue_amount_fen"], 300000)
+
+        tks = self.client.get("/api/v1/portal/tickets", headers=ca_h).json()["data"]
+        self.assertTrue(any("逾期应收催收提醒" in t["title"] and t["priority"] == "urgent" for t in tks))
+
 
 class PostgresAndPhase2MigrationTests(unittest.TestCase):
     """验证 PostgreSQL 全表 DDL 编译与存量 SQLite 二期无损升级"""
@@ -351,6 +604,7 @@ class PostgresAndPhase2MigrationTests(unittest.TestCase):
             "portal_tickets",
             "portal_messages",
             "portal_statement_confirmations",
+            "api_idempotency_records",
         ):
             self.assertIn(f"CREATE TABLE {tbl}", ddl, f"PostgreSQL DDL 缺少表 {tbl}")
 

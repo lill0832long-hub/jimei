@@ -16,6 +16,7 @@ _COLUMN_MIGRATIONS = {
         ("counterparty_id", "INTEGER"),
         ("display_name", "TEXT"),
         ("phone", "TEXT"),
+        ("token_version", "INTEGER DEFAULT 1"),
     ],
     "documents": [
         ("counterparty_id", "INTEGER"),

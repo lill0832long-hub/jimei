@@ -8,6 +8,7 @@ from app.models.base import get_db
 from app.models.counterparty import ArApBill, Counterparty
 from app.models.document import Document
 from app.models.portal import PortalMessage, PortalTicket, StatementConfirmation
+from app.models.registration import PortalRegistrationRequest
 from app.models.user import User
 from app.repository.base import BaseRepository
 from app.repository.counterparty_repository import ArApRepository
@@ -133,12 +134,53 @@ class PortalRepository(BaseRepository):
             if user is None:
                 raise FileNotFoundError("客户门户账号不存在")
             user.is_active = 1 if is_active else 0
+            if not is_active:
+                user.token_version = int(getattr(user, "token_version", None) or 1) + 1
             await session.flush()
             return {
                 "id": user.id,
                 "username": user.username,
                 "is_active": bool(user.is_active),
             }
+
+    async def reset_portal_password(self, ledger_id: int, user_id: int, new_password_hash: str) -> dict:
+        async with get_db() as session:
+            user = (
+                await session.execute(
+                    select(User).where(
+                        and_(User.id == int(user_id), User.ledger_id == ledger_id, User.role == "client_portal")
+                    )
+                )
+            ).scalar_one_or_none()
+            if user is None:
+                raise FileNotFoundError("客户门户账号不存在")
+            user.password_hash = new_password_hash
+            user.token_version = int(getattr(user, "token_version", None) or 1) + 1
+            await session.flush()
+            return {"id": user.id, "username": user.username, "reset": True}
+
+    async def get_user_with_hash(self, user_id: int) -> Optional[dict]:
+        async with get_db() as session:
+            user = (await session.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
+            if user is None:
+                return None
+            return {
+                "id": user.id,
+                "username": user.username,
+                "role": user.role,
+                "password_hash": user.password_hash,
+                "is_active": bool(user.is_active),
+            }
+
+    async def update_user_password_hash(self, user_id: int, new_password_hash: str) -> bool:
+        async with get_db() as session:
+            user = (await session.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
+            if user is None:
+                raise FileNotFoundError("用户不存在")
+            user.password_hash = new_password_hash
+            user.token_version = int(getattr(user, "token_version", None) or 1) + 1
+            await session.flush()
+            return True
 
     # ═══════════════════════════════════════
     #  2. 客户票据自助上传与会计审核流
@@ -263,7 +305,12 @@ class PortalRepository(BaseRepository):
             doc = (await session.execute(select(Document).where(and_(*cond)))).scalar_one_or_none()
             if doc is None:
                 return None
-            return self._serialize_doc(doc, {}, {})
+            cp_map = {}
+            if doc.counterparty_id:
+                cp = (await session.execute(select(Counterparty).where(Counterparty.id == doc.counterparty_id))).scalar_one_or_none()
+                if cp:
+                    cp_map[cp.id] = cp
+            return self._serialize_doc(doc, cp_map, {})
 
     async def review_document(
         self,
@@ -719,6 +766,7 @@ class PortalRepository(BaseRepository):
                         "sender_role": m.sender_role or "client_portal",
                         "body": m.body,
                         "attachment_path": m.attachment_path or "",
+                        "attachment_name": self._display_attachment_name(m.attachment_path),
                         "is_read": bool(m.is_read),
                         "created_at": m.created_at,
                     }
@@ -810,6 +858,119 @@ class PortalRepository(BaseRepository):
     # ═══════════════════════════════════════
     #  5. 门户聚合统计（严格按 counterparty_id 隔离）
     # ═══════════════════════════════════════
+
+    @staticmethod
+    def _display_attachment_name(rel_path: Optional[str]) -> str:
+        if not rel_path:
+            return ""
+        base = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
+        parts = base.split("_", 2)
+        if len(parts) == 3 and len(parts[0]) == 8 and len(parts[1]) == 8:
+            return parts[2]
+        return base
+
+    async def get_message_for_download(
+        self,
+        ledger_id: int,
+        message_id: int,
+        counterparty_id: Optional[int] = None,
+    ) -> Optional[dict]:
+        async with get_db() as session:
+            msg = (
+                await session.execute(
+                    select(PortalMessage).where(
+                        and_(PortalMessage.ledger_id == ledger_id, PortalMessage.id == int(message_id))
+                    )
+                )
+            ).scalar_one_or_none()
+            if msg is None or not msg.attachment_path:
+                return None
+            if counterparty_id is not None:
+                tk = (
+                    await session.execute(
+                        select(PortalTicket).where(
+                            and_(
+                                PortalTicket.id == msg.ticket_id,
+                                PortalTicket.ledger_id == ledger_id,
+                                PortalTicket.counterparty_id == int(counterparty_id),
+                            )
+                        )
+                    )
+                ).scalar_one_or_none()
+                if tk is None:
+                    return None
+            return {
+                "id": msg.id,
+                "ticket_id": msg.ticket_id,
+                "attachment_path": msg.attachment_path,
+                "attachment_name": self._display_attachment_name(msg.attachment_path),
+            }
+
+    async def get_notification_snapshot(self, ledger_id: int) -> dict:
+        today_str = date.today().isoformat()
+        async with get_db() as session:
+            pending_docs = int(
+                (
+                    await session.execute(
+                        select(func.count(Document.id)).where(
+                            and_(Document.ledger_id == ledger_id, Document.review_status == "pending")
+                        )
+                    )
+                ).scalar() or 0
+            )
+            open_tickets = int(
+                (
+                    await session.execute(
+                        select(func.count(PortalTicket.id)).where(
+                            and_(PortalTicket.ledger_id == ledger_id, PortalTicket.status.in_(["open", "in_progress"]))
+                        )
+                    )
+                ).scalar() or 0
+            )
+            disputed_confs = int(
+                (
+                    await session.execute(
+                        select(func.count(StatementConfirmation.id)).where(
+                            and_(StatementConfirmation.ledger_id == ledger_id, StatementConfirmation.status == "disputed")
+                        )
+                    )
+                ).scalar() or 0
+            )
+            overdue_bills = list(
+                (
+                    await session.execute(
+                        select(ArApBill).where(
+                            and_(
+                                ArApBill.ledger_id == ledger_id,
+                                ArApBill.bill_type == "receivable",
+                                ArApBill.status.in_(["open", "partial"]),
+                                ArApBill.remaining_amount_fen > 0,
+                                ArApBill.due_date < today_str,
+                            )
+                        ).order_by(ArApBill.due_date.asc())
+                    )
+                ).scalars().all()
+            )
+            pending_regs = int(
+                (
+                    await session.execute(
+                        select(func.count(PortalRegistrationRequest.id)).where(
+                            and_(
+                                PortalRegistrationRequest.ledger_id == ledger_id,
+                                PortalRegistrationRequest.status == "pending",
+                            )
+                        )
+                    )
+                ).scalar() or 0
+            )
+            return {
+                "pending_docs_count": pending_docs,
+                "open_tickets_count": open_tickets,
+                "disputed_statements_count": disputed_confs,
+                "overdue_bills_count": len(overdue_bills),
+                "overdue_amount_fen": sum(int(b.remaining_amount_fen or 0) for b in overdue_bills),
+                "pending_registrations_count": pending_regs,
+            }
 
     async def get_portal_counters(
         self,

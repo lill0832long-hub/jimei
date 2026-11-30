@@ -522,7 +522,7 @@ class ArApRepository(BaseRepository):
                 ar_ap_subject_code=str(data.get("ar_ap_subject_code") or default_ar_ap).strip(),
                 summary=str(data.get("summary") or f"{'应收' if bill_type == 'receivable' else '应付'}-{cp.name}").strip(),
                 created_by=data.get("created_by"),
-                portal_visible=1,
+                portal_visible=1 if data.get("portal_visible", True) else 0,
             )
             session.add(bill)
             await session.flush()
@@ -817,6 +817,22 @@ class ArApRepository(BaseRepository):
                 raise ValueError("单据已处于作废状态")
             bill.status = "void"
             bill.remaining_amount_fen = 0
+            await session.flush()
+            cp = (
+                await session.execute(select(Counterparty).where(Counterparty.id == bill.counterparty_id))
+            ).scalar_one_or_none()
+            return self._serialize_bill(bill, {cp.id: cp} if cp else {})
+
+    async def set_portal_visibility(self, ledger_id: int, bill_id: int, visible: bool) -> dict:
+        async with get_db() as session:
+            bill = (
+                await session.execute(
+                    select(ArApBill).where(and_(ArApBill.ledger_id == ledger_id, ArApBill.id == int(bill_id)))
+                )
+            ).scalar_one_or_none()
+            if bill is None:
+                raise FileNotFoundError("应收/应付单不存在")
+            bill.portal_visible = 1 if visible else 0
             await session.flush()
             cp = (
                 await session.execute(select(Counterparty).where(Counterparty.id == bill.counterparty_id))

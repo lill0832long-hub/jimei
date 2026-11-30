@@ -29,6 +29,9 @@ from .check import Check
 from .payroll import Employee, PayrollRecord
 from .counterparty import Counterparty, ArApBill, ArApSettlement
 from .portal import PortalTicket, PortalMessage, StatementConfirmation
+from .idempotency import ApiIdempotencyRecord
+from .revoked_token import RevokedToken
+from .registration import SmsVerificationCode, PortalInvite, PortalRegistrationRequest
 
 __all__ = [
     "Base", "engine", "get_db", "init_db", "close_db",
@@ -43,4 +46,6 @@ __all__ = [
     "ClosingEntry", "CashCheck", "Check", "Employee", "PayrollRecord",
     "Counterparty", "ArApBill", "ArApSettlement",
     "PortalTicket", "PortalMessage", "StatementConfirmation",
+    "ApiIdempotencyRecord", "RevokedToken",
+    "SmsVerificationCode", "PortalInvite", "PortalRegistrationRequest",
 ]

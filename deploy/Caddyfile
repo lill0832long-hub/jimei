@@ -1,0 +1,22 @@
+# Nivo V5.1 零配置自动 HTTPS 反向代理（Caddy 2）
+# 使用方式：替换域名后运行 `caddy run --config deploy/Caddyfile`
+
+finance.example.com {
+    encode gzip zstd
+
+    request_body {
+        max_size 15MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    reverse_proxy 127.0.0.1:8090 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Real-IP {remote_host}
+    }
+}
