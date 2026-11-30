@@ -5,8 +5,9 @@ import logging
 import functools
 import json
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from app.security import enforce_ledger_access, extract_api_user
 from app.services.fixed_asset_service import FixedAssetService
 from app.services.account_service import AccountService
 from app.services.ledger_service import LedgerService
@@ -119,17 +120,34 @@ def register_routes(app):
     import sys
     # Debug: routes registered
 
-    # ── 请求日志中间件 ──
+    # ── 请求日志与 /api/v3/* 统一认证租户守卫中间件 ──
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
-        """记录 API 请求日志（仅 /api/ 路径）"""
+        """记录 API 请求日志并对历史 /api/v3/* 端点强制实施 JWT/签名Cookie 与 TenantGuard 鉴权"""
         start = time.time()
+        path = request.url.path
+
+        if path.startswith("/api/v3/"):
+            try:
+                user = extract_api_user(request)
+                raw_lid = request.query_params.get("ledger_id")
+                q_ledger_id = None
+                if raw_lid not in (None, ""):
+                    try:
+                        q_ledger_id = int(raw_lid)
+                    except (TypeError, ValueError):
+                        return JSONResponse({"success": False, "error": "ledger_id 必须是整数"}, status_code=400)
+                enforce_ledger_access(user, q_ledger_id, allow_portal=False)
+                request.state.user = user
+            except HTTPException as exc:
+                return JSONResponse({"success": False, "error": exc.detail}, status_code=exc.status_code)
+
         response = await call_next(request)
         duration = time.time() - start
 
-        if request.url.path.startswith("/api/"):
+        if path.startswith("/api/"):
             logger.info(
-                f"{request.method} {request.url.path} "
+                f"{request.method} {path} "
                 f"status={response.status_code} "
                 f"duration={duration:.3f}s"
             )
@@ -148,10 +166,16 @@ def register_routes(app):
 
     @app.get("/api/v3/fa/{asset_id}")
     @api_error_handler
-    async def api_v3_fa_detail(asset_id: int):
+    async def api_v3_fa_detail(asset_id: int, request: Request):
         a = FixedAssetService.get_by_id(asset_id)
         if not a:
             raise FileNotFoundError("固定资产不存在")
+        user = getattr(request.state, "user", None)
+        if user and isinstance(a, dict) and a.get("ledger_id") is not None:
+            try:
+                enforce_ledger_access(user, int(a["ledger_id"]), allow_portal=False)
+            except HTTPException as exc:
+                raise PermissionError(exc.detail)
         return {"success": True, "data": a}
 
     @app.get("/api/v3/bank/list")
@@ -356,3 +380,7 @@ def register_routes(app):
         with open(f, "w", encoding="utf-8") as fh:
             json.dump(body, fh, ensure_ascii=False, indent=2)
         return JSONResponse({"success": True, "message": "标注已保存"})
+
+    # ── 注册标准 REST API v1（认证 / 往来主档 / 应收应付） ──
+    from app.api_v1 import register_api_v1
+    register_api_v1(app)

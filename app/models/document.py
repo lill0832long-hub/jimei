@@ -16,6 +16,12 @@ class Document(Base, CreatedAtMixin):
     processing_status = Column(Text, default="pending")
     ocr_text = Column(Text)
     extracted_data = Column(Text)
+    # 二期外部客户传票与进度追踪预留字段
+    doc_category = Column(Text, default="other")
+    review_status = Column(Text, default="pending")
+    uploaded_by = Column(Integer, nullable=True)
+    linked_voucher_no = Column(Text, nullable=True)
+    client_note = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_document_ledger", "ledger_id"),

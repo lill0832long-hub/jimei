@@ -30,6 +30,7 @@ class Invoice(Base, TimestampMixin):
     ocr_data = Column(Text)
     file_path = Column(Text)
     remark = Column(Text)
+    counterparty_id = Column(Integer, ForeignKey("counterparties.id", ondelete="SET NULL"), nullable=True)
 
 
 class InvoiceVoucher(Base, CreatedAtMixin):

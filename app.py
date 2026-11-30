@@ -32,6 +32,11 @@ try:
 except Exception as e:
     print(f"v3 init: {e}")
 try:
+    from app.models.schema_upgrade import ensure_customer_backend_schema
+    ensure_customer_backend_schema()
+except Exception as e:
+    print(f"customer backend schema upgrade warning: {e}")
+try:
     for ledger in LedgerService.get_all():
         init_system_templates(ledger["id"])
 except Exception as e:
@@ -89,6 +94,7 @@ from app.pages.bank_reconciliation import render_bank_reconciliation
 from app.pages.cash_flow_statement import render_cash_flow_statement
 from app.pages.auth import render_login
 from app.pages.journal_form import render_journal_form
+from app.pages.counterparties import render_counterparties_hub
 from app.pages.hubs import (
     render_voucher_hub,
     render_invoice_tax_hub,
@@ -117,6 +123,7 @@ register_page("export", render_export)
 register_page("import_export", render_data_hub)
 register_page("fixed_assets", render_fixed_assets)
 register_page("cashier", render_cashier_hub)
+register_page("counterparties", render_counterparties_hub)
 register_page("auxiliary", render_auxiliary)
 register_page("tax", render_tax)
 register_page("cash_flow", render_cash_flow)
@@ -191,10 +198,17 @@ def index():
         '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">'
     )
 
-    # 从 cookie 恢复 session（登录后页面刷新，Python 内存状态丢失）
+    # 从 HMAC 签名 cookie 恢复 session（优先 nivo_sess / sess 签名令牌，平滑兼容旧版未签名 cookie 并自动升级）
     import json as _json
     import urllib.parse as _urlparse
     from nicegui import context
+    from app.security import (
+        LEGACY_COOKIE_NAME as _LEGACY_COOKIE_NAME,
+        SESSION_COOKIE_NAME as _SESSION_COOKIE_NAME,
+        sign_session_cookie as _sign_session_cookie,
+        verify_session_cookie as _verify_session_cookie,
+    )
+    _upgrade_legacy_session = False
     try:
         # NiceGUI 3.x 的 Client 没有 .cookies（只有 .request.cookies），
         # 旧写法会抛 AttributeError 并被吞掉，导致刷新后永远停回登录页。
@@ -202,15 +216,30 @@ def index():
         _cookies = getattr(getattr(_client, "request", None), "cookies", None)
         if _cookies is None:
             _cookies = getattr(_client, "cookies", None)  # 兼容旧版 NiceGUI
-        session_cookie = _cookies.get("sess") if _cookies else None
-        if session_cookie:
-            # auth.py 写入时用 encodeURIComponent 编码，读取需先解码
-            data = _json.loads(_urlparse.unquote(session_cookie))
-            state.current_user = {
-                "id": data.get("id", 0),
-                "username": data.get("username", data.get("u", "")),
-                "role": data.get("role", data.get("r", "")),
-            }
+        if _cookies:
+            _verified_user = None
+            for _cname in (_SESSION_COOKIE_NAME, _LEGACY_COOKIE_NAME):
+                _raw_tok = _cookies.get(_cname)
+                if _raw_tok:
+                    _verified_user = _verify_session_cookie(_urlparse.unquote(_raw_tok))
+                    if _verified_user:
+                        break
+            if _verified_user:
+                state.current_user = _verified_user
+            else:
+                # 兼容升级前浏览器遗留的明文 JSON sess cookie（仅首页恢复，随后静默升级为 HMAC 签名 cookie；API 接口一律拒收明文 cookie）
+                _legacy_raw = _cookies.get(_LEGACY_COOKIE_NAME)
+                if _legacy_raw:
+                    data = _json.loads(_urlparse.unquote(_legacy_raw))
+                    if isinstance(data, dict) and data.get("username", data.get("u", "")):
+                        state.current_user = {
+                            "id": data.get("id", 0),
+                            "username": data.get("username", data.get("u", "")),
+                            "role": data.get("role", data.get("r", "")),
+                            "ledger_id": data.get("ledger_id"),
+                            "counterparty_id": data.get("counterparty_id"),
+                        }
+                        _upgrade_legacy_session = True
     except Exception:
         pass
 
@@ -245,6 +274,14 @@ def index():
         if _os.path.exists(_js_path):
             with open(_js_path, encoding="utf-8") as _f:
                 ui.add_head_html(f"<script>{_f.read()}</script>")
+        if _upgrade_legacy_session and state.current_user:
+            _upgraded_tok = _sign_session_cookie(state.current_user)
+            ui.add_head_html(
+                f'<script>'
+                f'document.cookie="{_SESSION_COOKIE_NAME}=" + encodeURIComponent("{_upgraded_tok}") + "; path=/; max-age=86400; SameSite=Lax";'
+                f'document.cookie="{_LEGACY_COOKIE_NAME}=" + encodeURIComponent("{_upgraded_tok}") + "; path=/; max-age=86400; SameSite=Lax";'
+                f'</script>'
+            )
 
         render_header()
         with ui.row(wrap=False).classes("w-full main-row"):

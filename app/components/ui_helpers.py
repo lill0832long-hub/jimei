@@ -125,6 +125,9 @@ _MERGED_PAGE_ALIASES = {
     "export":              ("import_export", "export"),
     "audit_log":           ("settings", "audit"),
     "about":               ("settings", "about"),
+    "ar_ap":               ("counterparties", "bills"),
+    "aging":               ("counterparties", "aging"),
+    "statement":           ("counterparties", "statement"),
 }
 
 
@@ -679,6 +682,7 @@ _nav_groups = [
         "svg": "/static/icons/nav-finance.svg",
         "items": [
             ("cashier", "出纳与对账", "point_of_sale"),
+            ("counterparties", "客户与往来", "business"),
             ("fixed_assets", "固定资产", "precision_manufacturing"),
             ("multi_currency", "多币种", "currency_exchange"),
             ("close_period", "期末结转", "sync_alt"),
@@ -755,6 +759,7 @@ _ITEM_SVGS = {
     "compare": _svg('<rect x="3.5" y="5" width="7" height="14" rx="1.5"/><rect x="13.5" y="5" width="7" height="14" rx="1.5"/>', 14, 1.75),
     "budget": _svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>', 14, 1.75),
     "cashier": _svg('<rect x="3.5" y="4" width="17" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="8" y1="13.5" x2="10" y2="13.5"/><line x1="14" y1="13.5" x2="16" y2="13.5"/><line x1="8" y1="17" x2="16" y2="17"/>', 14, 1.75),
+    "counterparties": _svg('<path d="M3 20h18"/><path d="M5 20V6a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 6v14"/><path d="M15 10h3.5A1.5 1.5 0 0 1 20 11.5V20"/><line x1="8.5" y1="9" x2="11.5" y2="9"/><line x1="8.5" y1="13" x2="11.5" y2="13"/><line x1="8.5" y1="17" x2="11.5" y2="17"/>', 14, 1.75),
     "bank_reconciliation": _svg('<polyline points="4.5 12.5 9 17 19.5 6.5"/>', 14, 1.9),
     "fixed_assets": _svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><polyline points="4 7.5 12 12 20 7.5"/><line x1="12" y1="12" x2="12" y2="21"/>', 14, 1.75),
     "auxiliary": _svg('<circle cx="12" cy="12" r="2.5"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><line x1="6.7" y1="7.4" x2="10" y2="10.2"/><line x1="17.3" y1="7.4" x2="14" y2="10.2"/><line x1="6.7" y1="16.6" x2="10" y2="13.8"/><line x1="17.3" y1="16.6" x2="14" y2="13.8"/>', 14, 1.65),

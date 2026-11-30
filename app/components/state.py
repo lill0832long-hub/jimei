@@ -37,6 +37,7 @@ class State:
         "import_export": "数据中心",
         "fixed_assets": "固定资产",
         "cashier": "出纳与对账",
+        "counterparties": "客户与往来",
         "auxiliary": "辅助核算",
         "settings": "系统设置",
         "about": "关于",

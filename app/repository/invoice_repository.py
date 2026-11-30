@@ -55,6 +55,7 @@ class InvoiceRepository(BaseRepository):
             "ocr_data",
             "file_path",
             "remark",
+            "counterparty_id",
         }
         async with get_db() as session:
             stmt = select(Invoice).where(

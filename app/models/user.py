@@ -13,6 +13,10 @@ class User(Base, TimestampMixin, SoftDeleteMixin):
     password_hash = Column(Text, nullable=False)
     role = Column(Text, default="user")
     ledger_id = Column(Integer, ForeignKey("ledgers.id", ondelete="SET NULL"))
+    # 二期外部客户自助门户预留字段
+    counterparty_id = Column(Integer, nullable=True)
+    display_name = Column(Text, nullable=True)
+    phone = Column(Text, nullable=True)
 
     # Relationships
     ledger = relationship("Ledger", back_populates="users")

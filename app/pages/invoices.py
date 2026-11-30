@@ -4,7 +4,7 @@ from nicegui import ui
 from app.components.ui_components import EmptyState, SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import refresh_main, show_toast
-from app.services import AccountService, InvoiceService, LedgerService, ReportService
+from app.services import AccountService, CounterpartyService, InvoiceService, LedgerService, ReportService
 
 
 _STATUS_META = {
@@ -284,8 +284,12 @@ def _do_generate_voucher(
 
 def _show_add_invoice_dialog(ledger_id: int):
     from datetime import date as _date
+    cps = CounterpartyService.list(ledger_id, active_only=True) or []
+    cp_map = {c["id"]: c for c in cps}
+    cp_options = {c["id"]: f"{c['code']} · {c['name']}" for c in cps}
+
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[620px] max-w-full"):
+    with dialog, ui.card().classes("w-[640px] max-w-full"):
         with ui.card_section():
             ui.label("录入发票").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2"):
@@ -297,13 +301,39 @@ def _show_add_invoice_dialog(ledger_id: int):
                 ).props("outlined dense").classes("w-40")
                 invoice_code = ui.input("发票代码", placeholder="选填").props("outlined dense").classes("flex-1")
                 invoice_no = ui.input("发票号码 *").props("outlined dense").classes("flex-1")
-            invoice_date = ui.input("开票日期", value=_date.today().isoformat()).props("type=date outlined dense").classes("w-full")
+            with ui.row().classes("w-full gap-2"):
+                invoice_date = ui.input("开票日期", value=_date.today().isoformat()).props("type=date outlined dense").classes("w-44")
+                cp_select = ui.select(
+                    options=cp_options,
+                    value=None,
+                    label="关联往来单位（选填 · 自动填充抬头与税号）",
+                ).props("outlined dense clearable use-input input-debounce=0").classes("flex-1")
             with ui.row().classes("w-full gap-2"):
                 seller = ui.input("销售方名称").props("outlined dense").classes("flex-1")
                 seller_tax_no = ui.input("销售方税号").props("outlined dense").classes("flex-1")
             with ui.row().classes("w-full gap-2"):
                 buyer = ui.input("购买方名称").props("outlined dense").classes("flex-1")
                 buyer_tax_no = ui.input("购买方税号").props("outlined dense").classes("flex-1")
+
+            def _apply_counterparty(_e=None):
+                cid = cp_select.value
+                if not cid:
+                    return
+                cp = cp_map.get(int(cid))
+                if not cp:
+                    return
+                title = (cp.get("invoice_title") or cp.get("name") or "").strip()
+                tax_no = (cp.get("tax_no") or "").strip()
+                if invoice_type.value == "input":
+                    seller.value = title
+                    seller_tax_no.value = tax_no
+                else:
+                    buyer.value = title
+                    buyer_tax_no.value = tax_no
+
+            cp_select.on_value_change(_apply_counterparty)
+            invoice_type.on_value_change(_apply_counterparty)
+
             with ui.row().classes("w-full gap-2"):
                 def _sync_total(_e=None):
                     a = float(amount.value or 0)
@@ -334,6 +364,7 @@ def _show_add_invoice_dialog(ledger_id: int):
                     tax_amount.value,
                     total.value,
                     remark.value,
+                    cp_select.value,
                 ),
             )
     dialog.open()
@@ -354,6 +385,7 @@ def _do_add_invoice(
     tax,
     total,
     remark,
+    counterparty_id=None,
 ):
     clean_no = (invoice_no or "").strip()
     if not clean_no:
@@ -386,6 +418,7 @@ def _do_add_invoice(
             tax_amount=tax_val,
             total_with_tax=tot_val,
             remark=(remark or "").strip(),
+            counterparty_id=int(counterparty_id) if counterparty_id else None,
         )
         show_toast(f"发票 {clean_no} 录入成功", "success")
         dialog.close()

@@ -6,10 +6,14 @@ from app.services import AuthService, LedgerService
 
 
 def do_logout():
-    """登出"""
+    """登出（同时清除签名 Cookie 与旧版 Cookie）"""
     state.current_user = None
     state.current_page = "dashboard"
-    ui.run_javascript("document.cookie='sess=;path=/;max-age=0'")
+    ui.run_javascript(
+        "document.cookie='sess=;path=/;max-age=0';"
+        "document.cookie='nivo_sess=;path=/;max-age=0';"
+        "fetch('/api/v1/auth/logout',{method:'POST'}).catch(()=>{});"
+    )
     ui.navigate.to("/")
 
 
@@ -244,13 +248,13 @@ def do_login(username, password, login_btn, remember, username_input):
             state.selected_ledger_id = ledgers[0].get("id")
         show_toast(f"✅ 欢迎，{user.get('username', '')}！", "success")
         login_btn.props(remove="loading")
+        from app.security import sign_session_cookie
+        signed_tok = sign_session_cookie(user, ttl_seconds=86400)
         ui.run_javascript(
-            "try{var d=JSON.stringify(" + _json.dumps({
-                "id": str(user.get("id", "")),
-                "username": str(user.get("username", "")),
-                "role": str(user.get("role", "")),
-            }) + ");"
-            "document.cookie='sess='+encodeURIComponent(d)+';path=/;max-age=86400;SameSite=Lax';"
+            "try{"
+            f"var tok={_json.dumps(signed_tok)};"
+            "document.cookie='nivo_sess='+tok+';path=/;max-age=86400;SameSite=Lax';"
+            "document.cookie='sess='+tok+';path=/;max-age=86400;SameSite=Lax';"
             "window.location.href='/';}catch(e){console.error(e)}"
         )
     else:

@@ -10,6 +10,8 @@ from .currency_service import CurrencyService
 from .fixed_asset_service import FixedAssetService
 from .invoice_service import InvoiceService
 from .payroll_service import PayrollService
+from .counterparty_service import CounterpartyService
+from .arap_service import ArApService
 from .backup import start_auto_backup
 
 __all__ = [
@@ -24,5 +26,7 @@ __all__ = [
     "FixedAssetService",
     "InvoiceService",
     "PayrollService",
+    "CounterpartyService",
+    "ArApService",
     "start_auto_backup",
 ]

@@ -15,6 +15,7 @@ server_out.log
 
 # ── 环境 / 密钥 ──
 .env
+.nivo_secret
 .claude/settings.local.json
 
 # ── 数据库与运行备份 ──

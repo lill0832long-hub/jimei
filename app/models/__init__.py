@@ -27,6 +27,7 @@ from .closing_entry import ClosingEntry
 from .cash_check import CashCheck
 from .check import Check
 from .payroll import Employee, PayrollRecord
+from .counterparty import Counterparty, ArApBill, ArApSettlement
 
 __all__ = [
     "Base", "engine", "get_db", "init_db", "close_db",
@@ -39,4 +40,5 @@ __all__ = [
     "BankAccount", "BankStatement",
     "AuxiliaryCategory", "VoucherEntryAuxiliary",
     "ClosingEntry", "CashCheck", "Check", "Employee", "PayrollRecord",
+    "Counterparty", "ArApBill", "ArApSettlement",
 ]

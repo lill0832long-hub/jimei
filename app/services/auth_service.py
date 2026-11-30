@@ -14,6 +14,7 @@ ROLE_ACCOUNTANT = "accountant"
 ROLE_REVIEWER = "reviewer"
 ROLE_POSTER = "poster"
 ROLE_VIEWER = "viewer"
+ROLE_CLIENT_PORTAL = "client_portal"
 
 PERMISSIONS = {
     "create_voucher": {ROLE_ADMIN, ROLE_ACCOUNTANT},
@@ -37,6 +38,10 @@ PERMISSIONS = {
     "manage_cash_flow": {ROLE_ADMIN, ROLE_ACCOUNTANT},
     "manage_auxiliary": {ROLE_ADMIN, ROLE_ACCOUNTANT},
     "manage_bank_account": {ROLE_ADMIN, ROLE_ACCOUNTANT},
+    "manage_counterparty": {ROLE_ADMIN, ROLE_ACCOUNTANT},
+    "manage_arap": {ROLE_ADMIN, ROLE_ACCOUNTANT},
+    "view_arap": {ROLE_ADMIN, ROLE_ACCOUNTANT, ROLE_REVIEWER, ROLE_POSTER, ROLE_VIEWER},
+    "portal_access": {ROLE_ADMIN, ROLE_CLIENT_PORTAL},
     "manage_ai_rules": {ROLE_ADMIN},
     "view_audit_log": {ROLE_ADMIN},
     "backup_restore": {ROLE_ADMIN},
@@ -64,12 +69,29 @@ class AuthService:
         return hmac.compare_digest(hashlib.sha1(password.encode()).hexdigest(), password_hash)
 
     @staticmethod
-    def create(username, password, role="user", ledger_id=None):
+    def create(username, password, role="user", ledger_id=None, **kwargs):
         password_hash = AuthService.hash_password(password)
         return run_async(_auth_repo.create(
             username=username, password_hash=password_hash,
-            role=role, ledger_id=ledger_id
+            role=role, ledger_id=ledger_id, **kwargs
         ))
+
+    @staticmethod
+    def get_by_id(user_id):
+        user = run_async(_auth_repo.get_by_id(int(user_id)))
+        if user is None:
+            return None
+        return {
+            "id": user.id,
+            "username": user.username,
+            "role": user.role,
+            "ledger_id": user.ledger_id,
+            "counterparty_id": getattr(user, "counterparty_id", None),
+            "display_name": getattr(user, "display_name", None),
+            "phone": getattr(user, "phone", None),
+            "is_active": user.is_active if hasattr(user, "is_active") else 1,
+            "created_at": user.created_at if hasattr(user, "created_at") else None,
+        }
 
     @staticmethod
     def authenticate(username, password):
@@ -85,6 +107,8 @@ class AuthService:
                 "username": user.username,
                 "role": user.role,
                 "ledger_id": user.ledger_id,
+                "counterparty_id": getattr(user, "counterparty_id", None),
+                "display_name": getattr(user, "display_name", None),
                 "is_active": user.is_active if hasattr(user, 'is_active') else 1,
                 "created_at": user.created_at if hasattr(user, 'created_at') else None,
             }

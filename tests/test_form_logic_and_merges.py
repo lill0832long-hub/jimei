@@ -156,7 +156,8 @@ class ModuleMergeStructureTests(unittest.TestCase):
     def test_sidebar_streamlined_and_no_duplicates(self):
         all_keys = [k for g in _nav_groups for k, _, _ in g["items"]] + [k for k, _, _ in _bottom_items]
         self.assertEqual(len(all_keys), len(set(all_keys)), "侧边栏存在重复页面 key")
-        self.assertEqual(len(all_keys), 16, f"合并后应为 16 个精炼入口，实际 {len(all_keys)}")
+        self.assertIn("counterparties", all_keys, "侧边栏应包含客户与往来工作台")
+        self.assertEqual(len(all_keys), 17, f"合并并新增客户与往来后应为 17 个精炼入口，实际 {len(all_keys)}")
 
     def test_legacy_aliases_target_valid_sidebar_hubs(self):
         sidebar_keys = {k for g in _nav_groups for k, _, _ in g["items"]} | {k for k, _, _ in _bottom_items}

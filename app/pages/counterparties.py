@@ -1,0 +1,1211 @@
+"""客户与往来一体化工作台 — 往来主档 | 应收应付 | 账龄分析 | 往来对账单"""
+import csv
+import io
+import uuid
+from datetime import date, datetime, timedelta
+
+from nicegui import ui
+
+from app.components.state import state
+from app.components.ui_components import EmptyState, SectionHeader
+from app.components.ui_helpers import (
+    apply_table_style,
+    drill_down_to_voucher,
+    format_amount,
+    refresh_main,
+    render_kpi_cards,
+    show_toast,
+)
+from app.services import (
+    AccountService,
+    ArApService,
+    AuthService,
+    CounterpartyService,
+    LedgerService,
+)
+
+_ROLE_META = {
+    "customer": ("客户", "teal"),
+    "supplier": ("供应商", "orange"),
+    "both": ("双角色", "indigo"),
+}
+
+_BILL_STATUS_META = {
+    "draft": ("草稿", "grey"),
+    "open": ("待核销", "blue"),
+    "partial": ("部分核销", "orange"),
+    "settled": ("已结清", "positive"),
+    "void": ("已作废", "negative"),
+}
+
+_PAY_METHOD_LABELS = {
+    "bank": "银行转账",
+    "cash": "库存现金",
+    "other": "其他方式",
+}
+
+
+def _fen_to_yuan(fen) -> float:
+    return round(int(fen or 0) / 100.0, 2)
+
+
+def _fmt_fen(fen) -> str:
+    return format_amount(_fen_to_yuan(fen))
+
+
+def _event_arg(event):
+    args = event.args
+    if isinstance(args, (list, tuple)) and len(args) == 1:
+        return args[0]
+    return args
+
+
+def _ensure_ledger():
+    if not state.selected_ledger_id:
+        ledgers = LedgerService.get_all()
+        if ledgers:
+            state.selected_ledger_id = ledgers[0]["id"]
+    return state.selected_ledger_id
+
+
+def _get_hub_tab(default_tab: str = "master") -> str:
+    hub_tabs = getattr(state, "_hub_tabs", None)
+    if hub_tabs is None:
+        state._hub_tabs = {}
+        hub_tabs = state._hub_tabs
+    val = hub_tabs.get("counterparties", default_tab)
+    return val if val in {"master", "bills", "aging", "statement"} else default_tab
+
+
+def _set_hub_tab(tab_key: str):
+    if getattr(state, "_hub_tabs", None) is None:
+        state._hub_tabs = {}
+    state._hub_tabs["counterparties"] = tab_key
+
+
+def render_counterparties_hub():
+    """客户与往来 4-Tab 一体化工作台（瑞士私行统一风格）。"""
+    ledger_id = _ensure_ledger()
+    if not ledger_id:
+        with ui.card().classes("w-full max-w-md mx-auto mt-16"):
+            with ui.column().classes("items-center gap-4 p-8"):
+                ui.icon("business", size="48px").classes("text-grey-5")
+                ui.label("请先创建账套").classes("text-h6 text-grey-7")
+        return
+
+    active_key = _get_hub_tab("master")
+
+    with ui.row().classes("items-center justify-between w-full reports-toolbar mb-1"):
+        with ui.row().classes("items-center gap-2.5"):
+            ui.icon("business", size="24px").classes("text-primary")
+            ui.label("客户与往来").classes("text-h6 text-weight-bold")
+            ui.badge("业财闭环 · AR/AP", color="primary").props("outline")
+        ui.label("往来主档自动同步辅助核算 · 确认与核销自动生单").classes("text-xs").style("color:var(--c-text-muted)")
+
+    tabs_spec = [
+        ("master", "往来主档", "business"),
+        ("bills", "应收应付", "request_quote"),
+        ("aging", "账龄分析", "hourglass_top"),
+        ("statement", "往来对账单", "fact_check"),
+    ]
+
+    with ui.tabs(
+        value=active_key,
+        on_change=lambda e: _set_hub_tab(e.value),
+    ).classes("w-full reports-tabs") as tabs:
+        for tkey, tlabel, ticon in tabs_spec:
+            ui.tab(tkey, label=tlabel, icon=ticon).props("no-caps")
+
+    with ui.tab_panels(tabs, value=active_key).classes("w-full reports-tab-panels"):
+        with ui.tab_panel("master").classes("reports-tab-panel"):
+            _render_master_tab(ledger_id)
+        with ui.tab_panel("bills").classes("reports-tab-panel"):
+            _render_bills_tab(ledger_id)
+        with ui.tab_panel("aging").classes("reports-tab-panel"):
+            _render_aging_tab(ledger_id)
+        with ui.tab_panel("statement").classes("reports-tab-panel"):
+            _render_statement_tab(ledger_id)
+
+
+# ═══════════════════════════════════════════════════════
+#  Tab 1: 往来主档（客户 / 供应商 / 双角色，双向同步辅助核算）
+# ═══════════════════════════════════════════════════════
+
+def _render_master_tab(ledger_id: int):
+    all_cps = CounterpartyService.list(ledger_id, active_only=False) or []
+    active_cps = [c for c in all_cps if c.get("is_active", 1)]
+    cust_cnt = sum(1 for c in active_cps if c.get("role_type") in ("customer", "both"))
+    supp_cnt = sum(1 for c in active_cps if c.get("role_type") in ("supplier", "both"))
+    total_credit_yuan = sum(_fen_to_yuan(c.get("credit_limit_fen", 0)) for c in active_cps)
+
+    render_kpi_cards([
+        ("启用往来单位", f"{len(active_cps)} 家", "business", "blue", f"含已停用共 {len(all_cps)} 家"),
+        ("客户单位", f"{cust_cnt} 家", "groups", "green", "自动同步「客户」辅助核算"),
+        ("供应商单位", f"{supp_cnt} 家", "local_shipping", "orange", "自动同步「供应商」辅助核算"),
+        ("授信额度合计", total_credit_yuan, "verified_user", "purple", "用于账龄超授信预警"),
+    ])
+
+    filter_state = {"role": "all", "kw": "", "show_inactive": False}
+
+    with ui.card().classes("w-full"):
+        with ui.card_section().classes("py-2.5 px-4 border-b").style("border-color:var(--c-border-light)"):
+            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                SectionHeader("往来单位名录", icon="contacts")
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    role_sel = ui.select(
+                        options={"all": "全部角色", "customer": "客户", "supplier": "供应商", "both": "客户兼供应商"},
+                        value="all",
+                        label="角色筛选",
+                    ).props("outlined dense").classes("w-36")
+                    kw_inp = ui.input(placeholder="搜索编码 / 名称 / 税号 / 联系人").props("outlined dense clearable").classes("w-60")
+                    show_inact = ui.checkbox("含已停用", value=False).props("dense")
+                    ui.button(
+                        "新增往来",
+                        color="primary",
+                        icon="add",
+                        on_click=lambda: _show_counterparty_dialog(ledger_id, None),
+                    ).props("dense no-caps")
+
+        table_container = ui.column().classes("w-full")
+
+        def _render_list():
+            table_container.clear()
+            rows_src = CounterpartyService.list(
+                ledger_id,
+                role_type=None if filter_state["role"] == "all" else filter_state["role"],
+                keyword=filter_state["kw"] or None,
+                active_only=not filter_state["show_inactive"],
+            ) or []
+            cp_by_id = {c["id"]: c for c in rows_src}
+            with table_container:
+                if not rows_src:
+                    with ui.card_section().classes("w-full"):
+                        EmptyState(
+                            icon="business",
+                            message="暂无往来单位记录",
+                            hint="点击右上角「新增往来」建立客户或供应商主档，系统将自动同步至辅助核算",
+                        )
+                    return
+
+                columns = [
+                    {"name": "code", "label": "编码", "field": "code", "align": "left", "style": "width:105px"},
+                    {"name": "name", "label": "往来单位名称", "field": "name", "align": "left"},
+                    {"name": "role", "label": "角色", "field": "role", "align": "center", "style": "width:86px"},
+                    {"name": "tax_no", "label": "纳税人识别号", "field": "tax_no", "align": "left", "style": "width:165px"},
+                    {"name": "contact", "label": "联系人 / 电话", "field": "contact", "align": "left", "style": "width:155px"},
+                    {"name": "term", "label": "默认账期", "field": "term", "align": "center", "style": "width:84px"},
+                    {"name": "credit", "label": "授信额度", "field": "credit", "align": "right", "style": "width:118px"},
+                    {"name": "aux_sync", "label": "辅助同步", "field": "aux_sync", "align": "center", "style": "width:95px"},
+                    {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:76px"},
+                    {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:140px"},
+                ]
+                rows = []
+                for cp in rows_src:
+                    rlabel, rcolor = _ROLE_META.get(cp.get("role_type"), ("其他", "grey"))
+                    c_parts = [p for p in (cp.get("contact_name"), cp.get("contact_phone")) if p]
+                    aux_tags = []
+                    if cp.get("aux_customer_id"):
+                        aux_tags.append("客")
+                    if cp.get("aux_supplier_id"):
+                        aux_tags.append("供")
+                    is_act = bool(cp.get("is_active", 1))
+                    credit_fen = int(cp.get("credit_limit_fen") or 0)
+                    rows.append({
+                        "id": cp["id"],
+                        "code": cp.get("code") or "—",
+                        "name": cp.get("name") or "—",
+                        "role": rlabel,
+                        "role_color": rcolor,
+                        "tax_no": cp.get("tax_no") or "—",
+                        "contact": " · ".join(c_parts) if c_parts else "—",
+                        "term": f"{int(cp.get('payment_term_days') or 0)} 天",
+                        "credit": _fmt_fen(credit_fen) if credit_fen > 0 else "不限",
+                        "aux_sync": "已同步(" + "/".join(aux_tags) + ")" if aux_tags else "未同步",
+                        "status": "启用" if is_act else "已停用",
+                        "status_color": "positive" if is_act else "grey",
+                        "is_active": is_act,
+                    })
+
+                tbl = ui.table(
+                    columns=columns,
+                    rows=rows,
+                    row_key="id",
+                    pagination={"rowsPerPage": 12},
+                ).classes("w-full text-sm")
+                apply_table_style(tbl)
+                tbl.add_slot("body-cell-role", r"""
+                    <q-td key="role" :props="props">
+                        <q-badge :color="props.row.role_color" :label="props.row.role" outline />
+                    </q-td>
+                """)
+                tbl.add_slot("body-cell-status", r"""
+                    <q-td key="status" :props="props">
+                        <q-badge :color="props.row.status_color" :label="props.row.status" />
+                    </q-td>
+                """)
+                tbl.add_slot("body-cell-actions", r"""
+                    <q-td key="actions" :props="props">
+                        <div class="row items-center justify-center gap-1 no-wrap">
+                            <q-btn flat dense no-caps size="sm" color="primary" icon="edit" label="编辑"
+                                   @click="$parent.$emit('edit', props.row.id)" />
+                            <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="negative" icon="block" label="停用"
+                                   @click="$parent.$emit('delete', props.row.id)" />
+                        </div>
+                    </q-td>
+                """)
+                tbl.on("edit", lambda e: _show_counterparty_dialog(ledger_id, cp_by_id.get(int(_event_arg(e)))))
+                tbl.on("delete", lambda e: _confirm_delete_counterparty(ledger_id, cp_by_id.get(int(_event_arg(e)))))
+
+        def _on_filter(_e=None):
+            filter_state["role"] = role_sel.value or "all"
+            filter_state["kw"] = (kw_inp.value or "").strip()
+            filter_state["show_inactive"] = bool(show_inact.value)
+            _render_list()
+
+        role_sel.on_value_change(_on_filter)
+        kw_inp.on_value_change(_on_filter)
+        show_inact.on_value_change(_on_filter)
+        _render_list()
+
+
+def _show_counterparty_dialog(ledger_id: int, cp: dict = None):
+    is_edit = cp is not None
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[660px] max-w-full"):
+        with ui.card_section().classes("pb-2"):
+            ui.label("编辑往来单位" if is_edit else "新增往来单位").classes("text-lg font-bold")
+            ui.label("保存后将自动同步至当前账套的「客户 / 供应商」辅助核算档案。").classes("text-xs").style("color:var(--c-text-muted)")
+        with ui.card_section().classes("gap-2.5 pt-1"):
+            with ui.row().classes("w-full gap-2"):
+                code_inp = ui.input("往来编码 *", value=(cp.get("code") if is_edit else "")).props("outlined dense").classes("w-40")
+                name_inp = ui.input("单位全称 *", value=(cp.get("name") if is_edit else "")).props("outlined dense").classes("flex-1")
+                role_sel = ui.select(
+                    options={"customer": "客户", "supplier": "供应商", "both": "客户兼供应商"},
+                    value=(cp.get("role_type") if is_edit else "customer"),
+                    label="往来角色 *",
+                ).props("outlined dense").classes("w-40")
+
+            with ui.row().classes("w-full gap-2"):
+                short_inp = ui.input("单位简称", value=(cp.get("short_name") if is_edit else "")).props("outlined dense").classes("w-44")
+                tax_inp = ui.input("纳税人识别号（税号）", value=(cp.get("tax_no") if is_edit else "")).props("outlined dense").classes("flex-1")
+                title_inp = ui.input("开票抬头（留空同全称）", value=(cp.get("invoice_title") if is_edit else "")).props("outlined dense").classes("flex-1")
+
+            with ui.row().classes("w-full gap-2"):
+                bank_name_inp = ui.input("开户银行", value=(cp.get("bank_name") if is_edit else "")).props("outlined dense").classes("flex-1")
+                bank_acc_inp = ui.input("银行账号", value=(cp.get("bank_account") if is_edit else "")).props("outlined dense").classes("flex-1")
+
+            with ui.row().classes("w-full gap-2"):
+                contact_inp = ui.input("联系人", value=(cp.get("contact_name") if is_edit else "")).props("outlined dense").classes("w-36")
+                phone_inp = ui.input("联系电话", value=(cp.get("contact_phone") if is_edit else "")).props("outlined dense").classes("w-44")
+                email_inp = ui.input("电子邮箱", value=(cp.get("contact_email") if is_edit else "")).props("outlined dense").classes("flex-1")
+
+            with ui.row().classes("w-full gap-2"):
+                credit_inp = ui.number(
+                    "授信额度（元，0 为不限）",
+                    value=_fen_to_yuan(cp.get("credit_limit_fen", 0)) if is_edit else 0,
+                    min=0,
+                    format="%.2f",
+                ).props("outlined dense").classes("flex-1")
+                term_inp = ui.number(
+                    "默认账期（天）",
+                    value=int(cp.get("payment_term_days", 30)) if is_edit else 30,
+                    min=0,
+                    max=3650,
+                    precision=0,
+                ).props("outlined dense").classes("w-44")
+
+            addr_inp = ui.input("地址", value=(cp.get("address") if is_edit else "")).props("outlined dense").classes("w-full")
+            remark_inp = ui.input("备注", value=(cp.get("remark") if is_edit else "")).props("outlined dense").classes("w-full")
+
+        def _save():
+            code_v = (code_inp.value or "").strip()
+            name_v = (name_inp.value or "").strip()
+            if not code_v or not name_v:
+                show_toast("请填写往来编码和单位全称", "warning")
+                return
+            credit_yuan = float(credit_inp.value if credit_inp.value is not None else 0)
+            term_days = int(term_inp.value if term_inp.value is not None else 30)
+            if credit_yuan < 0:
+                show_toast("授信额度不能为负数", "warning")
+                return
+            if term_days < 0:
+                show_toast("账期天数不能为负数", "warning")
+                return
+            payload = dict(
+                code=code_v,
+                name=name_v,
+                short_name=(short_inp.value or "").strip(),
+                role_type=role_sel.value or "customer",
+                tax_no=(tax_inp.value or "").strip(),
+                invoice_title=(title_inp.value or name_v).strip(),
+                bank_name=(bank_name_inp.value or "").strip(),
+                bank_account=(bank_acc_inp.value or "").strip(),
+                contact_name=(contact_inp.value or "").strip(),
+                contact_phone=(phone_inp.value or "").strip(),
+                contact_email=(email_inp.value or "").strip(),
+                address=(addr_inp.value or "").strip(),
+                credit_limit_fen=int(round(credit_yuan * 100)),
+                payment_term_days=term_days,
+                remark=(remark_inp.value or "").strip(),
+            )
+            try:
+                if is_edit:
+                    CounterpartyService.update(ledger_id, int(cp["id"]), **payload)
+                    show_toast(f"往来单位「{name_v}」已更新并同步辅助核算", "success")
+                else:
+                    CounterpartyService.create(ledger_id, **payload)
+                    show_toast(f"往来单位「{name_v}」已创建并同步辅助核算", "success")
+                dialog.close()
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+
+        with ui.card_section().classes("row justify-end gap-2 pt-0"):
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+            ui.button("保存", color="primary", on_click=_save).props("no-caps")
+    dialog.open()
+
+
+def _confirm_delete_counterparty(ledger_id: int, cp: dict):
+    if not cp:
+        return
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[420px] max-w-full"):
+        with ui.card_section():
+            ui.label("确认停用往来单位").classes("text-lg font-bold")
+            ui.label(
+                f"确定要停用「{cp.get('name')} ({cp.get('code')})」吗？若存在未结清的应收或应付单据，系统将自动阻止停用。"
+            ).classes("text-sm mt-2").style("color:var(--c-text-secondary)")
+        def _do_del():
+            try:
+                CounterpartyService.delete(ledger_id, int(cp["id"]))
+                show_toast(f"已停用往来单位「{cp.get('name')}」", "success")
+                dialog.close()
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+        with ui.card_section().classes("row justify-end gap-2"):
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+            ui.button("确认停用", color="negative", on_click=_do_del).props("no-caps")
+    dialog.open()
+
+
+# ═══════════════════════════════════════════════════════
+#  Tab 2: 应收应付（单据台账 + 确认生单 + 收付款核销）
+# ═══════════════════════════════════════════════════════
+
+def _render_bills_tab(ledger_id: int):
+    all_bills = ArApService.list_bills(ledger_id, limit=500) or []
+    today_str = date.today().isoformat()
+
+    ar_open_fen = sum(
+        int(b.get("remaining_amount_fen") or 0)
+        for b in all_bills
+        if b.get("bill_type") == "receivable" and b.get("status") in ("open", "partial")
+    )
+    ap_open_fen = sum(
+        int(b.get("remaining_amount_fen") or 0)
+        for b in all_bills
+        if b.get("bill_type") == "payable" and b.get("status") in ("open", "partial")
+    )
+    overdue_cnt = sum(
+        1 for b in all_bills
+        if b.get("status") in ("open", "partial") and (b.get("due_date") or "") < today_str
+    )
+    settled_cnt = sum(1 for b in all_bills if b.get("status") == "settled")
+
+    render_kpi_cards([
+        ("应收未收余额", _fen_to_yuan(ar_open_fen), "south_west", "green", "已确认待收/部分收款"),
+        ("应付未付余额", _fen_to_yuan(ap_open_fen), "north_east", "red", "已确认待付/部分付款"),
+        ("当前逾期单据", f"{overdue_cnt} 笔", "warning_amber", "orange", f"截至 {today_str}"),
+        ("已结清单据", f"{settled_cnt} 笔", "task_alt", "blue", f"台账共 {len(all_bills)} 笔"),
+    ])
+
+    f_state = {"bill_type": "all", "status": "all"}
+
+    with ui.card().classes("w-full"):
+        with ui.card_section().classes("py-2.5 px-4 border-b").style("border-color:var(--c-border-light)"):
+            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                SectionHeader("应收应付单据台账", icon="request_quote")
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    btype_sel = ui.select(
+                        options={"all": "全部单据", "receivable": "应收单 (AR)", "payable": "应付单 (AP)"},
+                        value="all",
+                        label="单据类型",
+                    ).props("outlined dense").classes("w-36")
+                    status_sel = ui.select(
+                        options={
+                            "all": "全部状态",
+                            "draft": "草稿",
+                            "open": "待核销",
+                            "partial": "部分核销",
+                            "settled": "已结清",
+                            "void": "已作废",
+                        },
+                        value="all",
+                        label="状态",
+                    ).props("outlined dense").classes("w-32")
+                    ui.button(
+                        "新增应收单",
+                        color="primary",
+                        icon="add",
+                        on_click=lambda: _show_create_bill_dialog(ledger_id, "receivable"),
+                    ).props("dense no-caps")
+                    ui.button(
+                        "新增应付单",
+                        color="secondary",
+                        icon="add",
+                        on_click=lambda: _show_create_bill_dialog(ledger_id, "payable"),
+                    ).props("dense outline no-caps")
+
+        bill_container = ui.column().classes("w-full")
+
+        def _render_bill_table():
+            bill_container.clear()
+            items = ArApService.list_bills(
+                ledger_id,
+                bill_type=None if f_state["bill_type"] == "all" else f_state["bill_type"],
+                status=None if f_state["status"] == "all" else f_state["status"],
+                limit=500,
+            ) or []
+            by_id = {b["id"]: b for b in items}
+            with bill_container:
+                if not items:
+                    with ui.card_section().classes("w-full"):
+                        EmptyState(
+                            icon="request_quote",
+                            message="暂无应收/应付单据",
+                            hint="点击右上角「新增应收单」或「新增应付单」开始业务单据闭环",
+                        )
+                    return
+
+                columns = [
+                    {"name": "bill_no", "label": "单据号", "field": "bill_no", "align": "left", "style": "width:130px"},
+                    {"name": "btype", "label": "方向", "field": "btype", "align": "center", "style": "width:70px"},
+                    {"name": "cp_name", "label": "往来单位", "field": "cp_name", "align": "left"},
+                    {"name": "bill_date", "label": "业务日期", "field": "bill_date", "align": "center", "style": "width:100px"},
+                    {"name": "due_date", "label": "到期日", "field": "due_date", "align": "center", "style": "width:100px"},
+                    {"name": "total", "label": "单据金额", "field": "total", "align": "right", "style": "width:112px"},
+                    {"name": "settled", "label": "已核销", "field": "settled", "align": "right", "style": "width:106px"},
+                    {"name": "remaining", "label": "未结余额", "field": "remaining", "align": "right", "style": "width:112px"},
+                    {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
+                    {"name": "voucher_no", "label": "关联凭证", "field": "voucher_no", "align": "center", "style": "width:115px"},
+                    {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:210px"},
+                ]
+                rows = []
+                for b in items:
+                    st_label, st_color = _BILL_STATUS_META.get(b.get("status"), ("未知", "grey"))
+                    is_ar = b.get("bill_type") == "receivable"
+                    is_overdue = b.get("status") in ("open", "partial") and (b.get("due_date") or "") < today_str
+                    rows.append({
+                        "id": b["id"],
+                        "bill_no": b.get("bill_no") or "—",
+                        "btype": "应收" if is_ar else "应付",
+                        "btype_color": "teal" if is_ar else "deep-orange",
+                        "cp_name": b.get("counterparty_name") or "—",
+                        "bill_date": b.get("bill_date") or "—",
+                        "due_date": b.get("due_date") or "—",
+                        "is_overdue": is_overdue,
+                        "total": _fmt_fen(b.get("total_amount_fen")),
+                        "settled": _fmt_fen(b.get("settled_amount_fen")),
+                        "remaining": _fmt_fen(b.get("remaining_amount_fen")),
+                        "status": st_label,
+                        "status_color": st_color,
+                        "raw_status": b.get("status"),
+                        "settled_fen": int(b.get("settled_amount_fen") or 0),
+                        "voucher_no": b.get("voucher_no") or "",
+                    })
+
+                tbl = ui.table(
+                    columns=columns,
+                    rows=rows,
+                    row_key="id",
+                    pagination={"rowsPerPage": 12},
+                ).classes("w-full text-sm")
+                apply_table_style(tbl)
+                tbl.add_slot("body-cell-btype", r"""
+                    <q-td key="btype" :props="props">
+                        <q-badge :color="props.row.btype_color" :label="props.row.btype" outline />
+                    </q-td>
+                """)
+                tbl.add_slot("body-cell-due_date", r"""
+                    <q-td key="due_date" :props="props">
+                        <span :class="props.row.is_overdue ? 'text-negative text-weight-bold' : ''">
+                            {{ props.row.due_date }}
+                        </span>
+                    </q-td>
+                """)
+                tbl.add_slot("body-cell-status", r"""
+                    <q-td key="status" :props="props">
+                        <q-badge :color="props.row.status_color" :label="props.row.status" />
+                    </q-td>
+                """)
+                tbl.add_slot("body-cell-voucher_no", r"""
+                    <q-td key="voucher_no" :props="props">
+                        <q-btn v-if="props.row.voucher_no" flat dense no-caps size="sm" color="primary"
+                               :label="props.row.voucher_no"
+                               @click="$parent.$emit('drill_voucher', props.row.voucher_no)" />
+                        <span v-else class="text-grey-5">—</span>
+                    </q-td>
+                """)
+                tbl.add_slot("body-cell-actions", r"""
+                    <q-td key="actions" :props="props">
+                        <div class="row items-center justify-center gap-1 no-wrap">
+                            <q-btn v-if="props.row.raw_status === 'draft'" flat dense no-caps size="sm" color="primary"
+                                   icon="check_circle" label="确认生单"
+                                   @click="$parent.$emit('confirm', props.row.id)" />
+                            <q-btn v-if="props.row.raw_status === 'open' || props.row.raw_status === 'partial'" flat dense no-caps size="sm" color="positive"
+                                   icon="payments" label="核销"
+                                   @click="$parent.$emit('settle', props.row.id)" />
+                            <q-btn flat dense no-caps size="sm" color="grey-8" icon="visibility" label="详情"
+                                   @click="$parent.$emit('detail', props.row.id)" />
+                            <q-btn v-if="(props.row.raw_status === 'draft' || props.row.raw_status === 'open') && props.row.settled_fen === 0"
+                                   flat dense no-caps size="sm" color="negative" icon="cancel" label="作废"
+                                   @click="$parent.$emit('void', props.row.id)" />
+                        </div>
+                    </q-td>
+                """)
+                tbl.on("confirm", lambda e: _show_confirm_bill_dialog(ledger_id, by_id.get(int(_event_arg(e)))))
+                tbl.on("settle", lambda e: _show_settle_bill_dialog(ledger_id, by_id.get(int(_event_arg(e)))))
+                tbl.on("detail", lambda e: _show_bill_detail_dialog(ledger_id, int(_event_arg(e))))
+                tbl.on("void", lambda e: _confirm_void_bill(ledger_id, by_id.get(int(_event_arg(e)))))
+                tbl.on("drill_voucher", lambda e: drill_down_to_voucher(str(_event_arg(e))))
+
+        def _on_change(_e=None):
+            f_state["bill_type"] = btype_sel.value or "all"
+            f_state["status"] = status_sel.value or "all"
+            _render_bill_table()
+
+        btype_sel.on_value_change(_on_change)
+        status_sel.on_value_change(_on_change)
+        _render_bill_table()
+
+
+def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
+    cps = CounterpartyService.list(ledger_id, active_only=True) or []
+    if not cps:
+        show_toast("请先在「往来主档」中新增至少一家往来单位", "warning")
+        return
+
+    cp_map = {c["id"]: c for c in cps}
+    accounts = AccountService.get_all(ledger_id) or []
+    acc_options = {
+        str(a["code"]): f"{a['code']} {a.get('name', '')}"
+        for a in sorted(accounts, key=lambda x: str(x.get("code", "")))
+        if a.get("code")
+    }
+
+    today = date.today()
+    first_cp = cps[0]
+    default_due = (today + timedelta(days=int(first_cp.get("payment_term_days") or 30))).isoformat()
+
+    def _cp_options_for(btype: str):
+        preferred_role = "customer" if btype == "receivable" else "supplier"
+        matched = [c for c in cps if c.get("role_type") in (preferred_role, "both")]
+        source = matched or cps
+        return {c["id"]: f"{c['code']} · {c['name']}" for c in source}
+
+    init_cp_opts = _cp_options_for(default_type)
+    init_cp_id = next(iter(init_cp_opts.keys()))
+    init_due = (today + timedelta(days=int(cp_map[init_cp_id].get("payment_term_days") or 30))).isoformat()
+
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[620px] max-w-full"):
+        with ui.card_section().classes("pb-2"):
+            ui.label("新增应收单" if default_type == "receivable" else "新增应付单").classes("text-lg font-bold")
+        with ui.card_section().classes("gap-2.5 pt-1"):
+            with ui.row().classes("w-full gap-2"):
+                btype_sel = ui.select(
+                    options={"receivable": "应收单 (AR)", "payable": "应付单 (AP)"},
+                    value=default_type,
+                    label="单据类型 *",
+                ).props("outlined dense").classes("w-40")
+                cp_sel = ui.select(
+                    options=init_cp_opts,
+                    value=init_cp_id,
+                    label="往来单位 *",
+                ).props("outlined dense use-input input-debounce=0").classes("flex-1")
+
+            with ui.row().classes("w-full gap-2"):
+                bdate_inp = ui.input("业务日期 *", value=today.isoformat()).props("type=date outlined dense").classes("flex-1")
+                due_inp = ui.input("到期日（按账期自动推算）*", value=init_due).props("type=date outlined dense").classes("flex-1")
+                amt_inp = ui.number("单据金额（元）*", value=0, min=0, format="%.2f").props("outlined dense").classes("flex-1")
+
+            with ui.row().classes("w-full gap-2"):
+                contract_inp = ui.input("合同号 / 订单号", placeholder="选填").props("outlined dense").classes("flex-1")
+                ar_ap_default = "1122" if default_type == "receivable" else "2202"
+                subj_default = (
+                    "5001" if "5001" in acc_options else ("6001" if "6001" in acc_options else "")
+                ) if default_type == "receivable" else (
+                    "5602" if "5602" in acc_options else ("6602" if "6602" in acc_options else "")
+                )
+                ar_ap_sel = ui.select(
+                    options=acc_options or {"1122": "1122 应收账款", "2202": "2202 应付账款"},
+                    value=ar_ap_default if ar_ap_default in acc_options else None,
+                    label="往来科目 (AR/AP)",
+                ).props("outlined dense use-input input-debounce=0").classes("flex-1")
+
+            counter_sel = ui.select(
+                options=acc_options,
+                value=subj_default if subj_default in acc_options else None,
+                label="对应收入 / 费用科目（确认生单时使用，留空自动匹配）",
+            ).props("outlined dense clearable use-input input-debounce=0").classes("w-full")
+
+            summary_inp = ui.input("单据摘要", placeholder="例如：2026年Q4技术服务费").props("outlined dense").classes("w-full")
+            auto_confirm_cb = ui.checkbox("保存后立即确认并生成草稿凭证（含往来辅助核算）", value=False).props("dense")
+
+        def _recalc_due(_e=None):
+            try:
+                cp_obj = cp_map.get(int(cp_sel.value))
+                days = int(cp_obj.get("payment_term_days") or 30) if cp_obj else 30
+                bd = datetime.strptime((bdate_inp.value or today.isoformat()).strip(), "%Y-%m-%d").date()
+                due_inp.value = (bd + timedelta(days=days)).isoformat()
+            except Exception:
+                pass
+
+        def _on_btype_change(_e=None):
+            bt = btype_sel.value or "receivable"
+            opts = _cp_options_for(bt)
+            cp_sel.options = opts
+            if cp_sel.value not in opts:
+                cp_sel.value = next(iter(opts.keys()))
+            cp_sel.update()
+            target_ar = "1122" if bt == "receivable" else "2202"
+            if target_ar in acc_options:
+                ar_ap_sel.value = target_ar
+            _recalc_due()
+
+        btype_sel.on_value_change(_on_btype_change)
+        cp_sel.on_value_change(_recalc_due)
+        bdate_inp.on_value_change(_recalc_due)
+
+        def _save():
+            if not cp_sel.value:
+                show_toast("请选择往来单位", "warning")
+                return
+            amt_yuan = float(amt_inp.value or 0)
+            if amt_yuan <= 0:
+                show_toast("单据金额必须大于 0", "warning")
+                return
+            bd_str = (bdate_inp.value or "").strip()
+            dd_str = (due_inp.value or "").strip()
+            if not bd_str or not dd_str:
+                show_toast("请填写业务日期和到期日", "warning")
+                return
+            if dd_str < bd_str:
+                show_toast("到期日不能早于业务日期", "warning")
+                return
+            try:
+                user_id = (state.current_user or {}).get("id")
+                bill = ArApService.create_bill(
+                    ledger_id,
+                    bill_type=btype_sel.value or default_type,
+                    counterparty_id=int(cp_sel.value),
+                    bill_date=bd_str,
+                    due_date=dd_str,
+                    total_amount_fen=int(round(amt_yuan * 100)),
+                    contract_no=(contract_inp.value or "").strip(),
+                    ar_ap_subject_code=(ar_ap_sel.value or "").strip(),
+                    subject_code=(counter_sel.value or "").strip(),
+                    summary=(summary_inp.value or "").strip(),
+                    created_by=user_id,
+                )
+                if auto_confirm_cb.value:
+                    confirmed = ArApService.confirm_bill(
+                        ledger_id,
+                        int(bill["id"]),
+                        auto_voucher=True,
+                        direct_post=False,
+                        user_id=user_id,
+                    )
+                    vno = confirmed.get("voucher_no") or ""
+                    show_toast(f"单据 {bill['bill_no']} 已确认并生成草稿凭证 {vno}", "success")
+                else:
+                    show_toast(f"单据 {bill['bill_no']} 已保存为草稿", "success")
+                dialog.close()
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+
+        with ui.card_section().classes("row justify-end gap-2 pt-0"):
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+            ui.button("保存单据", color="primary", on_click=_save).props("no-caps")
+    dialog.open()
+
+
+def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
+    if not bill:
+        return
+    can_post = AuthService.check_permission(state.current_user, "post_voucher")
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[500px] max-w-full"):
+        with ui.card_section():
+            ui.label(f"确认单据 · {bill.get('bill_no')}").classes("text-lg font-bold")
+            ui.label(
+                f"往来单位：{bill.get('counterparty_name')} ｜ 金额：{_fmt_fen(bill.get('total_amount_fen'))}"
+            ).classes("text-sm mt-1").style("color:var(--c-text-secondary)")
+        with ui.card_section().classes("gap-2 pt-0"):
+            auto_v_cb = ui.checkbox("自动生成借贷平衡凭证（并挂载往来辅助核算）", value=True).props("dense")
+            direct_p_cb = ui.checkbox("直接过账（跳过草稿复核流程）", value=False).props("dense")
+            if not can_post:
+                direct_p_cb.set_visibility(False)
+            ui.label("提示：默认生成草稿凭证，便于会计复核后再正式过账；开启直接过账将立即计入总账与报表。").classes("text-xs").style("color:var(--c-text-muted)")
+
+        def _do_confirm():
+            try:
+                user_id = (state.current_user or {}).get("id")
+                res = ArApService.confirm_bill(
+                    ledger_id,
+                    int(bill["id"]),
+                    auto_voucher=bool(auto_v_cb.value),
+                    direct_post=bool(direct_p_cb.value) if (can_post and auto_v_cb.value) else False,
+                    user_id=user_id,
+                )
+                vno = res.get("voucher_no")
+                msg = f"单据 {res['bill_no']} 已确认" + (f"，关联凭证：{vno}" if vno else "")
+                show_toast(msg, "success")
+                dialog.close()
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+
+        with ui.card_section().classes("row justify-end gap-2"):
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+            ui.button("确认生单", color="primary", on_click=_do_confirm).props("no-caps")
+    dialog.open()
+
+
+def _show_settle_bill_dialog(ledger_id: int, bill: dict):
+    if not bill:
+        return
+    is_ar = bill.get("bill_type") == "receivable"
+    rem_yuan = _fen_to_yuan(bill.get("remaining_amount_fen"))
+    can_post = AuthService.check_permission(state.current_user, "post_voucher")
+    submit_idem = f"ui-stl-{bill['id']}-{uuid.uuid4().hex[:12]}"
+
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[520px] max-w-full"):
+        with ui.card_section():
+            ui.label(f"{'收款核销' if is_ar else '付款核销'} · {bill.get('bill_no')}").classes("text-lg font-bold")
+            ui.label(
+                f"往来单位：{bill.get('counterparty_name')} ｜ 当前未结余额：{format_amount(rem_yuan)}"
+            ).classes("text-sm mt-1").style("color:var(--c-text-secondary)")
+        with ui.card_section().classes("gap-2.5 pt-0"):
+            with ui.row().classes("w-full gap-2"):
+                amt_inp = ui.number(
+                    f"本次{'收款' if is_ar else '付款'}金额（元）*",
+                    value=rem_yuan,
+                    min=0.01,
+                    max=rem_yuan,
+                    format="%.2f",
+                ).props("outlined dense").classes("flex-1")
+                sdate_inp = ui.input("核销日期 *", value=date.today().isoformat()).props("type=date outlined dense").classes("flex-1")
+            method_sel = ui.select(
+                options=_PAY_METHOD_LABELS,
+                value="bank",
+                label="结算方式",
+            ).props("outlined dense").classes("w-full")
+            remark_inp = ui.input("核销备注", placeholder="例如：招商银行回单号 20261130...").props("outlined dense").classes("w-full")
+            auto_v_cb = ui.checkbox("自动生成收付款核销凭证（含往来辅助核算）", value=True).props("dense")
+            direct_p_cb = ui.checkbox("直接过账", value=False).props("dense")
+            if not can_post:
+                direct_p_cb.set_visibility(False)
+
+        def _do_settle():
+            val = float(amt_inp.value or 0)
+            if val <= 0:
+                show_toast("核销金额必须大于 0", "warning")
+                return
+            amt_fen = int(round(val * 100))
+            if amt_fen > int(bill.get("remaining_amount_fen") or 0):
+                show_toast(f"核销金额不能超过未结余额 {format_amount(rem_yuan)}", "warning")
+                return
+            try:
+                user_id = (state.current_user or {}).get("id")
+                res = ArApService.settle_bill(
+                    ledger_id,
+                    int(bill["id"]),
+                    amount_fen=amt_fen,
+                    settlement_date=(sdate_inp.value or date.today().isoformat()).strip(),
+                    payment_method=method_sel.value or "bank",
+                    auto_voucher=bool(auto_v_cb.value),
+                    direct_post=bool(direct_p_cb.value) if (can_post and auto_v_cb.value) else False,
+                    idempotency_key=submit_idem,
+                    remark=(remark_inp.value or "").strip(),
+                    user_id=user_id,
+                )
+                stl = res.get("settlement") or {}
+                vno = stl.get("voucher_no")
+                msg = f"核销成功（{stl.get('settlement_no', '')}）" + (f"，关联凭证：{vno}" if vno else "")
+                show_toast(msg, "success")
+                dialog.close()
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+
+        with ui.card_section().classes("row justify-end gap-2"):
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+            ui.button("确认核销", color="positive", on_click=_do_settle).props("no-caps")
+    dialog.open()
+
+
+def _show_bill_detail_dialog(ledger_id: int, bill_id: int):
+    detail = ArApService.get_bill(ledger_id, bill_id)
+    if not detail:
+        show_toast("单据不存在", "error")
+        return
+    st_label, st_color = _BILL_STATUS_META.get(detail.get("status"), ("未知", "grey"))
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[680px] max-w-full"):
+        with ui.card_section().classes("row items-center justify-between"):
+            ui.label(f"单据详情 · {detail.get('bill_no')}").classes("text-lg font-bold")
+            ui.badge(st_label, color=st_color)
+        with ui.card_section().classes("gap-1.5 pt-0 text-sm"):
+            ui.label(f"往来单位：{detail.get('counterparty_name')}（{detail.get('counterparty_code')}）")
+            ui.label(f"业务日期：{detail.get('bill_date')} ｜ 到期日：{detail.get('due_date')} ｜ 合同号：{detail.get('contract_no') or '—'}")
+            ui.label(
+                f"原币金额：{_fmt_fen(detail.get('total_amount_fen'))} ｜ "
+                f"已核销：{_fmt_fen(detail.get('settled_amount_fen'))} ｜ "
+                f"未结余额：{_fmt_fen(detail.get('remaining_amount_fen'))}"
+            ).classes("font-semibold")
+            ui.label(f"摘要：{detail.get('summary') or '—'}")
+            if detail.get("voucher_no"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.label("关联确认凭证：")
+                    ui.button(
+                        detail["voucher_no"],
+                        on_click=lambda v=detail["voucher_no"]: (dialog.close(), drill_down_to_voucher(v)),
+                    ).props("flat dense no-caps color=primary")
+
+            ui.separator().classes("my-2")
+            ui.label("收付款核销流水").classes("text-sm font-bold")
+            stls = detail.get("settlements") or []
+            if not stls:
+                ui.label("暂无核销记录").classes("text-xs").style("color:var(--c-text-muted)")
+            else:
+                cols = [
+                    {"name": "settlement_no", "label": "流水号", "field": "settlement_no", "align": "left"},
+                    {"name": "settlement_date", "label": "日期", "field": "settlement_date", "align": "center"},
+                    {"name": "amount", "label": "核销金额", "field": "amount", "align": "right"},
+                    {"name": "method", "label": "方式", "field": "method", "align": "center"},
+                    {"name": "voucher_no", "label": "核销凭证", "field": "voucher_no", "align": "center"},
+                    {"name": "remark", "label": "备注", "field": "remark", "align": "left"},
+                ]
+                srows = [
+                    {
+                        "id": s["id"],
+                        "settlement_no": s["settlement_no"],
+                        "settlement_date": s["settlement_date"],
+                        "amount": _fmt_fen(s["amount_fen"]),
+                        "method": _PAY_METHOD_LABELS.get(s.get("payment_method"), s.get("payment_method", "")),
+                        "voucher_no": s.get("voucher_no") or "—",
+                        "remark": s.get("remark") or "—",
+                    }
+                    for s in stls
+                ]
+                t = ui.table(columns=cols, rows=srows, row_key="id").classes("w-full text-xs")
+                apply_table_style(t)
+        with ui.card_section().classes("row justify-end"):
+            ui.button("关闭", on_click=dialog.close).props("flat no-caps")
+    dialog.open()
+
+
+def _confirm_void_bill(ledger_id: int, bill: dict):
+    if not bill:
+        return
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[420px] max-w-full"):
+        with ui.card_section():
+            ui.label("确认作废单据").classes("text-lg font-bold")
+            ui.label(f"确定要作废单据 {bill.get('bill_no')}（{bill.get('counterparty_name')}）吗？作废后不可恢复。").classes("text-sm mt-2")
+        def _do_void():
+            try:
+                ArApService.void_bill(ledger_id, int(bill["id"]))
+                show_toast(f"单据 {bill.get('bill_no')} 已作废", "success")
+                dialog.close()
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+        with ui.card_section().classes("row justify-end gap-2"):
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+            ui.button("确认作废", color="negative", on_click=_do_void).props("no-caps")
+    dialog.open()
+
+
+# ═══════════════════════════════════════════════════════
+#  Tab 3: 账龄分析（6 档账龄 + 逾期占比 + 超授信预警）
+# ═══════════════════════════════════════════════════════
+
+def _render_aging_tab(ledger_id: int):
+    with ui.card().classes("w-full mb-3"):
+        with ui.card_section().classes("py-2.5 px-4"):
+            with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
+                SectionHeader("6 档账龄与授信风险分析", icon="hourglass_top")
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    atype_sel = ui.select(
+                        options={"receivable": "应收账龄 (AR)", "payable": "应付账龄 (AP)"},
+                        value="receivable",
+                        label="账龄口径",
+                    ).props("outlined dense").classes("w-40")
+                    as_of_inp = ui.input("基准日期", value=date.today().isoformat()).props("type=date outlined dense").classes("w-40")
+                    query_btn = ui.button("刷新账龄", color="primary", icon="refresh").props("dense no-caps")
+
+    body = ui.column().classes("w-full gap-3")
+
+    def _load_aging():
+        body.clear()
+        try:
+            rep = ArApService.get_aging_report(
+                ledger_id,
+                bill_type=atype_sel.value or "receivable",
+                as_of_date=(as_of_inp.value or date.today().isoformat()).strip(),
+            )
+        except Exception as exc:
+            show_toast(str(exc), "error")
+            return
+
+        sm = rep.get("summary") or {}
+        rows_data = rep.get("rows") or []
+
+        with body:
+            render_kpi_cards([
+                ("未结总余额", _fen_to_yuan(sm.get("total_remaining_fen")), "account_balance_wallet", "blue", f"涉及 {sm.get('counterparty_count', 0)} 家单位"),
+                ("未到期金额", _fen_to_yuan(sm.get("not_due_fen")), "schedule", "green", f"基准日 {rep.get('as_of_date')}"),
+                ("逾期合计", _fen_to_yuan(sm.get("overdue_fen")), "warning", "red", f"逾期占比 {sm.get('overdue_ratio', 0):.1f}%"),
+                ("超授信预警", f"{sm.get('over_credit_count', 0)} 家", "gpp_maybe", "orange", "未结余额超出信用额度"),
+            ])
+
+            with ui.card().classes("w-full"):
+                if not rows_data:
+                    with ui.card_section().classes("w-full"):
+                        EmptyState(
+                            icon="hourglass_empty",
+                            message="当前口径下无未结应收/应付余额",
+                            hint="请先确认应收/应付单据后再查看账龄分布",
+                        )
+                    return
+
+                columns = [
+                    {"name": "cp_name", "label": "往来单位", "field": "cp_name", "align": "left"},
+                    {"name": "not_due", "label": "未到期", "field": "not_due", "align": "right"},
+                    {"name": "d1_30", "label": "1-30天", "field": "d1_30", "align": "right"},
+                    {"name": "d31_60", "label": "31-60天", "field": "d31_60", "align": "right"},
+                    {"name": "d61_90", "label": "61-90天", "field": "d61_90", "align": "right"},
+                    {"name": "d91_180", "label": "91-180天", "field": "d91_180", "align": "right"},
+                    {"name": "d180_plus", "label": "180天+", "field": "d180_plus", "align": "right"},
+                    {"name": "overdue", "label": "逾期合计", "field": "overdue", "align": "right"},
+                    {"name": "total", "label": "未结合计", "field": "total", "align": "right"},
+                    {"name": "credit_state", "label": "授信状态", "field": "credit_state", "align": "center"},
+                ]
+                trows = []
+                for r in rows_data:
+                    if r.get("over_credit"):
+                        c_lbl, c_col = "超授信", "negative"
+                    elif int(r.get("credit_limit_fen") or 0) > 0:
+                        c_lbl, c_col = "正常", "positive"
+                    else:
+                        c_lbl, c_col = "未设限", "grey"
+                    trows.append({
+                        "id": str(r["counterparty_id"]),
+                        "cp_name": f"{r.get('counterparty_name')} ({r.get('counterparty_code')})",
+                        "not_due": _fmt_fen(r["not_due_fen"]),
+                        "d1_30": _fmt_fen(r["d1_30_fen"]),
+                        "d31_60": _fmt_fen(r["d31_60_fen"]),
+                        "d61_90": _fmt_fen(r["d61_90_fen"]),
+                        "d91_180": _fmt_fen(r["d91_180_fen"]),
+                        "d180_plus": _fmt_fen(r["d180_plus_fen"]),
+                        "overdue": _fmt_fen(r["overdue_fen"]),
+                        "total": _fmt_fen(r["total_remaining_fen"]),
+                        "credit_state": c_lbl,
+                        "credit_color": c_col,
+                    })
+
+                trows.append({
+                    "id": "__total__",
+                    "cp_name": "合计",
+                    "not_due": _fmt_fen(sum(r["not_due_fen"] for r in rows_data)),
+                    "d1_30": _fmt_fen(sum(r["d1_30_fen"] for r in rows_data)),
+                    "d31_60": _fmt_fen(sum(r["d31_60_fen"] for r in rows_data)),
+                    "d61_90": _fmt_fen(sum(r["d61_90_fen"] for r in rows_data)),
+                    "d91_180": _fmt_fen(sum(r["d91_180_fen"] for r in rows_data)),
+                    "d180_plus": _fmt_fen(sum(r["d180_plus_fen"] for r in rows_data)),
+                    "overdue": _fmt_fen(sm.get("overdue_fen")),
+                    "total": _fmt_fen(sm.get("total_remaining_fen")),
+                    "credit_state": "—",
+                    "credit_color": "grey",
+                })
+
+                tbl = ui.table(columns=columns, rows=trows, row_key="id").classes("w-full text-sm")
+                apply_table_style(tbl)
+                tbl.add_slot("body-cell-credit_state", r"""
+                    <q-td key="credit_state" :props="props">
+                        <q-badge v-if="props.row.credit_state !== '—'" :color="props.row.credit_color" :label="props.row.credit_state" />
+                        <span v-else>—</span>
+                    </q-td>
+                """)
+
+    query_btn.on_click(_load_aging)
+    atype_sel.on_value_change(lambda _e: _load_aging())
+    _load_aging()
+
+
+# ═══════════════════════════════════════════════════════
+#  Tab 4: 往来对账单（逐笔滚动余额 + CSV 导出）
+# ═══════════════════════════════════════════════════════
+
+def _render_statement_tab(ledger_id: int):
+    cps = CounterpartyService.list(ledger_id, active_only=False) or []
+    if not cps:
+        with ui.card().classes("w-full"):
+            with ui.card_section():
+                EmptyState(icon="fact_check", message="暂无往来单位", hint="请先在「往来主档」新增客户或供应商后再生成对账单")
+        return
+
+    cp_opts = {c["id"]: f"{c['code']} · {c['name']}" for c in cps}
+    today = date.today()
+    last_stmt = {"data": None}
+
+    with ui.card().classes("w-full mb-3"):
+        with ui.card_section().classes("py-2.5 px-4"):
+            with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
+                SectionHeader("往来对账单", icon="fact_check")
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    cp_sel = ui.select(options=cp_opts, value=cps[0]["id"], label="往来单位").props("outlined dense use-input input-debounce=0").classes("w-56")
+                    stype_sel = ui.select(
+                        options={"receivable": "应收对账 (AR)", "payable": "应付对账 (AP)"},
+                        value="receivable",
+                        label="对账方向",
+                    ).props("outlined dense").classes("w-36")
+                    start_inp = ui.input("开始日期", value=date(today.year, 1, 1).isoformat()).props("type=date outlined dense").classes("w-36")
+                    end_inp = ui.input("结束日期", value=today.isoformat()).props("type=date outlined dense").classes("w-36")
+                    gen_btn = ui.button("生成对账单", color="primary", icon="search").props("dense no-caps")
+                    export_btn = ui.button("导出 CSV", color="secondary", icon="download").props("dense outline no-caps")
+
+    stmt_body = ui.column().classes("w-full gap-3")
+
+    def _load_statement():
+        stmt_body.clear()
+        s_str = (start_inp.value or "").strip()
+        e_str = (end_inp.value or "").strip()
+        if s_str and e_str and s_str > e_str:
+            show_toast("开始日期不能晚于结束日期", "warning")
+            return
+        try:
+            stmt = ArApService.get_statement(
+                ledger_id,
+                int(cp_sel.value),
+                bill_type=stype_sel.value or "receivable",
+                start_date=s_str or None,
+                end_date=e_str or None,
+            )
+            last_stmt["data"] = stmt
+        except Exception as exc:
+            show_toast(str(exc), "error")
+            return
+
+        with stmt_body:
+            render_kpi_cards([
+                ("期初余额", _fen_to_yuan(stmt.get("opening_balance_fen")), "start", "blue", f"{stmt['start_date']} 期初"),
+                ("本期新增", _fen_to_yuan(stmt.get("period_billed_fen")), "add_circle_outline", "orange", "本期已确认单据"),
+                ("本期核销", _fen_to_yuan(stmt.get("period_settled_fen")), "check_circle_outline", "green", "本期收付款核销"),
+                ("期末余额", _fen_to_yuan(stmt.get("closing_balance_fen")), "account_balance", "purple", f"截至 {stmt['end_date']}"),
+            ])
+
+            with ui.card().classes("w-full"):
+                lines = stmt.get("lines") or []
+                if not lines:
+                    with ui.card_section().classes("w-full"):
+                        EmptyState(
+                            icon="fact_check",
+                            message="该期间暂无往来明细",
+                            hint="可调整日期区间或核对往来方向（应收/应付）",
+                        )
+                    return
+
+                columns = [
+                    {"name": "date", "label": "日期", "field": "date", "align": "center", "style": "width:105px"},
+                    {"name": "doc_type", "label": "业务类型", "field": "doc_type", "align": "center", "style": "width:96px"},
+                    {"name": "doc_no", "label": "单据/流水号", "field": "doc_no", "align": "left", "style": "width:135px"},
+                    {"name": "summary", "label": "摘要", "field": "summary", "align": "left"},
+                    {"name": "billed", "label": "本期增加", "field": "billed", "align": "right", "style": "width:118px"},
+                    {"name": "settled", "label": "本期核销", "field": "settled", "align": "right", "style": "width:118px"},
+                    {"name": "balance", "label": "结存余额", "field": "balance", "align": "right", "style": "width:124px"},
+                    {"name": "voucher_no", "label": "关联凭证", "field": "voucher_no", "align": "center", "style": "width:115px"},
+                ]
+                rows = [
+                    {
+                        "id": f"open",
+                        "date": stmt["start_date"],
+                        "doc_type": "期初结转",
+                        "doc_no": "—",
+                        "summary": "期初余额",
+                        "billed": "—",
+                        "settled": "—",
+                        "balance": _fmt_fen(stmt.get("opening_balance_fen")),
+                        "voucher_no": "",
+                    }
+                ]
+                for idx, ln in enumerate(lines, 1):
+                    rows.append({
+                        "id": f"ln-{idx}",
+                        "date": ln["date"],
+                        "doc_type": ln["doc_type"],
+                        "doc_no": ln["doc_no"],
+                        "summary": ln.get("summary") or "—",
+                        "billed": _fmt_fen(ln["billed_fen"]) if ln.get("billed_fen") else "—",
+                        "settled": _fmt_fen(ln["settled_fen"]) if ln.get("settled_fen") else "—",
+                        "balance": _fmt_fen(ln["balance_fen"]),
+                        "voucher_no": ln.get("voucher_no") or "",
+                    })
+
+                tbl = ui.table(columns=columns, rows=rows, row_key="id", pagination={"rowsPerPage": 20}).classes("w-full text-sm")
+                apply_table_style(tbl)
+                tbl.add_slot("body-cell-voucher_no", r"""
+                    <q-td key="voucher_no" :props="props">
+                        <q-btn v-if="props.row.voucher_no" flat dense no-caps size="sm" color="primary"
+                               :label="props.row.voucher_no"
+                               @click="$parent.$emit('drill_voucher', props.row.voucher_no)" />
+                        <span v-else class="text-grey-5">—</span>
+                    </q-td>
+                """)
+                tbl.on("drill_voucher", lambda e: drill_down_to_voucher(str(_event_arg(e))))
+
+    def _export_csv():
+        stmt = last_stmt.get("data")
+        if not stmt:
+            show_toast("请先生成对账单", "warning")
+            return
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        cp = stmt["counterparty"]
+        writer.writerow(["往来单位", f"{cp['name']} ({cp['code']})", "期间", f"{stmt['start_date']} ~ {stmt['end_date']}"])
+        writer.writerow(["日期", "业务类型", "单据/流水号", "合同号", "摘要", "本期增加(元)", "本期核销(元)", "结存余额(元)", "关联凭证"])
+        writer.writerow([stmt["start_date"], "期初结转", "", "", "期初余额", "", "", f"{_fen_to_yuan(stmt['opening_balance_fen']):.2f}", ""])
+        for ln in stmt.get("lines") or []:
+            writer.writerow([
+                ln["date"],
+                ln["doc_type"],
+                ln["doc_no"],
+                ln.get("contract_no") or "",
+                ln.get("summary") or "",
+                f"{_fen_to_yuan(ln['billed_fen']):.2f}" if ln.get("billed_fen") else "",
+                f"{_fen_to_yuan(ln['settled_fen']):.2f}" if ln.get("settled_fen") else "",
+                f"{_fen_to_yuan(ln['balance_fen']):.2f}",
+                ln.get("voucher_no") or "",
+            ])
+        writer.writerow([
+            stmt["end_date"], "本期合计", "", "", "期末结存",
+            f"{_fen_to_yuan(stmt['period_billed_fen']):.2f}",
+            f"{_fen_to_yuan(stmt['period_settled_fen']):.2f}",
+            f"{_fen_to_yuan(stmt['closing_balance_fen']):.2f}",
+            "",
+        ])
+        csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        fname = f"statement_{cp['code']}_{stmt['start_date']}_{stmt['end_date']}.csv"
+        ui.download(csv_bytes, filename=fname)
+
+    gen_btn.on_click(_load_statement)
+    export_btn.on_click(_export_csv)
+    cp_sel.on_value_change(lambda _e: _load_statement())
+    stype_sel.on_value_change(lambda _e: _load_statement())
+    _load_statement()

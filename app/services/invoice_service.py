@@ -42,6 +42,8 @@ class InvoiceService:
         normalized["tax_amount"] = float(tax_amount)
         normalized["total_with_tax"] = float(gross_amount)
         normalized["status"] = str(payload.get("status") or "unverified").strip().lower()
+        if payload.get("counterparty_id") not in (None, ""):
+            normalized["counterparty_id"] = int(payload["counterparty_id"])
         return normalized
 
     @staticmethod
