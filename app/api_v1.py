@@ -14,6 +14,7 @@ from app.security import (
     SESSION_COOKIE_NAME,
     _verify_live_claims,
     consume_cookie_exchange_token,
+    consume_refresh_token,
     create_access_token,
     create_refresh_token,
     decode_jwt,
@@ -261,30 +262,8 @@ def api_v1_exchange_cookie(body: CookieExchangeRequest, request: Request):
 
 @router.post("/auth/refresh")
 def api_v1_refresh(body: RefreshRequest):
-    try:
-        claims = decode_jwt(body.refresh_token, expected_type="refresh")
-    except PermissionError as exc:
-        raise HTTPException(status_code=401, detail=str(exc))
-    _verify_live_claims(claims)
-
-    uid = claims.get("id")
-    fresh_user = AuthService.get_by_id(uid) if uid else None
-    if fresh_user is not None:
-        if not fresh_user.get("is_active", 1):
-            raise HTTPException(status_code=401, detail="账号已停用")
-        user_payload = fresh_user
-    else:
-        user_payload = {
-            "id": claims.get("id", 0),
-            "username": claims.get("username", ""),
-            "role": claims.get("role", "viewer"),
-            "ledger_id": claims.get("ledger_id"),
-            "counterparty_id": claims.get("counterparty_id"),
-            "token_version": claims.get("tv", 1),
-        }
-
-    # Refresh Token Rotation：吊销旧 refresh_token 并签发全新一对令牌
-    revoke_token(body.refresh_token, reason="refresh_rotate")
+    # 原子校验并一次性吊销旧 refresh_token（防并发重放与吊销失败时静默签发）
+    user_payload = consume_refresh_token(body.refresh_token, reason="refresh_rotate")
     new_access = create_access_token(user_payload)
     new_refresh = create_refresh_token(user_payload)
     return {
@@ -324,12 +303,15 @@ async def api_v1_logout(request: Request):
 
 @router.get("/auth/me")
 def api_v1_me(user: dict = Depends(require_api_user)):
-    if user.get("role") != "admin" and user.get("ledger_id") is None:
-        ledgers = []
+    if user.get("role") != "admin":
+        lid = user.get("ledger_id")
+        if lid is None:
+            ledgers = []
+        else:
+            own = LedgerService.get_by_id(int(lid))
+            ledgers = [own] if own else []
     else:
         ledgers = LedgerService.get_all() or []
-        if user.get("role") != "admin":
-            ledgers = [l for l in ledgers if int(l["id"]) == int(user["ledger_id"])]
     return {
         "success": True,
         "user": user,

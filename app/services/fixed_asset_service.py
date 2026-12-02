@@ -1,8 +1,29 @@
 """固定资产服务层 — 使用 Repository 模式"""
+import math
 from app.services._utils import run_async
 from app.repository.fixed_asset_repository import FixedAssetRepository
 
 _fa_repo = FixedAssetRepository()
+_MAX_FA_AMOUNT_CENTS = 10**14  # 资产金额上限：1 万亿元（10^14 分，远低于 SQLite 64 位有符号整数上限）
+_MAX_USEFUL_LIFE_MONTHS = 12000  # 1000 年
+
+
+def _validate_cents_amount(raw, field_name: str, allow_zero: bool = False) -> int:
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_name}必须是有效数字")
+    if isinstance(raw, float) and not math.isfinite(raw):
+        raise ValueError(f"{field_name}不能为 NaN 或无穷大")
+    try:
+        val = int(round(raw)) if isinstance(raw, float) else int(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field_name}必须是有效数字") from exc
+    if not allow_zero and val <= 0:
+        raise ValueError(f"{field_name}必须大于 0")
+    if allow_zero and val < 0:
+        raise ValueError(f"{field_name}不能为负数")
+    if val > _MAX_FA_AMOUNT_CENTS:
+        raise ValueError(f"{field_name}超出允许范围")
+    return val
 
 
 class FixedAssetService:
@@ -11,6 +32,10 @@ class FixedAssetService:
     @staticmethod
     def get_all(ledger_id, status=None):
         return run_async(_fa_repo.get_by_ledger(ledger_id, status=status))
+
+    @staticmethod
+    def get_all_dicts(ledger_id, status=None):
+        return run_async(_fa_repo.get_dicts_by_ledger(ledger_id, status=status))
 
     @staticmethod
     def get_by_id(asset_id):
@@ -27,25 +52,35 @@ class FixedAssetService:
         name = str(asset_name or "").strip()
         if not code or not name:
             raise ValueError("资产编码和资产名称不能为空")
-        if (original_value or 0) <= 0:
-            raise ValueError("资产原值必须大于 0")
-        if int(useful_life_months or 0) <= 0:
-            raise ValueError("使用年限（月）必须大于 0")
-        residual_rate = float(kwargs.get("residual_rate", 0.05) if kwargs.get("residual_rate") is not None else 0.05)
-        if residual_rate < 0 or residual_rate >= 1:
+        ov_cents = _validate_cents_amount(original_value, "资产原值", allow_zero=False)
+        if isinstance(useful_life_months, bool):
+            raise ValueError("使用年限（月）必须是正整数")
+        try:
+            life = int(useful_life_months or 0)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("使用年限（月）必须是正整数") from exc
+        if life <= 0 or life > _MAX_USEFUL_LIFE_MONTHS:
+            raise ValueError("使用年限（月）必须在 1 到 12000 之间")
+        raw_rr = kwargs.get("residual_rate", 0.05)
+        if isinstance(raw_rr, bool):
+            raise ValueError("残值率必须是有效数字")
+        try:
+            residual_rate = float(0.05 if raw_rr is None else raw_rr)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("残值率必须是有效数字") from exc
+        if not math.isfinite(residual_rate) or residual_rate < 0 or residual_rate >= 1:
             raise ValueError("残值率必须在 0 到 1 之间（不含 1）")
         kwargs["residual_rate"] = residual_rate
         return run_async(_fa_repo.create(
             ledger_id=ledger_id, asset_code=code,
-            asset_name=name, original_value=original_value,
-            useful_life_months=int(useful_life_months), **kwargs,
+            asset_name=name, original_value=ov_cents,
+            useful_life_months=life, **kwargs,
         ))
 
     @staticmethod
     def dispose(asset_id, dispose_type, proceeds=0):
-        if (proceeds or 0) < 0:
-            raise ValueError("处置收入不能为负数")
-        return run_async(_fa_repo.dispose(asset_id, dispose_type, proceeds=proceeds))
+        proceeds_cents = _validate_cents_amount(0 if proceeds is None else proceeds, "处置收入", allow_zero=True)
+        return run_async(_fa_repo.dispose(asset_id, dispose_type, proceeds=proceeds_cents))
 
     # ── 折旧计算（业务逻辑，保留在服务层） ──
 

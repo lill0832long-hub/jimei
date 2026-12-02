@@ -31,6 +31,7 @@ PERMISSIONS = {
     "view_reports": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT, ROLE_REVIEWER, ROLE_POSTER, ROLE_VIEWER},
     "export_data": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
     "manage_ledger": {ROLE_ADMIN},
+    "manage_global_accounts": {ROLE_ADMIN},
     "manage_budget": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
     "manage_tax": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
     "manage_period": {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT},
@@ -76,6 +77,40 @@ class AuthService:
             username=username, password_hash=password_hash,
             role=role, ledger_id=ledger_id, **kwargs
         ))
+
+    @staticmethod
+    def authorize_user_creation(actor, target_role: str, target_ledger_id=None) -> tuple[str, int | None]:
+        """校验操作者是否有权创建指定角色与账套归属的内部用户（防止低权限提权为全局 admin 或跨账套建号）。"""
+        if not actor or not AuthService.check_permission(actor, "manage_users"):
+            raise PermissionError("无权创建用户：仅管理员或企业管理员可执行此操作")
+
+        actor_role = str(actor.get("role") or ROLE_VIEWER).strip()
+        clean_role = str(target_role or "").strip()
+        allowed_all = {ROLE_ADMIN, ROLE_TENANT_ADMIN, ROLE_ACCOUNTANT, ROLE_REVIEWER, ROLE_POSTER, ROLE_VIEWER}
+        allowed_tenant = {ROLE_ACCOUNTANT, ROLE_REVIEWER, ROLE_POSTER, ROLE_VIEWER}
+
+        if clean_role not in allowed_all:
+            raise ValueError(f"不支持的用户角色: {clean_role}")
+
+        if actor_role == ROLE_ADMIN:
+            lid = int(target_ledger_id) if target_ledger_id not in (None, "") else None
+            return clean_role, lid
+
+        # tenant_admin 仅可在自身绑定账套内创建普通内部成员，严禁授予 admin / tenant_admin 或跨账套创建
+        actor_lid = actor.get("ledger_id")
+        if actor_lid in (None, ""):
+            raise PermissionError("当前账号未绑定账套，无权创建成员")
+        if clean_role not in allowed_tenant:
+            raise PermissionError("无权授予管理员角色：仅全局管理员可创建管理员账号")
+        if target_ledger_id not in (None, "") and int(target_ledger_id) != int(actor_lid):
+            raise PermissionError("无权为其他账套创建用户")
+        return clean_role, int(actor_lid)
+
+    @staticmethod
+    def create_for_actor(actor, username, password, role="accountant", ledger_id=None, **kwargs):
+        """带执行者权限与账套归属强校验的用户创建入口。"""
+        safe_role, safe_lid = AuthService.authorize_user_creation(actor, role, ledger_id)
+        return AuthService.create(username, password, role=safe_role, ledger_id=safe_lid, **kwargs)
 
     @staticmethod
     def get_by_id(user_id):

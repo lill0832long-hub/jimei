@@ -878,90 +878,126 @@ class ReportRepository:
                     return round(cr - dr, 2)
                 return 0
 
-            def _child_accounts(parent_code):
-                return children_map.get(parent_code, [])
+            def _descendant_accounts(parent_code):
+                """递归遍历指定科目的全部下级明细科目（支持任意层级，按编码有序且防止成环）。"""
+                result = []
+                visited = {parent_code}
+                stack = [(ch, 2) for ch in reversed(children_map.get(parent_code, []))]
+                while stack:
+                    ch, depth = stack.pop()
+                    code = ch["code"]
+                    if code in visited:
+                        continue
+                    visited.add(code)
+                    result.append((ch, depth))
+                    for grand in reversed(children_map.get(code, [])):
+                        if grand["code"] not in visited:
+                            stack.append((grand, depth + 1))
+                return result
 
             rows = []
 
-            # 一、营业收入
+            # 一、营业收入（先遍历顶层营业收入科目及其全部多级子科目，再兜底扫入成环或孤儿营业收入科目，确保每科目至多计一次且绝不漏计）
             rows.append({"name": "一、营业收入", "code": "", "level": 0, "month": None, "ytd": None, "type": "header"})
-            rev_codes = [a for a in accounts if a.category == "收入" and a.sub_category == "营业收入" and not a.parent_code]
+            all_op_rev_accts = [a for a in accounts if a.category == "收入" and a.sub_category == "营业收入"]
+            rev_codes = [a for a in all_op_rev_accts if not a.parent_code]
             # Include accounts classified as expense but used as revenue in JEs
-            _rev_set = set(r.code for r in rev_codes)
+            _rev_set = set(a.code for a in all_op_rev_accts)
             for acct in accounts:
                 if acct.code not in _rev_set and not acct.parent_code:
                     jn = _je_names.get(acct.code, "")
                     if "收入" in jn and acct.category == "费用":
                         rev_codes.append(acct)
-            total_rev_month = 0
-            total_rev_ytd = 0
-            for r in rev_codes:
-                children = _child_accounts(r.code)
-                m_parent = _revenue_month(code=r.code)
-                y_parent = _revenue_ytd(code=r.code)
+                        _rev_set.add(acct.code)
+            total_rev_month = 0.0
+            total_rev_ytd = 0.0
+            seen_rev = set()
+
+            def _visit_rev_branch(root_acct):
+                nonlocal total_rev_month, total_rev_ytd
+                if root_acct.code in seen_rev:
+                    return
+                seen_rev.add(root_acct.code)
+                m_parent = _revenue_month(code=root_acct.code)
+                y_parent = _revenue_ytd(code=root_acct.code)
                 if m_parent or y_parent:
-                    rows.append({"name": r.name, "code": r.code, "level": 1, "month": m_parent, "ytd": y_parent, "type": "revenue_item"})
+                    rows.append({"name": root_acct.name, "code": root_acct.code, "level": 1, "month": m_parent, "ytd": y_parent, "type": "revenue_item"})
                     total_rev_month += m_parent
                     total_rev_ytd += y_parent
-                if children:
-                    for ch in children:
-                        m = _revenue_month(code=ch["code"])
-                        y = _revenue_ytd(code=ch["code"])
-                        if m or y:
-                            rows.append({"name": ch["name"], "code": ch["code"], "level": 2, "month": m, "ytd": y, "type": "revenue_item"})
-                            total_rev_month += m
-                            total_rev_ytd += y
+                for ch, depth in _descendant_accounts(root_acct.code):
+                    cc = ch["code"]
+                    if cc in seen_rev:
+                        continue
+                    seen_rev.add(cc)
+                    m = _revenue_month(code=cc)
+                    y = _revenue_ytd(code=cc)
+                    if m or y:
+                        rows.append({"name": ch["name"], "code": cc, "level": depth, "month": m, "ytd": y, "type": "revenue_item"})
+                        total_rev_month += m
+                        total_rev_ytd += y
+
+            for r in rev_codes:
+                _visit_rev_branch(r)
+            # 兜底遍历：若存在 parent_code 成环或父科目缺失/停用的营业收入科目，确保全部已过账收入准确计入且每科目仅计一次
+            for orphan_or_cycle in all_op_rev_accts:
+                if orphan_or_cycle.code not in seen_rev:
+                    _visit_rev_branch(orphan_or_cycle)
+            total_rev_month = round(total_rev_month, 2)
+            total_rev_ytd = round(total_rev_ytd, 2)
             rows.append({"name": "营业收入合计", "code": "", "level": 0, "month": total_rev_month, "ytd": total_rev_ytd, "type": "rev_total"})
 
-            # 辅助汇总函数：同时汇总 6xxx（一般企业准则）与 5xxx（小企业准则）及其全部下级明细科目
+            # 辅助汇总函数：同时兼容 6xxx（一般企业准则）与 5xxx（小企业准则）及其全部多级下级明细科目；
+            # 跨全报表费用/收入分组共享去重集合（seen_exp / seen_rev），杜绝组内及跨组层级重复计费或漏计多级子科目。
+            seen_exp = set()
+
             def _collect_exp_group(codes):
                 tot_m, tot_y = 0.0, 0.0
                 child_rows = []
-                seen = set()
                 for c in codes:
-                    if c in seen:
+                    resolved = _find_code(c)
+                    if resolved not in acct_map or resolved in seen_exp:
                         continue
-                    seen.add(c)
-                    m_p = _expense_month(code=c)
-                    y_p = _expense_ytd(code=c)
+                    seen_exp.add(resolved)
+                    m_p = _expense_month(code=resolved)
+                    y_p = _expense_ytd(code=resolved)
                     tot_m += m_p
                     tot_y += y_p
-                    for ch in _child_accounts(c):
-                        cc = ch["code"]
-                        if cc in seen:
+                    for ch, depth in _descendant_accounts(resolved):
+                        cc = _find_code(ch["code"])
+                        if cc not in acct_map or cc in seen_exp:
                             continue
-                        seen.add(cc)
+                        seen_exp.add(cc)
                         m = _expense_month(code=cc)
                         y = _expense_ytd(code=cc)
                         tot_m += m
                         tot_y += y
                         if m or y:
-                            child_rows.append({"name": ch["name"], "code": cc, "level": 2, "month": m, "ytd": y, "type": "expense_item"})
+                            child_rows.append({"name": ch["name"], "code": cc, "level": depth, "month": m, "ytd": y, "type": "expense_item"})
                 return round(tot_m, 2), round(tot_y, 2), child_rows
 
             def _collect_rev_group(codes):
                 tot_m, tot_y = 0.0, 0.0
                 child_rows = []
-                seen = set()
                 for c in codes:
-                    if c in seen:
+                    resolved = _find_code(c)
+                    if resolved not in acct_map or resolved in seen_rev:
                         continue
-                    seen.add(c)
-                    m_p = _revenue_month(code=c)
-                    y_p = _revenue_ytd(code=c)
+                    seen_rev.add(resolved)
+                    m_p = _revenue_month(code=resolved)
+                    y_p = _revenue_ytd(code=resolved)
                     tot_m += m_p
                     tot_y += y_p
-                    for ch in _child_accounts(c):
-                        cc = ch["code"]
-                        if cc in seen:
+                    for ch, depth in _descendant_accounts(resolved):
+                        cc = _find_code(ch["code"])
+                        if cc not in acct_map or cc in seen_rev:
                             continue
-                        seen.add(cc)
+                        seen_rev.add(cc)
                         m = _revenue_month(code=cc)
                         y = _revenue_ytd(code=cc)
                         tot_m += m
                         tot_y += y
                         if m or y:
-                            child_rows.append({"name": ch["name"], "code": cc, "level": 2, "month": m, "ytd": y, "type": "revenue_item"})
+                            child_rows.append({"name": ch["name"], "code": cc, "level": depth, "month": m, "ytd": y, "type": "revenue_item"})
                 return round(tot_m, 2), round(tot_y, 2), child_rows
 
             # 减：营业成本（兼容 6401/5401/6402/5402 及其子科目）

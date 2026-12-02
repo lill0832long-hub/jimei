@@ -14,10 +14,56 @@ from enum import Enum
 
 logger = logging.getLogger(__name__)
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "finance_v2.db")
+def resolve_database_settings() -> tuple[str, str, float]:
+    """统一解析 (DB_PATH, DATABASE_URL, SQLITE_TIMEOUT)，与 SQLAlchemy make_url 保持 100% 一致（自动剥离 SQLite URL 查询参数）。"""
+    default_db = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(__file__)), "finance_v2.db"))
+    env_url = (os.getenv("DATABASE_URL") or "").strip()
+    env_path = (os.getenv("NIVO_DB_PATH") or "").strip()
+    timeout_sec = 30.0
+
+    if env_url:
+        db_path = os.path.abspath(env_path) if env_path else default_db
+        if env_url.startswith("sqlite"):
+            parsed_db = None
+            try:
+                from sqlalchemy.engine.url import make_url
+                u = make_url(env_url)
+                parsed_db = u.database
+                raw_to = u.query.get("timeout")
+                if isinstance(raw_to, (list, tuple)):
+                    raw_to = raw_to[0] if raw_to else None
+                if raw_to is not None:
+                    try:
+                        timeout_sec = max(1.0, float(raw_to))
+                    except (TypeError, ValueError):
+                        pass
+            except Exception:
+                from urllib.parse import parse_qs, urlsplit
+                sp = urlsplit(env_url)
+                p = sp.path
+                if p.startswith("/") and len(p) >= 3 and p[2] == ":":
+                    p = p[1:]
+                parsed_db = p
+                qs = parse_qs(sp.query)
+                if "timeout" in qs and qs["timeout"]:
+                    try:
+                        timeout_sec = max(1.0, float(qs["timeout"][0]))
+                    except (TypeError, ValueError):
+                        pass
+            if parsed_db and parsed_db != ":memory:":
+                db_path = os.path.abspath(parsed_db)
+        return db_path, env_url, timeout_sec
+
+    if env_path:
+        abs_path = os.path.abspath(env_path)
+        return abs_path, f"sqlite+aiosqlite:///{abs_path.replace(os.sep, '/')}", timeout_sec
+
+    return default_db, f"sqlite+aiosqlite:///{default_db.replace(os.sep, '/')}", timeout_sec
+
+
+DB_PATH, _RESOLVED_DATABASE_URL, _DB_TIMEOUT = resolve_database_settings()
 
 # ── 连接池配置 ──
-_DB_TIMEOUT = 30  # 连接超时（秒）
 _pool_lock = threading.Lock()
 _connection_pool = []
 _pool_max_size = 5
@@ -340,15 +386,32 @@ def init_db():
     # 初始化默认汇率数据
     _init_default_exchange_rates(c)
 
-    # 创建默认管理员账户（支持 NIVO_INIT_ADMIN_PASSWORD 生产环境变量以 bcrypt 哈希初始化）
+    # 创建默认管理员账户（支持 NIVO_INIT_ADMIN_PASSWORD 生产环境变量以 bcrypt 哈希初始化；生产模式禁止回退固定开发凭据）
     c.execute("SELECT COUNT(*) FROM users")
     if c.fetchone()[0] == 0:
         import logging as _log
         _init_pwd = (os.getenv("NIVO_INIT_ADMIN_PASSWORD") or "").strip()
+        _is_prod = (os.getenv("NIVO_ENV") or "").strip().lower() in ("prod", "production")
         if _init_pwd:
+            if _is_prod and len(_init_pwd) < 12:
+                try:
+                    conn.rollback()
+                    conn.close()
+                except Exception:
+                    pass
+                raise RuntimeError("生产环境 NIVO_INIT_ADMIN_PASSWORD 长度不能少于 12 位")
             import bcrypt as _bcrypt
             _admin_hash = _bcrypt.hashpw(_init_pwd.encode("utf-8"), _bcrypt.gensalt(rounds=12)).decode("utf-8")
         else:
+            if _is_prod:
+                try:
+                    conn.rollback()
+                    conn.close()
+                except Exception:
+                    pass
+                raise RuntimeError(
+                    "生产环境（NIVO_ENV=production）首次初始化空库必须配置强密码环境变量 NIVO_INIT_ADMIN_PASSWORD（至少 12 位），禁止使用默认开发凭据"
+                )
             _log.getLogger(__name__).warning(
                 "未配置 NIVO_INIT_ADMIN_PASSWORD，将使用开发默认管理员密码初始化，生产环境请立即修改或配置该环境变量"
             )

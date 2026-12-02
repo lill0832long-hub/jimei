@@ -24,6 +24,18 @@ _PERF_INDEX_SPECS = [
     ("opening_balances", "idx_ob_ledger_year_code_month", ("ledger_id", "year", "account_code", "month"), "CREATE INDEX IF NOT EXISTS idx_ob_ledger_year_code_month ON opening_balances(ledger_id, year, account_code, month)"),
     ("fixed_assets", "idx_fixed_assets_ledger_code", ("ledger_id", "asset_code"), "CREATE INDEX IF NOT EXISTS idx_fixed_assets_ledger_code ON fixed_assets(ledger_id, asset_code)"),
     ("fixed_assets", "idx_fixed_assets_ledger_status", ("ledger_id", "status"), "CREATE INDEX IF NOT EXISTS idx_fixed_assets_ledger_status ON fixed_assets(ledger_id, status)"),
+    # Round 2 消除残余过滤扫描与临时 B-Tree 排序/分组索引
+    ("users", "idx_users_ledger_role_id", ("ledger_id", "role", "id"), "CREATE INDEX IF NOT EXISTS idx_users_ledger_role_id ON users(ledger_id, role, id DESC)"),
+    ("fa_changes", "idx_fa_changes_asset_type", ("asset_id", "change_type"), "CREATE INDEX IF NOT EXISTS idx_fa_changes_asset_type ON fa_changes(asset_id, change_type)"),
+    ("ar_ap_bills", "idx_arap_bill_ledger_date_id", ("ledger_id", "bill_date", "id"), "CREATE INDEX IF NOT EXISTS idx_arap_bill_ledger_date_id ON ar_ap_bills(ledger_id, bill_date DESC, id DESC)"),
+    ("ar_ap_bills", "idx_arap_bill_ledger_cp_date_id", ("ledger_id", "counterparty_id", "bill_date", "id"), "CREATE INDEX IF NOT EXISTS idx_arap_bill_ledger_cp_date_id ON ar_ap_bills(ledger_id, counterparty_id, bill_date DESC, id DESC)"),
+    ("ar_ap_bills", "idx_arap_bill_ledger_type_date_id", ("ledger_id", "bill_type", "bill_date", "id"), "CREATE INDEX IF NOT EXISTS idx_arap_bill_ledger_type_date_id ON ar_ap_bills(ledger_id, bill_type, bill_date DESC, id DESC)"),
+    ("ar_ap_bills", "idx_arap_bill_over_credit", ("ledger_id", "counterparty_id", "bill_type", "status", "remaining_amount_fen"), "CREATE INDEX IF NOT EXISTS idx_arap_bill_over_credit ON ar_ap_bills(ledger_id, counterparty_id, bill_type, status, remaining_amount_fen)"),
+    ("ar_ap_settlements", "idx_arap_settlement_bill_date_id", ("bill_id", "settlement_date", "id"), "CREATE INDEX IF NOT EXISTS idx_arap_settlement_bill_date_id ON ar_ap_settlements(bill_id, settlement_date, id)"),
+    ("portal_tickets", "idx_portal_ticket_ledger_id", ("ledger_id", "id"), "CREATE INDEX IF NOT EXISTS idx_portal_ticket_ledger_id ON portal_tickets(ledger_id, id DESC)"),
+    ("portal_tickets", "idx_portal_ticket_ledger_cp_id", ("ledger_id", "counterparty_id", "id"), "CREATE INDEX IF NOT EXISTS idx_portal_ticket_ledger_cp_id ON portal_tickets(ledger_id, counterparty_id, id DESC)"),
+    ("portal_registration_requests", "idx_portal_reg_ledger_id", ("ledger_id", "id"), "CREATE INDEX IF NOT EXISTS idx_portal_reg_ledger_id ON portal_registration_requests(ledger_id, id DESC)"),
+    ("counterparties", "idx_cp_ledger_active_code_id", ("ledger_id", "is_active", "code", "id"), "CREATE INDEX IF NOT EXISTS idx_cp_ledger_active_code_id ON counterparties(ledger_id, is_active, code, id)"),
 ]
 
 

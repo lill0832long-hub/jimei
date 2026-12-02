@@ -11,9 +11,9 @@ class CounterpartyService:
 
     @staticmethod
     def list(ledger_id: int, role_type: Optional[str] = None, keyword: Optional[str] = None, active_only: bool = True):
-        return to_dict(run_async(_cp_repo.list_by_ledger(
+        return run_async(_cp_repo.list_by_ledger(
             ledger_id, role_type=role_type, keyword=keyword, active_only=active_only,
-        )))
+        ))
 
     @staticmethod
     def get(ledger_id: int, counterparty_id: int):

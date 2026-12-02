@@ -4,7 +4,7 @@ from typing import Optional
 
 from sqlalchemy import and_, func, select, text
 
-from app.models.base import get_db, get_write_db
+from app.models.base import get_db, get_read_db, get_write_db
 from app.models.counterparty import ArApBill, Counterparty
 from app.models.document import Document
 from app.models.portal import PortalMessage, PortalTicket, StatementConfirmation
@@ -33,7 +33,7 @@ class PortalRepository(BaseRepository):
     # ═══════════════════════════════════════
 
     async def list_portal_accounts(self, ledger_id: int) -> list[dict]:
-        async with get_db() as session:
+        async with get_read_db() as session:
             users = list(
                 (
                     await session.execute(
@@ -266,7 +266,7 @@ class PortalRepository(BaseRepository):
         doc_category: Optional[str] = None,
         limit: int = 200,
     ) -> list[dict]:
-        async with get_db() as session:
+        async with get_read_db() as session:
             stmt = select(Document).where(Document.ledger_id == ledger_id)
             if counterparty_id is not None:
                 stmt = stmt.where(Document.counterparty_id == int(counterparty_id))
@@ -298,7 +298,7 @@ class PortalRepository(BaseRepository):
         doc_id: int,
         counterparty_id: Optional[int] = None,
     ) -> Optional[dict]:
-        async with get_db() as session:
+        async with get_read_db() as session:
             cond = [Document.ledger_id == ledger_id, Document.id == int(doc_id)]
             if counterparty_id is not None:
                 cond.append(Document.counterparty_id == int(counterparty_id))
@@ -647,7 +647,7 @@ class PortalRepository(BaseRepository):
         status: Optional[str] = None,
         limit: int = 100,
     ) -> list[dict]:
-        async with get_db() as session:
+        async with get_read_db() as session:
             cond = [PortalTicket.ledger_id == ledger_id]
             if counterparty_id is not None:
                 cond.append(PortalTicket.counterparty_id == int(counterparty_id))
@@ -666,34 +666,43 @@ class PortalRepository(BaseRepository):
             if not tickets:
                 return []
             t_ids = [t.id for t in tickets]
-            msgs = (
+            msg_rows = (
                 await session.execute(
-                    select(PortalMessage)
+                    select(
+                        PortalMessage.ticket_id,
+                        PortalMessage.body,
+                        PortalMessage.sender_role,
+                    )
                     .where(PortalMessage.ticket_id.in_(t_ids))
                     .order_by(PortalMessage.ticket_id.asc(), PortalMessage.id.asc())
                 )
-            ).scalars().all()
-            msg_by_tid: dict[int, list[PortalMessage]] = {}
-            for m in msgs:
-                msg_by_tid.setdefault(m.ticket_id, []).append(m)
+            ).all()
+            msg_count_by_tid: dict[int, int] = {}
+            last_msg_by_tid: dict[int, tuple[str, str]] = {}
+            for tid, body, sender_role in msg_rows:
+                msg_count_by_tid[tid] = msg_count_by_tid.get(tid, 0) + 1
+                last_msg_by_tid[tid] = (body or "", sender_role or "")
 
             cp_ids = {t.counterparty_id for t in tickets if t.counterparty_id}
-            cps = (
-                (await session.execute(select(Counterparty).where(Counterparty.id.in_(cp_ids)))).scalars().all()
-                if cp_ids else []
+            cp_name_map = (
+                dict(
+                    (
+                        await session.execute(
+                            select(Counterparty.id, Counterparty.name).where(Counterparty.id.in_(cp_ids))
+                        )
+                    ).all()
+                )
+                if cp_ids else {}
             )
-            cp_map = {c.id: c for c in cps}
 
             out = []
             for t in tickets:
-                mlist = msg_by_tid.get(t.id, [])
-                last_m = mlist[-1] if mlist else None
-                cp = cp_map.get(t.counterparty_id)
+                last_body, last_role = last_msg_by_tid.get(t.id, ("", ""))
                 out.append({
                     "id": t.id,
                     "ledger_id": t.ledger_id,
                     "counterparty_id": t.counterparty_id,
-                    "counterparty_name": cp.name if cp else "企业客户",
+                    "counterparty_name": cp_name_map.get(t.counterparty_id, "企业客户"),
                     "ticket_no": t.ticket_no,
                     "title": t.title,
                     "category": t.category,
@@ -702,9 +711,9 @@ class PortalRepository(BaseRepository):
                     "created_by_name": t.created_by_name or "",
                     "created_at": t.created_at,
                     "closed_at": t.closed_at or "",
-                    "message_count": len(mlist),
-                    "last_message": (last_m.body[:80] if last_m else ""),
-                    "last_sender_role": (last_m.sender_role if last_m else ""),
+                    "message_count": msg_count_by_tid.get(t.id, 0),
+                    "last_message": last_body[:80],
+                    "last_sender_role": last_role,
                 })
             return out
 
@@ -907,10 +916,10 @@ class PortalRepository(BaseRepository):
             }
 
     async def get_notification_snapshot(self, ledger_id: int) -> dict:
-        """单会话单 SQL 聚合全部 6 项通知待办 + 超授信客户数（从 9 SQL / 3 次桥接收敛为 1 SQL / 1 次桥接）。"""
+        """单会话单 SQL 聚合全部 6 项通知待办 + 超授信客户数（全程索引命中，零 TEMP B-TREE 分组）。"""
         today_str = date.today().isoformat()
         lid = int(ledger_id)
-        async with get_db() as session:
+        async with get_read_db() as session:
             row = (
                 await session.execute(
                     text(
@@ -932,18 +941,20 @@ class PortalRepository(BaseRepository):
                                AND due_date < :today) AS overdue_amount_fen,
                             (SELECT COUNT(id) FROM portal_registration_requests
                              WHERE ledger_id = :lid AND status = 'pending') AS pending_registrations_count,
-                            (SELECT COUNT(*) FROM (
-                                SELECT b.counterparty_id
-                                FROM ar_ap_bills b
-                                JOIN counterparties c ON c.id = b.counterparty_id
-                                WHERE b.ledger_id = :lid
-                                  AND b.bill_type = 'receivable'
-                                  AND b.status IN ('open', 'partial')
-                                  AND b.remaining_amount_fen > 0
-                                  AND c.credit_limit_fen > 0
-                                GROUP BY b.counterparty_id, c.credit_limit_fen
-                                HAVING SUM(b.remaining_amount_fen) > c.credit_limit_fen
-                            ) oc) AS over_credit_count
+                            (SELECT COUNT(c.id)
+                             FROM counterparties c
+                             WHERE c.ledger_id = :lid
+                               AND c.credit_limit_fen > 0
+                               AND (
+                                   SELECT COALESCE(SUM(b.remaining_amount_fen), 0)
+                                   FROM ar_ap_bills b
+                                   WHERE b.ledger_id = :lid
+                                     AND b.counterparty_id = c.id
+                                     AND b.bill_type = 'receivable'
+                                     AND b.status IN ('open', 'partial')
+                                     AND b.remaining_amount_fen > 0
+                               ) > c.credit_limit_fen
+                            ) AS over_credit_count
                         """
                     ),
                     {"lid": lid, "today": today_str},
@@ -973,7 +984,7 @@ class PortalRepository(BaseRepository):
         yr = int(year)
         mn = int(month)
 
-        async with get_db() as session:
+        async with get_read_db() as session:
             # 1) 单条 SQL 聚合：账套信息 + 票据统计 + 工单统计 + 往来账单统计
             if cp_id is not None:
                 agg = (

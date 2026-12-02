@@ -269,12 +269,17 @@ def do_login(username, password, login_btn, remember, username_input):
 
         state.current_user = user
         state.current_page = "dashboard"
-        if user.get("ledger_id"):
-            state.selected_ledger_id = user.get("ledger_id")
+        if user.get("role") == "admin":
+            if user.get("ledger_id"):
+                state.selected_ledger_id = int(user.get("ledger_id"))
+            else:
+                ledgers = LedgerService.get_all()
+                if ledgers and not state.selected_ledger_id:
+                    state.selected_ledger_id = ledgers[0].get("id")
+        elif user.get("ledger_id") is not None:
+            state.selected_ledger_id = int(user.get("ledger_id"))
         else:
-            ledgers = LedgerService.get_all()
-            if ledgers and not state.selected_ledger_id:
-                state.selected_ledger_id = ledgers[0].get("id")
+            state.selected_ledger_id = None
         welcome_tip = (
             f"✅ 欢迎，{user.get('username', '')}！正在进入客户自助工作台…"
             if user.get("role") == "client_portal"

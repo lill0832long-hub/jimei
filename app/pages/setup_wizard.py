@@ -2,11 +2,32 @@ from datetime import datetime
 from nicegui import ui
 from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate
-from app.services import LedgerService, AccountService
+from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main
+from app.services import LedgerService, AccountService, AuthService
+
+
+def _require_wizard_admin():
+    """初始化向导会创建账套并写入全局公共科目表，严格限定仅平台全局管理员可执行。"""
+    actor = state.current_user if isinstance(state.current_user, dict) else None
+    if not actor or actor.get("role") != "admin":
+        return None
+    if not (
+        AuthService.check_permission(actor, "manage_ledger")
+        and AuthService.check_permission(actor, "manage_global_accounts")
+    ):
+        return None
+    return actor
+
 
 def render_setup_wizard():
-    """首次使用引导向导 — 全屏对话框，5步完成账套初始化"""
+    """首次使用引导向导 — 全屏对话框，5步完成账套初始化（仅平台全局管理员可用）"""
+    if _require_wizard_admin() is None:
+        with ui.card().classes("w-full"):
+            with ui.card_section().classes("py-6 px-4"):
+                ui.label("⛔ 无权访问账套初始化向导").classes("text-base font-bold text-negative")
+                ui.label("账套创建与公共会计科目导入仅限平台全局管理员操作。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+        return
+
     wizard_state = {
         "step": 0,
         "ledger_name": "",
@@ -218,6 +239,9 @@ def render_setup_wizard():
         _refresh_wizard()
 
     def _import_accounts(accounts):
+        if _require_wizard_admin() is None:
+            show_toast("⛔ 仅全局管理员可执行账套初始化与公共科目导入", "error")
+            return
         try:
             ledger_id = LedgerService.create(
                 name=wizard_state["ledger_name"],
@@ -235,6 +259,9 @@ def render_setup_wizard():
             show_toast(f"❌ 导入失败：{e}", "error")
 
     def _finish_wizard():
+        if _require_wizard_admin() is None:
+            show_toast("⛔ 仅全局管理员可完成账套初始化", "error")
+            return
         try:
             lid = wizard_state.get("ledger_id")
             if lid and wizard_state["opening_balances"]:

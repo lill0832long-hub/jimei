@@ -118,8 +118,14 @@ def clear_auth_live_cache() -> None:
         _AUTH_LIVE_CACHE.clear()
 
 
+def is_production_env() -> bool:
+    """判断当前是否运行在生产模式（NIVO_ENV=production / prod）。"""
+    return (os.getenv("NIVO_ENV") or "").strip().lower() in ("prod", "production")
+
+
 def _trusted_proxies() -> set[str]:
-    raw = os.getenv("NIVO_TRUSTED_PROXIES", "127.0.0.1,::1,localhost,testclient")
+    default_proxies = "127.0.0.1,::1" if is_production_env() else "127.0.0.1,::1,localhost,testclient"
+    raw = os.getenv("NIVO_TRUSTED_PROXIES", default_proxies)
     return {item.strip() for item in raw.split(",") if item.strip()}
 
 
@@ -158,28 +164,35 @@ def _get_secret() -> bytes:
 
 
 def is_secure_request(request: Optional[Request] = None) -> bool:
-    """判断当前环境或请求是否为 HTTPS（仅在可信反代来源时采信 X-Forwarded-Proto）。"""
+    """判断当前环境或请求是否为 HTTPS（仅在可信反代来源时采信最右侧 X-Forwarded-Proto）。"""
     if os.getenv("NIVO_COOKIE_SECURE", "false").strip().lower() in ("1", "true", "yes"):
         return True
     if request is None:
         return False
     if _is_from_trusted_proxy(request):
-        xfp = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-        if xfp == "https":
+        hops = [h.strip().lower() for h in (request.headers.get("X-Forwarded-Proto") or "").split(",") if h.strip()]
+        if hops and hops[-1] == "https":
             return True
     return str(getattr(request.url, "scheme", "")).lower() == "https"
 
 
 def get_client_ip(request: Optional[Request] = None) -> str:
-    """提取客户端真实 IP：仅当直连来源位于 NIVO_TRUSTED_PROXIES 白名单时采信代理转发头，防止 XFF 伪造绕过限流。"""
+    """提取客户端真实 IP：仅当直连来源位于 NIVO_TRUSTED_PROXIES 白名单时采信代理转发头，
+    并从右向左剔除可信代理后取最右侧不可信跳，彻底防止客户端伪造前置 X-Forwarded-For 绕过限流。
+    """
     if request is None:
         return "local"
     client = getattr(request, "client", None)
     remote_host = (getattr(client, "host", None) or "").strip() or "unknown"
     if _is_from_trusted_proxy(request):
-        xff = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        if xff:
-            return xff
+        trusted = _trusted_proxies()
+        raw_xff = request.headers.get("X-Forwarded-For") or ""
+        hops = [h.strip() for h in raw_xff.split(",") if h.strip()]
+        if hops:
+            for hop in reversed(hops):
+                if hop not in trusted:
+                    return hop
+            return hops[-1]
         xri = (request.headers.get("X-Real-IP") or "").strip()
         if xri:
             return xri
@@ -402,36 +415,125 @@ def consume_cookie_exchange_token(token: str) -> dict:
 
 # ── JWT 撤销黑名单与实时账号/版本校验 ──
 
-async def _revoke_jti_async(jti: str, user_id: Optional[int], expires_at: int, reason: str) -> None:
-    from sqlalchemy import delete, select
-    from app.models.base import get_db
+async def _atomic_insert_revoked_jti(session, jti: str, user_id: Optional[int], expires_at: int, reason: str) -> bool:
+    """跨方言原子抢占写入 revoked_tokens（SQLite/PG 原生 ON CONFLICT DO NOTHING，零 IntegrityError 连接滞留）。"""
+    from app.models.revoked_token import RevokedToken
+
+    values = {
+        "jti": jti,
+        "user_id": int(user_id) if user_id else None,
+        "expires_at": int(expires_at),
+        "reason": reason,
+    }
+    dialect_name = getattr(getattr(session.get_bind(), "dialect", None), "name", "sqlite")
+    if dialect_name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        stmt = pg_insert(RevokedToken).values(**values).on_conflict_do_nothing(index_elements=["jti"])
+    else:
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        stmt = sqlite_insert(RevokedToken).values(**values).on_conflict_do_nothing(index_elements=["jti"])
+    res = await session.execute(stmt)
+    return int(getattr(res, "rowcount", 0) or 0) == 1
+
+
+async def _revoke_jti_async(jti: str, user_id: Optional[int], expires_at: int, reason: str) -> bool:
+    """原子将 jti 写入撤销黑名单；返回 True 表示本次新写入，False 表示该 jti 已被撤销。"""
+    from sqlalchemy import delete
+    from app.models.base import get_write_db
     from app.models.revoked_token import RevokedToken
 
     now = int(time.time())
-    async with get_db() as session:
-        # 顺手清理已过期的黑名单记录，防止表膨胀
+    async with get_write_db() as session:
         await session.execute(delete(RevokedToken).where(RevokedToken.expires_at < now))
-        exists = (await session.execute(select(RevokedToken.id).where(RevokedToken.jti == jti))).scalar_one_or_none()
-        if exists is None:
-            session.add(
-                RevokedToken(
-                    jti=jti,
-                    user_id=int(user_id) if user_id else None,
-                    expires_at=int(expires_at),
-                    reason=reason,
-                )
-            )
-            await session.flush()
+        return await _atomic_insert_revoked_jti(session, jti, user_id, expires_at, reason)
+
+
+async def _consume_refresh_token_async(claims: dict, reason: str) -> dict:
+    """单事务原子消费刷新令牌：同事务校验账号状态与 token_version 并通过唯一索引抢占写入 revoked_tokens。"""
+    from sqlalchemy import delete, select
+    from app.models.base import get_write_db
+    from app.models.revoked_token import RevokedToken
+    from app.models.user import User
+
+    jti = str(claims.get("jti") or "").strip()
+    if not jti:
+        raise PermissionError("刷新令牌缺少唯一标识 jti")
+    uid = int(claims.get("id") or 0)
+    tv = claims.get("tv")
+    exp = int(claims.get("exp") or int(time.time()))
+    now = int(time.time())
+
+    async with get_write_db() as session:
+        await session.execute(delete(RevokedToken).where(RevokedToken.expires_at < now))
+
+        user_payload = {
+            "id": uid,
+            "username": claims.get("username", ""),
+            "role": claims.get("role", "viewer"),
+            "ledger_id": claims.get("ledger_id"),
+            "counterparty_id": claims.get("counterparty_id"),
+            "token_version": int(tv) if tv not in (None, "") else 1,
+        }
+        if uid > 0:
+            user = (await session.execute(select(User).where(User.id == uid))).scalar_one_or_none()
+            if user is not None:
+                if hasattr(user, "is_active") and not user.is_active:
+                    raise PermissionError("账号已停用")
+                cur_tv = int(getattr(user, "token_version", None) or 1)
+                if tv is not None and int(tv) != cur_tv:
+                    raise PermissionError("账号密码或权限已变更，请重新登录")
+                user_payload = {
+                    "id": user.id,
+                    "username": user.username,
+                    "role": user.role,
+                    "ledger_id": user.ledger_id,
+                    "counterparty_id": getattr(user, "counterparty_id", None),
+                    "display_name": getattr(user, "display_name", None),
+                    "phone": getattr(user, "phone", None),
+                    "token_version": cur_tv,
+                    "is_active": user.is_active if hasattr(user, "is_active") else 1,
+                }
+
+        inserted = await _atomic_insert_revoked_jti(session, jti, uid if uid > 0 else None, exp, reason)
+        if not inserted:
+            raise PermissionError("该刷新令牌已被使用或撤销，请重新登录")
+
+        return user_payload
+
+
+def consume_refresh_token(token: str, reason: str = "refresh_rotate") -> dict:
+    """原子消费并轮换 Refresh Token：吊销失败或并发重放一律拒绝签发新令牌（Fail-Closed）。"""
+    try:
+        claims = decode_jwt(token, expected_type="refresh")
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+
+    jti = str(claims.get("jti") or "").strip()
+    if not jti:
+        raise HTTPException(status_code=401, detail="刷新令牌缺少唯一标识")
+
+    invalidate_jti_cache(jti)
+    from app.services._utils import run_async
+    try:
+        user_payload = run_async(_consume_refresh_token_async(claims, reason))
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+    except Exception as exc:
+        logger.error("Atomic refresh token rotation DB failure (fail-closed): %s", exc)
+        raise HTTPException(status_code=503, detail="刷新令牌校验服务暂时不可用，请稍后重试")
+
+    invalidate_jti_cache(jti)
+    return user_payload
 
 
 async def _check_token_live_async(jti: Optional[str], user_id: int, token_version: Optional[int]) -> Optional[str]:
     """返回失效原因字符串；返回 None 表示令牌实时有效。"""
     from sqlalchemy import select
-    from app.models.base import get_db
+    from app.models.base import get_read_db
     from app.models.revoked_token import RevokedToken
     from app.models.user import User
 
-    async with get_db() as session:
+    async with get_read_db() as session:
         if jti:
             rev = (await session.execute(select(RevokedToken.id).where(RevokedToken.jti == jti))).scalar_one_or_none()
             if rev is not None:
@@ -496,9 +598,9 @@ def _verify_live_claims(claims: dict) -> None:
             )
         )
     except Exception as exc:
-        # 仅当数据库尚未建 revoked_tokens/users 表（极早启动/空库迁移前）允许跳过；其余 DB 故障一律 Fail-Closed 拒绝
+        # 仅非生产环境的旧版极简测试库缺表时允许兼容跳过；生产环境及一般 DB 故障一律 Fail-Closed 拒绝
         err_msg = str(exc).lower()
-        if "no such table" in err_msg:
+        if (not is_production_env()) and ("no such table" in err_msg):
             err = None
         else:
             logger.error("Live token verification DB failure (fail-closed): %s", exc)
@@ -658,7 +760,7 @@ def enforce_portal_scope(
 
 
 def enforce_ledger_access(user: dict, ledger_id: Optional[int], allow_portal: bool = False) -> None:
-    """TenantGuard：强校验账套行级归属与内外角色边界，杜绝 IDOR 跨账套越权。"""
+    """TenantGuard：强校验账套行级归属与内外角色边界，杜绝 IDOR 跨账套越权（未绑定账套的非管理员默认拒绝）。"""
     if not user:
         raise HTTPException(status_code=401, detail="未登录")
     role = user.get("role", "viewer")
@@ -667,7 +769,9 @@ def enforce_ledger_access(user: dict, ledger_id: Optional[int], allow_portal: bo
     if role == "admin":
         return
     user_ledger_id = user.get("ledger_id")
-    if ledger_id is not None and user_ledger_id is not None and int(user_ledger_id) != int(ledger_id):
+    if user_ledger_id is None:
+        raise HTTPException(status_code=403, detail="当前账号未绑定账套，无权访问账套数据")
+    if ledger_id is not None and int(user_ledger_id) != int(ledger_id):
         raise HTTPException(status_code=403, detail="无权访问其他账套的数据")
 
 

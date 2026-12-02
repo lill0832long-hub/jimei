@@ -35,7 +35,13 @@ _UPLOAD_CHUNK_BYTES = 64 * 1024
 
 
 async def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_FILE_BYTES) -> bytes:
-    """分块流式读取上传文件，一旦超出 max_bytes 立即中止并抛出 HTTP 413，防止大文件 OOM。"""
+    """分块流式读取上传文件，先检已知 size 并在读取中超限即中止抛出 HTTP 413，防止大文件 OOM。"""
+    known_size = getattr(upload, "size", None)
+    if known_size is not None and int(known_size) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"单个文件大小不能超过 {max_bytes // (1024 * 1024)} MB",
+        )
     chunks: list[bytes] = []
     total = 0
     while True:

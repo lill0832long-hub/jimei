@@ -100,12 +100,25 @@ def _get_system_health():
     }
 
 def render_dashboard():
-    if not state.selected_ledger_id:
+    _user = state.current_user if isinstance(state.current_user, dict) else None
+    if _user and _user.get("role") != "admin":
+        if _user.get("ledger_id") is not None:
+            state.selected_ledger_id = int(_user["ledger_id"])
+        else:
+            state.selected_ledger_id = None
+    elif not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
             state.selected_ledger_id = ledgers[0]["id"]
     lid = state.selected_ledger_id
     if not lid:
+        if _user and _user.get("role") != "admin":
+            EmptyState(
+                icon="lock",
+                message="当前账号未绑定账套",
+                hint="请联系系统管理员为您分配所属企业账套后再访问账务工作台",
+            )
+            return
         EmptyState(
             icon="account_balance",
             message="暂无账套",

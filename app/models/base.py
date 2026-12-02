@@ -7,8 +7,9 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "finance_v2.db")
-DATABASE_URL = os.getenv("DATABASE_URL") or f"sqlite+aiosqlite:///{DB_PATH}"
+from database.connection import resolve_database_settings as _resolve_db_settings
+
+DB_PATH, DATABASE_URL, _SQLITE_TIMEOUT = _resolve_db_settings()
 
 _is_sqlite = DATABASE_URL.startswith("sqlite")
 _connect_args = {"check_same_thread": False} if _is_sqlite else {}
@@ -37,7 +38,7 @@ def _configure_sqlite_pragmas(dbapi_connection, connection_record):
     if eng_key not in _WAL_INITIALIZED_ENGINES:
         cursor.execute("PRAGMA journal_mode=WAL")
         _WAL_INITIALIZED_ENGINES.add(eng_key)
-    cursor.execute("PRAGMA busy_timeout=15000")
+    cursor.execute(f"PRAGMA busy_timeout={int(round(_SQLITE_TIMEOUT * 1000))}")
     cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA cache_size=-64000")
     cursor.execute("PRAGMA temp_store=MEMORY")
@@ -58,6 +59,17 @@ class Base(DeclarativeBase):
         key_cols = ["id"] + [c for c in cols if c != "id"][:(3 if len(cols) > 3 else 2)]
         attrs = ", ".join(f"{c}={getattr(self, c, None)!r}" for c in key_cols if c in cols)
         return f"<{self.__class__.__name__}({attrs})>"
+
+
+@asynccontextmanager
+async def get_read_db():
+    """只读异步会话上下文管理器 — 跳过无意义 COMMIT，降低高并发读路径 DBAPI 事务与锁往返开销。"""
+    async with _async_session_factory() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
 
 
 @asynccontextmanager

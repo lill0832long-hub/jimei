@@ -4,9 +4,9 @@ import re
 import secrets
 from typing import Optional
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, case, select, update
 
-from app.models.base import get_db
+from app.models.base import get_db, get_read_db, get_write_db
 from app.models.counterparty import Counterparty
 from app.models.ledger import Ledger
 from app.models.registration import PortalInvite, PortalRegistrationRequest
@@ -16,7 +16,12 @@ from app.services.account_service import AccountService
 from app.services.auth_service import AuthService, ROLE_CLIENT_PORTAL, ROLE_TENANT_ADMIN
 from app.services.counterparty_service import CounterpartyService
 from app.services.ledger_service import LedgerService
-from app.services.sms_service import SmsService, validate_password_strength, validate_phone
+from app.services.sms_service import (
+    SmsService,
+    consume_sms_code_in_session,
+    validate_password_strength,
+    validate_phone,
+)
 
 USERNAME_REGEX = re.compile(r"^[A-Za-z0-9_.\-]{3,40}$")
 
@@ -32,23 +37,27 @@ def _validate_username(username: str) -> str:
     return uname
 
 
-async def _ensure_username_available(username: str) -> None:
-    async with get_db() as session:
-        exists_u = (await session.execute(select(User.id).where(User.username == username))).scalar_one_or_none()
-        if exists_u is not None:
-            raise ValueError(f"登录账号 '{username}' 已被注册，请更换")
-        exists_p = (
-            await session.execute(
-                select(PortalRegistrationRequest.id).where(
-                    and_(
-                        PortalRegistrationRequest.desired_username == username,
-                        PortalRegistrationRequest.status == "pending",
-                    )
+async def _ensure_username_available_in_session(session, username: str) -> None:
+    exists_u = (await session.execute(select(User.id).where(User.username == username))).scalar_one_or_none()
+    if exists_u is not None:
+        raise ValueError(f"登录账号 '{username}' 已被注册，请更换")
+    exists_p = (
+        await session.execute(
+            select(PortalRegistrationRequest.id).where(
+                and_(
+                    PortalRegistrationRequest.desired_username == username,
+                    PortalRegistrationRequest.status == "pending",
                 )
             )
-        ).scalar_one_or_none()
-        if exists_p is not None:
-            raise ValueError(f"登录账号 '{username}' 正在审核中，请更换")
+        )
+    ).scalar_one_or_none()
+    if exists_p is not None:
+        raise ValueError(f"登录账号 '{username}' 正在审核中，请更换")
+
+
+async def _ensure_username_available(username: str) -> None:
+    async with get_read_db() as session:
+        await _ensure_username_available_in_session(session, username)
 
 
 # ── 1. SaaS 企业多租户公开注册 ──
@@ -76,21 +85,53 @@ class RegistrationService:
         if std not in ("small_business", "enterprise"):
             std = "small_business"
 
-        # 1) 先查重再核验短信（避免账号冲突白白消耗验证码）
+        # 1) 预检账号可用性与短信验证码（非消费校验，避免校验失败或并发冲突提前耗尽验证码；错误仍持久化尝试次数）
         run_async(_ensure_username_available(uname))
-        SmsService.verify_code(clean_phone, "saas_register", sms_code, consume=True)
-
-        # 2) 创建完全隔离的全新企业账套
+        SmsService.verify_code(clean_phone, "saas_register", sms_code, consume=False)
+        pwd_hash = AuthService.hash_password(password)
         today = date.today()
-        ledger_id = LedgerService.create(
-            name=f"{comp}",
-            company=comp,
-            currency="CNY",
-            fiscal_start=f"{today.year}-01-01",
-            fiscal_end=f"{today.year}-12-31",
-        )
 
-        # 3) 首次初始化全局科目表（如为空）并初始化本账套凭证模板
+        # 2) 单写事务原子完成：消费短信验证码 + 再次校验账号唯一 + 创建隔离账套 + 创建企业管理员
+        async def _commit_saas():
+            async with get_write_db() as session:
+                await _ensure_username_available_in_session(session, uname)
+                await consume_sms_code_in_session(session, clean_phone, "saas_register", sms_code)
+                ledger = Ledger(
+                    name=f"{comp}",
+                    company=comp,
+                    currency="CNY",
+                    fiscal_year_start=f"{today.year}-01-01",
+                    fiscal_year_end=f"{today.year}-12-31",
+                )
+                session.add(ledger)
+                await session.flush()
+                user = User(
+                    username=uname,
+                    password_hash=pwd_hash,
+                    role=ROLE_TENANT_ADMIN,
+                    ledger_id=ledger.id,
+                    display_name=(display_name or comp).strip(),
+                    phone=clean_phone,
+                    is_active=1,
+                    token_version=1,
+                )
+                session.add(user)
+                await session.flush()
+                await session.refresh(user)
+                return ledger.id, {
+                    "id": user.id,
+                    "username": user.username,
+                    "role": user.role,
+                    "ledger_id": user.ledger_id,
+                    "counterparty_id": None,
+                    "display_name": user.display_name or user.username,
+                    "phone": user.phone or clean_phone,
+                    "token_version": int(getattr(user, "token_version", None) or 1),
+                }
+
+        ledger_id, user_dict = run_async(_commit_saas())
+
+        # 3) 初始化本账套标准科目与凭证模板（幂等，不影响已提交事务）
         try:
             existing_accs = AccountService.get_all(ledger_id) or []
             if len(existing_accs) < 10:
@@ -103,25 +144,6 @@ class RegistrationService:
         except Exception:
             pass
 
-        # 4) 创建绑定至该新账套的企业管理员（role=tenant_admin，严禁跨账套）
-        created = AuthService.create(
-            username=uname,
-            password=password,
-            role=ROLE_TENANT_ADMIN,
-            ledger_id=ledger_id,
-            display_name=(display_name or comp).strip(),
-            phone=clean_phone,
-        )
-        user_dict = {
-            "id": created.id,
-            "username": created.username,
-            "role": created.role,
-            "ledger_id": created.ledger_id,
-            "counterparty_id": None,
-            "display_name": created.display_name or created.username,
-            "phone": created.phone or clean_phone,
-            "token_version": int(getattr(created, "token_version", None) or 1),
-        }
         return {
             "user": user_dict,
             "ledger": {"id": ledger_id, "name": comp, "company": comp, "standard": std},
@@ -300,21 +322,46 @@ class RegistrationService:
         validate_password_strength(password)
         clean_phone = validate_phone(phone)
 
-        # 校验邀请码与账号可用性，再核验并消费短信验证码
+        # 预检邀请码、账号可用性与短信验证码（非消费校验，不在额度事务外提前消费验证码）
         RegistrationService.inspect_portal_invite(code)
         run_async(_ensure_username_available(uname))
-        SmsService.verify_code(clean_phone, "portal_invite", sms_code, consume=True)
+        SmsService.verify_code(clean_phone, "portal_invite", sms_code, consume=False)
 
         pwd_hash = AuthService.hash_password(password)
 
         async def _commit():
             now_s = _now_str()
-            async with get_db() as session:
+            async with get_write_db() as session:
+                await _ensure_username_available_in_session(session, uname)
+
+                # 原子条件扣减邀请码额度（防并发超发：WHERE status='active' AND used_count < max_uses）
+                upd_res = await session.execute(
+                    update(PortalInvite)
+                    .where(
+                        and_(
+                            PortalInvite.invite_code == code,
+                            PortalInvite.status == "active",
+                            PortalInvite.expires_at >= now_s,
+                            PortalInvite.used_count < PortalInvite.max_uses,
+                        )
+                    )
+                    .values(
+                        used_count=PortalInvite.used_count + 1,
+                        status=case(
+                            (PortalInvite.used_count + 1 >= PortalInvite.max_uses, "used"),
+                            else_="active",
+                        ),
+                    )
+                )
+                if int(getattr(upd_res, "rowcount", 0) or 0) != 1:
+                    raise PermissionError("邀请码已失效或已达使用上限")
+
+                # 同一写事务内原子消费短信验证码（邀请码不足时绝不消耗验证码，验证码重放时回滚邀请码额度）
+                await consume_sms_code_in_session(session, clean_phone, "portal_invite", sms_code)
+
                 inv = (
                     await session.execute(select(PortalInvite).where(PortalInvite.invite_code == code))
-                ).scalar_one_or_none()
-                if inv is None or inv.status != "active" or inv.expires_at < now_s or int(inv.used_count or 0) >= int(inv.max_uses or 1):
-                    raise PermissionError("邀请码已失效或已被使用")
+                ).scalar_one()
                 cp = (
                     (await session.execute(select(Counterparty).where(Counterparty.id == inv.counterparty_id))).scalar_one_or_none()
                     if inv.counterparty_id else None
@@ -331,9 +378,6 @@ class RegistrationService:
                     token_version=1,
                 )
                 session.add(user)
-                inv.used_count = int(inv.used_count or 0) + 1
-                if inv.used_count >= int(inv.max_uses or 1):
-                    inv.status = "used"
                 await session.flush()
                 await session.refresh(user)
                 return {
@@ -377,11 +421,13 @@ class RegistrationService:
             target_lid = int(ledgers[0]["id"])
 
         run_async(_ensure_username_available(uname))
-        SmsService.verify_code(clean_phone, "portal_apply", sms_code, consume=True)
+        SmsService.verify_code(clean_phone, "portal_apply", sms_code, consume=False)
         pwd_hash = AuthService.hash_password(password)
 
         async def _save():
-            async with get_db() as session:
+            async with get_write_db() as session:
+                await _ensure_username_available_in_session(session, uname)
+                await consume_sms_code_in_session(session, clean_phone, "portal_apply", sms_code)
                 req = PortalRegistrationRequest(
                     ledger_id=int(target_lid),
                     company_name=comp,
@@ -412,7 +458,7 @@ class RegistrationService:
     @staticmethod
     def list_portal_applications(ledger_id: int, status: Optional[str] = None) -> list[dict]:
         async def _list():
-            async with get_db() as session:
+            async with get_read_db() as session:
                 cond = [PortalRegistrationRequest.ledger_id == ledger_id]
                 if status and status != "all":
                     cond.append(PortalRegistrationRequest.status == status)

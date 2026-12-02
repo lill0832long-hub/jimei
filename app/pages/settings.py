@@ -25,23 +25,77 @@ def _parse_ledger_settings(ledger_dict):
         return {}
 
 
+def _current_actor():
+    return state.current_user if isinstance(state.current_user, dict) else None
+
+
+def _require_settings_actor(permission: str = "manage_settings"):
+    actor = _current_actor()
+    if not actor or not AuthService.check_permission(actor, permission):
+        return None
+    return actor
+
+
+def _is_global_admin(actor) -> bool:
+    return bool(actor and actor.get("role") == "admin")
+
+
+def _allowed_ledger_id_for_actor(actor, requested_lid=None):
+    if not actor:
+        return None
+    if _is_global_admin(actor):
+        return requested_lid if requested_lid is not None else state.selected_ledger_id
+    actor_lid = actor.get("ledger_id")
+    if actor_lid is None:
+        return None
+    if requested_lid is not None and int(requested_lid) != int(actor_lid):
+        return None
+    return int(actor_lid)
+
+
 def render_settings():
-    ledgers = LedgerService.get_all()
-    if not state.selected_ledger_id and ledgers:
-        state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    hub_tabs = getattr(state, "_hub_tabs", None)
+    if hub_tabs is None:
+        state._hub_tabs = {}
+        hub_tabs = state._hub_tabs
+    active_tab = hub_tabs.get("settings", "ledger")
+
+    # 普通内部用户访问「关于系统」别名时仅展示关于页，严禁泄露任何系统设置或用户管理界面
+    actor = _require_settings_actor("manage_settings")
+    if actor is None:
+        if active_tab == "about":
+            render_about()
+            return
+        with ui.card().classes("w-full"):
+            with ui.card_section().classes("py-6 px-4"):
+                ui.label("⛔ 无权访问系统设置").classes("text-base font-bold text-negative")
+                ui.label("仅管理员或企业管理员可管理系统设置、用户权限与审计日志。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+        return
+
+    is_admin = _is_global_admin(actor)
+    if is_admin:
+        ledgers = LedgerService.get_all() or []
+        if not state.selected_ledger_id and ledgers:
+            state.selected_ledger_id = ledgers[0]["id"]
+        lid = state.selected_ledger_id
+    else:
+        actor_lid = actor.get("ledger_id")
+        if not actor_lid:
+            with ui.card().classes("w-full"):
+                with ui.card_section().classes("py-4 px-4"):
+                    ui.label("⚠️ 当前账号未绑定账套，无法访问账套设置").classes("text-warning")
+            return
+        state.selected_ledger_id = int(actor_lid)
+        lid = int(actor_lid)
+        own_ledger = LedgerService.get_by_id(lid)
+        ledgers = [own_ledger] if own_ledger else []
+
     if not lid:
         return
 
     current_ledger = next((lg for lg in ledgers if lg.get("id") == lid), None) or LedgerService.get_by_id(lid) or {}
     ledger_meta = _parse_ledger_settings(current_ledger)
 
-    # 读取上次/别名指定的子标签页
-    hub_tabs = getattr(state, "_hub_tabs", None)
-    if hub_tabs is None:
-        state._hub_tabs = {}
-        hub_tabs = state._hub_tabs
-    active_tab = hub_tabs.get("settings", "ledger")
     if active_tab not in ("ledger", "account", "system", "audit", "about"):
         active_tab = "ledger"
 
@@ -81,7 +135,8 @@ def render_settings():
                                         ui.label(f"ID: {lg.get('id', '')}").classes("text-xs font-mono").style("color:var(--c-text-muted)")
                             else:
                                 ui.label("暂无账套").classes("text-sm").style("color:var(--c-text-muted)")
-                            ui.button("➕ 新建账套", color="primary", on_click=show_new_ledger_dialog).props("dense").classes("w-full mt-2")
+                            if AuthService.check_permission(actor, "manage_ledger"):
+                                ui.button("➕ 新建账套", color="primary", on_click=show_new_ledger_dialog).props("dense").classes("w-full mt-2")
 
                     # 期初余额（升级为科目下拉选择 + 期间校验）
                     with ui.card():
@@ -122,21 +177,25 @@ def render_settings():
             with ui.tab_panel("account"):
                 with ui.card().classes("w-full"):
                     with ui.card_section().classes("py-2 px-3 border-b border-grey-1"):
-                        ui.label("📚 添加新科目").classes("text-sm font-semibold")
+                        ui.label("📚 公共会计科目管理").classes("text-sm font-semibold")
                     with ui.card_section().classes("py-2 px-3"):
-                        with ui.column().classes("gap-2 mt-1"):
-                            ac_code = ui.input("科目代码 *", placeholder="如：100201").props("outlined dense").classes("w-full")
-                            ac_name = ui.input("科目名称 *", placeholder="如：中国银行基本户").props("outlined dense").classes("w-full")
-                            ac_cat = ui.select(options=["资产", "负债", "权益", "收入", "费用"], label="科目类别", value="资产").props("outlined dense").classes("w-full")
+                        if AuthService.check_permission(actor, "manage_global_accounts"):
+                            with ui.column().classes("gap-2 mt-1"):
+                                ac_code = ui.input("科目代码 *", placeholder="如：100201").props("outlined dense").classes("w-full")
+                                ac_name = ui.input("科目名称 *", placeholder="如：中国银行基本户").props("outlined dense").classes("w-full")
+                                ac_cat = ui.select(options=["资产", "负债", "权益", "收入", "费用"], label="科目类别", value="资产").props("outlined dense").classes("w-full")
 
-                            def _do_add_acct():
-                                add_btn.props("loading")
-                                try:
-                                    do_add_account((ac_code.value or "").strip(), (ac_name.value or "").strip(), ac_cat.value)
-                                finally:
-                                    add_btn.props(remove="loading")
+                                def _do_add_acct():
+                                    add_btn.props("loading")
+                                    try:
+                                        do_add_account((ac_code.value or "").strip(), (ac_name.value or "").strip(), ac_cat.value)
+                                    finally:
+                                        add_btn.props(remove="loading")
 
-                            add_btn = ui.button("➕ 添加科目", color="primary", on_click=_do_add_acct).props("dense").classes("w-full")
+                                add_btn = ui.button("➕ 添加科目", color="primary", on_click=_do_add_acct).props("dense").classes("w-full")
+                        else:
+                            ui.label("🔒 公共会计科目表由平台全局管理员统一维护").classes("text-sm font-medium")
+                            ui.label("当前企业管理员可正常查阅并在本账套凭证中使用现有会计科目，但不可新增或变更全局共享科目。").classes("text-xs mt-1").style("color:var(--c-text-muted)")
 
             # ── Tab 3: 公司信息 + 凭证字 + 用户与权限（持久化保存公司信息） ──
             with ui.tab_panel("system"):
@@ -152,6 +211,11 @@ def render_settings():
                             co_phone = ui.input("联系电话", value=ledger_meta.get("phone", "")).props("dense outlined").classes("flex-1")
 
                         def _save_company():
+                            cur_actor = _require_settings_actor("manage_settings")
+                            safe_lid = _allowed_ledger_id_for_actor(cur_actor, lid)
+                            if cur_actor is None or safe_lid is None:
+                                show_toast("⛔ 无权修改该公司信息", "error")
+                                return
                             cname = (co_name.value or "").strip()
                             if not cname:
                                 show_toast("公司名称不能为空", "warning")
@@ -163,7 +227,7 @@ def render_settings():
                                 updated_meta["address"] = (co_addr.value or "").strip()
                                 updated_meta["phone"] = (co_phone.value or "").strip()
                                 LedgerService.update(
-                                    lid,
+                                    safe_lid,
                                     company=cname,
                                     settings=json.dumps(updated_meta, ensure_ascii=False),
                                 )
@@ -198,8 +262,15 @@ def render_settings():
                     with ui.card_section().classes("py-2 px-3 border-b border-grey-1"):
                         ui.label("👥 用户与权限").classes("text-sm font-semibold")
                     with ui.card_section().classes("py-2 px-3"):
-                        role_labels = {"admin": "管理员", "accountant": "制单人", "reviewer": "审核人", "poster": "过账人", "viewer": "查看者"}
-                        users = AuthService.get_all()
+                        role_labels = {
+                            "admin": "管理员",
+                            "tenant_admin": "企业管理员",
+                            "accountant": "制单人",
+                            "reviewer": "审核人",
+                            "poster": "过账人",
+                            "viewer": "查看者",
+                        }
+                        users = AuthService.get_all() if is_admin else AuthService.get_all(ledger_id=lid)
                         user_cols = [
                             {"name": "username", "label": "用户名", "field": "username", "align": "left", "headerClasses": "table-header-cell text-uppercase"},
                             {"name": "role", "label": "角色", "field": "role", "align": "center", "headerClasses": "table-header-cell text-uppercase"},
@@ -210,7 +281,8 @@ def render_settings():
                                       "status": "启用" if u["is_active"] else "禁用"} for u in (users or [])]
                         ui.table(columns=user_cols, rows=user_rows, row_key="id", pagination=False).classes("w-full text-sm")
                         with ui.row().classes("gap-1 mt-2"):
-                            ui.button("➕ 添加用户", color="primary", on_click=lambda: show_add_user_dialog(lid)).props("dense")
+                            if AuthService.check_permission(actor, "manage_users"):
+                                ui.button("➕ 添加用户", color="primary", on_click=lambda: show_add_user_dialog(lid)).props("dense")
                             ui.button("🔄 刷新", on_click=refresh_main).props("dense outline")
 
             # ── Tab 4: 审计日志（合并原独立审计日志页） ──
@@ -224,7 +296,16 @@ def render_settings():
 
 
 def show_add_user_dialog(ledger_id):
-    """添加用户对话框"""
+    """添加用户对话框（按执行者权限裁剪可授予角色）"""
+    actor = _require_settings_actor("manage_users")
+    if actor is None:
+        show_toast("⛔ 无权添加用户", "error")
+        return
+    role_options = (
+        {"admin": "管理员", "tenant_admin": "企业管理员", "accountant": "制单人", "reviewer": "审核人", "poster": "过账人", "viewer": "查看者"}
+        if _is_global_admin(actor)
+        else {"accountant": "制单人", "reviewer": "审核人", "poster": "过账人", "viewer": "查看者"}
+    )
     d = ui.dialog()
     with d, ui.card().classes("w-96"):
         with ui.card_section():
@@ -233,7 +314,7 @@ def show_add_user_dialog(ledger_id):
             username = ui.input("用户名").props("outlined dense").classes("w-full")
             password = ui.input("密码", password=True).props("outlined dense").classes("w-full")
             role_sel = ui.select(
-                options={"admin": "管理员", "accountant": "制单人", "reviewer": "审核人", "poster": "过账人", "viewer": "查看者"},
+                options=role_options,
                 label="角色", value="accountant"
             ).props("outlined dense").classes("w-full")
         with ui.card_section():
@@ -244,6 +325,10 @@ def show_add_user_dialog(ledger_id):
 
 
 def _do_add_user(d, username, password, role, ledger_id):
+    actor = _require_settings_actor("manage_users")
+    if actor is None:
+        show_toast("⛔ 无权创建用户：仅管理员或企业管理员可操作", "error")
+        return
     clean_user = (username or "").strip()
     clean_pwd = password or ""
     if len(clean_user) < 2:
@@ -253,7 +338,7 @@ def _do_add_user(d, username, password, role, ledger_id):
         show_toast("密码长度至少需要 6 位", "warning")
         return
     try:
-        AuthService.create(clean_user, clean_pwd, role=role, ledger_id=ledger_id)
+        AuthService.create_for_actor(actor, clean_user, clean_pwd, role=role, ledger_id=ledger_id)
         show_toast(f"✅ 用户 {clean_user} 创建成功", "success")
         d.close()
         refresh_main()
@@ -262,6 +347,9 @@ def _do_add_user(d, username, password, role, ledger_id):
 
 
 def show_new_ledger_dialog():
+    if _require_settings_actor("manage_ledger") is None:
+        show_toast("⛔ 仅全局管理员可新建账套", "error")
+        return
     d = ui.dialog()
     with d, ui.card().classes("w-96"):
         with ui.card_section():
@@ -277,6 +365,9 @@ def show_new_ledger_dialog():
 
 
 def do_create_ledger(d, name, company):
+    if _require_settings_actor("manage_ledger") is None:
+        show_toast("⛔ 仅全局管理员可新建账套", "error")
+        return
     clean_name = (name or "").strip()
     if not clean_name:
         show_toast("请输入账套名称", "warning")
@@ -292,20 +383,29 @@ def do_create_ledger(d, name, company):
 
 
 def do_set_opening_balance(lid, code, year, month, balance):
+    actor = _require_settings_actor("manage_settings")
+    safe_lid = _allowed_ledger_id_for_actor(actor, lid)
+    if actor is None or safe_lid is None:
+        show_toast("⛔ 无权修改该账套期初余额", "error")
+        return
     _bal = balance if balance is not None else 0
-    LedgerService.set_opening_balance(lid, code, year, month, _bal)
-    acct_name = next((a["name"] for a in AccountService.get_all(lid) if a["code"] == code), code)
+    LedgerService.set_opening_balance(safe_lid, code, year, month, _bal)
+    acct_name = next((a["name"] for a in AccountService.get_all(safe_lid) if a["code"] == code), code)
     show_toast(f"✅ {acct_name} 期初余额已设置：¥{_bal:,.2f}", "success")
     refresh_main()
 
 
 def do_add_account(code, name, category):
+    actor = _require_settings_actor("manage_global_accounts")
+    if actor is None or not _is_global_admin(actor):
+        show_toast("⛔ 仅全局管理员可新增公共会计科目", "error")
+        return
+    safe_lid = _allowed_ledger_id_for_actor(actor, state.selected_ledger_id)
     if not code or not name:
         show_toast("请填写科目代码和名称", "warning")
         return
     try:
-        lid = state.selected_ledger_id
-        AccountService.add(lid, code, name, category)
+        AccountService.add(safe_lid, code, name, category)
         show_toast(f"✅ 科目 {code} {name} 添加成功", "success")
         refresh_main()
     except Exception as e:

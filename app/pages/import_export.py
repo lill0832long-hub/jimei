@@ -181,6 +181,21 @@ def _get_voucher_entry_rows(lid, year, month):
     return flat
 
 
+_FORMULA_PREFIX_CHARS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def sanitize_spreadsheet_cell(value):
+    """防范电子表格公式注入（DDE / CSV-XLSX Injection）：对以 =/+/-/@/Tab/CR 开头的文本单元格加前置单引号。"""
+    if not isinstance(value, str):
+        return value
+    if not value:
+        return value
+    stripped = value.lstrip(" \t\r\n")
+    if value[0] in _FORMULA_PREFIX_CHARS or (stripped and stripped[0] in ("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def _export_vouchers_excel():
     """导出凭证列表为 Excel"""
     try:
@@ -208,9 +223,16 @@ def _export_vouchers_excel():
         thin = Side(style="thin", color="E5E7EB")
         border = Border(left=thin, right=thin, top=thin, bottom=thin)
         for v in vouchers:
-            row = [v.get("voucher_no", ""), v.get("date", ""), v.get("summary", "") or v.get("voucher_desc", ""),
-                   v.get("account_code", ""), v.get("account_name", ""),
-                   float(v.get("debit", 0) or 0), float(v.get("credit", 0) or 0), v.get("status", "posted")]
+            row = [
+                sanitize_spreadsheet_cell(v.get("voucher_no", "")),
+                sanitize_spreadsheet_cell(v.get("date", "")),
+                sanitize_spreadsheet_cell(v.get("summary", "") or v.get("voucher_desc", "")),
+                sanitize_spreadsheet_cell(v.get("account_code", "")),
+                sanitize_spreadsheet_cell(v.get("account_name", "")),
+                float(v.get("debit", 0) or 0),
+                float(v.get("credit", 0) or 0),
+                sanitize_spreadsheet_cell(v.get("status", "posted")),
+            ]
             ws.append(row)
             for cell in ws[ws.max_row]:
                 cell.border = border
@@ -273,11 +295,15 @@ def _export_account_balances_excel():
         thin = Side(style="thin", color="E5E7EB")
         border = Border(left=thin, right=thin, top=thin, bottom=thin)
         for b in balances:
-            row = [b.get("code", ""), b.get("name", ""), b.get("category", ""),
-                   float(b.get("opening_balance", 0) or 0),
-                   float(b.get("period_debit", b.get("debit", 0)) or 0),
-                   float(b.get("period_credit", b.get("credit", 0)) or 0),
-                   float(b.get("closing_balance", b.get("balance", 0)) or 0)]
+            row = [
+                sanitize_spreadsheet_cell(b.get("code", "")),
+                sanitize_spreadsheet_cell(b.get("name", "")),
+                sanitize_spreadsheet_cell(b.get("category", "")),
+                float(b.get("opening_balance", 0) or 0),
+                float(b.get("period_debit", b.get("debit", 0)) or 0),
+                float(b.get("period_credit", b.get("credit", 0)) or 0),
+                float(b.get("closing_balance", b.get("balance", 0)) or 0),
+            ]
             ws.append(row)
             for cell in ws[ws.max_row]:
                 cell.border = border
@@ -342,9 +368,15 @@ def _export_journal_excel():
         thin = Side(style="thin", color="E5E7EB")
         border = Border(left=thin, right=thin, top=thin, bottom=thin)
         for v in vouchers:
-            row = [v.get("voucher_no", ""), v.get("date", ""), v.get("summary", "") or v.get("voucher_desc", ""),
-                   v.get("account_code", ""), v.get("account_name", ""),
-                   float(v.get("debit", 0) or 0), float(v.get("credit", 0) or 0)]
+            row = [
+                sanitize_spreadsheet_cell(v.get("voucher_no", "")),
+                sanitize_spreadsheet_cell(v.get("date", "")),
+                sanitize_spreadsheet_cell(v.get("summary", "") or v.get("voucher_desc", "")),
+                sanitize_spreadsheet_cell(v.get("account_code", "")),
+                sanitize_spreadsheet_cell(v.get("account_name", "")),
+                float(v.get("debit", 0) or 0),
+                float(v.get("credit", 0) or 0),
+            ]
             ws.append(row)
             for cell in ws[ws.max_row]:
                 cell.border = border

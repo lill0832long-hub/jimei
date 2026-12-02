@@ -106,7 +106,9 @@ def api_v1_sms_send(body: SmsSendRequest, request: Request):
 
 @reg_router.post("/auth/register")
 def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
-    allow_public = os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER", "true").strip().lower() in ("1", "true", "yes")
+    from app.security import is_production_env
+    default_allow = "false" if is_production_env() else "true"
+    allow_public = os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER", default_allow).strip().lower() in ("1", "true", "yes")
     if not allow_public:
         raise HTTPException(status_code=403, detail="当前实例已关闭公开企业自助注册，请联系系统管理员开通账号")
     try:

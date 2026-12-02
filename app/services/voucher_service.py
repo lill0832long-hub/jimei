@@ -1,5 +1,6 @@
 """凭证服务层 — 使用 Repository 模式"""
 import logging
+import math
 import re
 from datetime import datetime
 from app.services._utils import run_async, to_dict
@@ -9,6 +10,7 @@ from app.repository.voucher_repository import (
 )
 
 logger = logging.getLogger(__name__)
+_MAX_VOUCHER_AMOUNT = 1e12  # 单笔金额上限 1 万亿
 
 
 _voucher_repo = VoucherRepository()
@@ -36,29 +38,51 @@ class VoucherService:
         return val
 
     @staticmethod
+    def _parse_amount(raw, idx: int, side_label: str) -> float:
+        if isinstance(raw, bool):
+            raise ValueError(f"第 {idx} 行{side_label}金额无效")
+        try:
+            val = float(0.0 if raw is None else raw)
+        except OverflowError as exc:
+            raise ValueError(f"第 {idx} 行{side_label}金额超出允许范围") from exc
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"第 {idx} 行{side_label}金额必须是有效数字") from exc
+        if not math.isfinite(val):
+            raise ValueError(f"第 {idx} 行{side_label}金额不能为 NaN 或无穷大")
+        if val < 0:
+            raise ValueError(f"第 {idx} 行借贷金额不能为负数")
+        if val > _MAX_VOUCHER_AMOUNT:
+            raise ValueError(f"第 {idx} 行{side_label}金额超出允许范围")
+        return round(val, 2)
+
+    @staticmethod
     def _validate_entries(entries):
         if not entries or len(entries) == 0:
             raise ValueError("凭证明细不能为空")
         if len(entries) < 2:
             raise ValueError("凭证至少需要两条分录")
-        total_debit = 0.0
-        total_credit = 0.0
+        total_debit_cents = 0
+        total_credit_cents = 0
         for idx, entry in enumerate(entries, 1):
             is_dict = isinstance(entry, dict)
             acct_code = str(entry.get("account_code") or "" if is_dict else (getattr(entry, "account_code", "") or "")).strip()
-            debit = float(entry.get("debit") or 0 if is_dict else (getattr(entry, "debit", None) or 0))
-            credit = float(entry.get("credit") or 0 if is_dict else (getattr(entry, "credit", None) or 0))
+            raw_debit = entry.get("debit") if is_dict else getattr(entry, "debit", None)
+            raw_credit = entry.get("credit") if is_dict else getattr(entry, "credit", None)
+            debit = VoucherService._parse_amount(raw_debit, idx, "借方")
+            credit = VoucherService._parse_amount(raw_credit, idx, "贷方")
             if not acct_code:
                 raise ValueError(f"第 {idx} 行缺少会计科目")
-            if debit < 0 or credit < 0:
-                raise ValueError(f"第 {idx} 行借贷金额不能为负数")
             if debit > 0 and credit > 0:
                 raise ValueError(f"第 {idx} 行不能同时填写借方和贷方金额")
-            total_debit += debit
-            total_credit += credit
-        if total_debit <= 0 or total_credit <= 0:
+            total_debit_cents += int(round(debit * 100))
+            total_credit_cents += int(round(credit * 100))
+        total_debit = total_debit_cents / 100.0
+        total_credit = total_credit_cents / 100.0
+        if not (math.isfinite(total_debit) and math.isfinite(total_credit)):
+            raise ValueError("凭证借贷金额合计必须为有效有限数字")
+        if total_debit_cents <= 0 or total_credit_cents <= 0:
             raise ValueError("凭证借贷金额合计必须大于 0")
-        if abs(total_debit - total_credit) > 0.01:
+        if abs(total_debit_cents - total_credit_cents) > 1:
             logger.warning(
                 f"Voucher imbalance: debit={total_debit}, credit={total_credit}, "
                 f"diff={abs(total_debit - total_credit):.4f}"
@@ -69,7 +93,7 @@ class VoucherService:
 
     @staticmethod
     def create(ledger_id, date_str, description, entries, status="posted", voucher_no=None, user_id=None, operator_name=None):
-        """创建凭证 — 自动校验日期、分录方向、正额与借贷平衡"""
+        """创建凭证 — 自动校验日期、分录方向、有限正额与借贷平衡"""
         clean_date = VoucherService._validate_date(date_str)
         VoucherService._validate_entries(entries)
 
@@ -81,14 +105,7 @@ class VoucherService:
 
     @staticmethod
     def update(voucher_no, date_str=None, description=None, entries=None, user_id=None, operator_name=None, ledger_id=None):
-        """更新凭证 — 仅草稿/已驳回状态可修改，如修改明细则重新校验借贷平衡"""
-        if ledger_id:
-            voucher = to_dict(run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no)))
-            if voucher:
-                current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
-                if current_status not in ("draft", "rejected"):
-                    raise PermissionError(f"凭证当前状态为 '{current_status}'，只有草稿或已驳回状态的凭证才能修改")
-
+        """更新凭证 — 仅草稿/已驳回状态可修改（单事务强校验状态），如修改明细则重新校验借贷平衡"""
         if date_str is not None:
             date_str = VoucherService._validate_date(date_str)
         if entries is not None:
@@ -97,121 +114,101 @@ class VoucherService:
         logger.info(f"Updating voucher {voucher_no}")
         return run_async(_voucher_repo.update(
             voucher_no, date=date_str, description=description,
-            entries=entries,
+            entries=entries, ledger_id=ledger_id,
+            require_editable=(ledger_id is not None),
         ))
 
     @staticmethod
     def approve_and_post(ledger_id, voucher_no, user_id=None, operator_name=None):
-        """草稿/待审核凭证一步审核并过账"""
-        voucher = to_dict(run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no)))
-        if not voucher:
-            raise FileNotFoundError(f"凭证 {voucher_no} 不存在")
-        current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
-        if current_status in ("draft", "pending_review", "rejected"):
-            run_async(_voucher_repo.update_status(
-                voucher_no=voucher_no, new_status="approved",
-                user_id=user_id, action="approve", comment="直接过账自动审核",
-            ))
-        elif current_status != "approved":
-            raise PermissionError(f"凭证当前状态为 '{current_status}'，无法过账")
-        return run_async(_voucher_repo.update_status(
-            voucher_no=voucher_no, new_status="posted",
-            user_id=user_id, action="post", comment="",
+        """草稿/待审核凭证一步审核并过账（单事务条件原子 CAS，防并发重复过账）"""
+        return run_async(_voucher_repo.transition_status(
+            voucher_no=voucher_no,
+            new_status="posted",
+            expected_statuses=("draft", "pending_review", "rejected", "approved"),
+            ledger_id=ledger_id,
+            user_id=user_id,
+            action="post",
+            comment="",
+            auto_approve_from=("draft", "pending_review", "rejected"),
+            mismatch_message="凭证当前状态为 '{status}'，无法过账",
         ))
 
     @staticmethod
     def post(ledger_id, voucher_no=None, user_id=None, operator_name=None):
-        """过账 — 仅审核通过状态的凭证可过账"""
-        voucher = to_dict(run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no)))
-        if not voucher:
-            raise FileNotFoundError(f"凭证 {voucher_no} 不存在")
-        current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
-        if current_status != "approved":
-            raise PermissionError(f"凭证当前状态为 '{current_status}'，只有审核通过状态的凭证才能过账")
-        return run_async(_voucher_repo.update_status(
-            voucher_no=voucher_no, new_status="posted",
-            user_id=user_id, action="post", comment="",
+        """过账 — 仅审核通过状态的凭证可过账（单事务条件原子 CAS，并发仅允许 1 次成功）"""
+        return run_async(_voucher_repo.transition_status(
+            voucher_no=voucher_no,
+            new_status="posted",
+            expected_statuses=("approved",),
+            ledger_id=ledger_id,
+            user_id=user_id,
+            action="post",
+            comment="",
+            mismatch_message="凭证当前状态为 '{status}'，只有审核通过状态的凭证才能过账",
         ))
 
     @staticmethod
     def submit_for_review(ledger_id, voucher_no, user_id=None, operator_name=None):
-        return run_async(_voucher_repo.update_status(
-            voucher_no=voucher_no, new_status="pending_review",
-            user_id=user_id, action="submit", comment="",
+        """提交审核 — 仅草稿/已驳回状态可提交（单事务条件原子 CAS）"""
+        return run_async(_voucher_repo.transition_status(
+            voucher_no=voucher_no,
+            new_status="pending_review",
+            expected_statuses=("draft", "rejected"),
+            ledger_id=ledger_id,
+            user_id=user_id,
+            action="submit",
+            comment="",
+            mismatch_message="凭证当前状态为 '{status}'，只有草稿或已驳回状态的凭证才能提交审核",
         ))
 
     @staticmethod
     def approve(ledger_id, voucher_no, user_id=None, operator_name=None):
-        """审核凭证 — 仅待审核状态的凭证可审核"""
-        # 查询凭证当前状态
-        voucher = to_dict(run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no)))
-        if not voucher:
-            raise FileNotFoundError(f"凭证 {voucher_no} 不存在")
-
-        current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
-        if current_status not in ("pending_review", "draft"):
-            raise PermissionError(
-                f"凭证当前状态为 '{current_status}'，只有待审核或草稿状态的凭证才能审核"
-            )
-
+        """审核凭证 — 仅待审核或草稿状态的凭证可审核（单事务条件原子 CAS）"""
         logger.info(f"Approving voucher {voucher_no} by user={user_id}")
-        return run_async(_voucher_repo.update_status(
-            voucher_no=voucher_no, new_status="approved",
-            user_id=user_id, action="approve", comment="",
+        return run_async(_voucher_repo.transition_status(
+            voucher_no=voucher_no,
+            new_status="approved",
+            expected_statuses=("pending_review", "draft"),
+            ledger_id=ledger_id,
+            user_id=user_id,
+            action="approve",
+            comment="",
+            mismatch_message="凭证当前状态为 '{status}'，只有待审核或草稿状态的凭证才能审核",
         ))
 
     @staticmethod
     def reject(ledger_id, voucher_no, reason="", user_id=None, operator_name=None):
-        """驳回 — 仅待审核状态的凭证可驳回"""
-        voucher = to_dict(run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no)))
-        if not voucher:
-            raise FileNotFoundError(f"凭证 {voucher_no} 不存在")
-        current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
-        if current_status != "pending_review":
-            raise PermissionError(f"凭证当前状态为 '{current_status}'，只有待审核状态的凭证才能驳回")
-        return run_async(_voucher_repo.update_status(
-            voucher_no=voucher_no, new_status="rejected",
-            user_id=user_id, action="reject", comment=reason,
+        """驳回 — 仅待审核状态的凭证可驳回（单事务条件原子 CAS）"""
+        return run_async(_voucher_repo.transition_status(
+            voucher_no=voucher_no,
+            new_status="rejected",
+            expected_statuses=("pending_review",),
+            ledger_id=ledger_id,
+            user_id=user_id,
+            action="reject",
+            comment=reason,
+            mismatch_message="凭证当前状态为 '{status}'，只有待审核状态的凭证才能驳回",
         ))
 
     @staticmethod
-    def reverse(voucher_no, reason="", user_id=None, operator_name=None):
-        """冲销 — 仅已过账状态的凭证可冲销"""
-        from app.services.ledger_service import LedgerService
-
-        # 需要ledger_id来查询，尝试从所有ledger中查找
-        voucher = None
-        ledgers = LedgerService.get_all()
-        for ledger in ledgers:
-            lid = ledger.get("id") if isinstance(ledger, dict) else getattr(ledger, "id", None)
-            v = to_dict(run_async(_voucher_repo.get_with_entries(lid, voucher_no)))
-            if v:
-                voucher = v
-                break
-        if not voucher:
-            raise FileNotFoundError(f"凭证 {voucher_no} 不存在")
-        current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
-        if current_status != "posted":
-            raise PermissionError(f"凭证当前状态为 '{current_status}'，只有已过账状态的凭证才能冲销")
-        return run_async(_voucher_repo.update_status(
-            voucher_no=voucher_no, new_status="reversed",
-            user_id=user_id, action="reverse", comment=reason,
+    def reverse(voucher_no, reason="", user_id=None, operator_name=None, ledger_id=None):
+        """冲销 — 仅已过账状态的凭证可冲销（单事务条件原子 CAS，并发仅允许 1 次成功）"""
+        return run_async(_voucher_repo.transition_status(
+            voucher_no=voucher_no,
+            new_status="reversed",
+            expected_statuses=("posted",),
+            ledger_id=ledger_id,
+            user_id=user_id,
+            action="reverse",
+            comment=reason,
+            mismatch_message="凭证当前状态为 '{status}'，只有已过账状态的凭证才能冲销",
         ))
 
     @staticmethod
     def delete(voucher_no, ledger_id=None, user_id=None, operator_name=None):
-        """删除凭证 — 仅草稿状态的凭证可删除"""
-        # 查询凭证当前状态
-        voucher = to_dict(run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no))) if ledger_id else None
-        if voucher:
-            current_status = voucher.get("status") if isinstance(voucher, dict) else getattr(voucher, "status", None)
-            if current_status and current_status != "draft":
-                raise PermissionError(
-                    f"凭证当前状态为 '{current_status}'，只有草稿状态的凭证才能删除"
-                )
-
+        """删除凭证 — 仅草稿状态的凭证可删除（单事务强校验）"""
         logger.info(f"Deleting voucher {voucher_no} by user={user_id}")
-        return run_async(_voucher_repo.delete(voucher_no))
+        return run_async(_voucher_repo.delete(voucher_no, ledger_id=ledger_id, only_draft=(ledger_id is not None)))
 
     @staticmethod
     def get_all(ledger_id, year=None, month=None, status=None, limit=100):

@@ -6,7 +6,7 @@ from sqlalchemy import and_, func, or_, select
 
 from app.models.account import Account
 from app.models.auxiliary import AuxiliaryCategory, VoucherEntryAuxiliary
-from app.models.base import get_db, get_write_db
+from app.models.base import get_db, get_read_db, get_write_db
 from app.models.counterparty import ArApBill, ArApSettlement, Counterparty
 from app.models.voucher import JournalEntry, Voucher
 from app.repository.base import BaseRepository
@@ -165,31 +165,32 @@ class CounterpartyRepository(BaseRepository):
         role_type: Optional[str] = None,
         keyword: Optional[str] = None,
         active_only: bool = True,
-    ) -> list[Counterparty]:
-        async with get_db() as session:
-            stmt = select(Counterparty).where(Counterparty.ledger_id == ledger_id)
+    ) -> list[dict]:
+        tbl = Counterparty.__table__
+        async with get_read_db() as session:
+            stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
             if active_only:
-                stmt = stmt.where(Counterparty.is_active == 1)
+                stmt = stmt.where(tbl.c.is_active == 1)
             if role_type in ("customer", "supplier"):
-                stmt = stmt.where(Counterparty.role_type.in_([role_type, "both"]))
+                stmt = stmt.where(tbl.c.role_type.in_([role_type, "both"]))
             elif role_type == "both":
-                stmt = stmt.where(Counterparty.role_type == "both")
+                stmt = stmt.where(tbl.c.role_type == "both")
             if keyword and keyword.strip():
                 kw = f"%{keyword.strip()}%"
                 stmt = stmt.where(
                     or_(
-                        Counterparty.code.ilike(kw),
-                        Counterparty.name.ilike(kw),
-                        Counterparty.tax_no.ilike(kw),
-                        Counterparty.contact_name.ilike(kw),
+                        tbl.c.code.ilike(kw),
+                        tbl.c.name.ilike(kw),
+                        tbl.c.tax_no.ilike(kw),
+                        tbl.c.contact_name.ilike(kw),
                     )
                 )
-            stmt = stmt.order_by(Counterparty.code.asc(), Counterparty.id.asc())
+            stmt = stmt.order_by(tbl.c.code.asc(), tbl.c.id.asc())
             res = await session.execute(stmt)
-            return list(res.scalars().all())
+            return [dict(r) for r in res.mappings().all()]
 
     async def get_for_ledger(self, ledger_id: int, counterparty_id: int) -> Optional[Counterparty]:
-        async with get_db() as session:
+        async with get_read_db() as session:
             res = await session.execute(
                 select(Counterparty).where(
                     and_(Counterparty.ledger_id == ledger_id, Counterparty.id == counterparty_id)
@@ -420,25 +421,57 @@ class ArApRepository(BaseRepository):
         status: Optional[str] = None,
         limit: int = 200,
     ) -> list[dict]:
-        async with get_db() as session:
-            stmt = select(ArApBill).where(ArApBill.ledger_id == ledger_id)
+        tbl = ArApBill.__table__
+        async with get_read_db() as session:
+            stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
             if bill_type in VALID_BILL_TYPES:
-                stmt = stmt.where(ArApBill.bill_type == bill_type)
+                stmt = stmt.where(tbl.c.bill_type == bill_type)
             if counterparty_id:
-                stmt = stmt.where(ArApBill.counterparty_id == int(counterparty_id))
+                stmt = stmt.where(tbl.c.counterparty_id == int(counterparty_id))
             if status and status != "all":
-                stmt = stmt.where(ArApBill.status == status)
-            stmt = stmt.order_by(ArApBill.bill_date.desc(), ArApBill.id.desc()).limit(limit)
-            bills = list((await session.execute(stmt)).scalars().all())
+                stmt = stmt.where(tbl.c.status == status)
+            stmt = stmt.order_by(tbl.c.bill_date.desc(), tbl.c.id.desc()).limit(limit)
+            bills = list((await session.execute(stmt)).mappings().all())
             if not bills:
                 return []
-            cp_ids = {b.counterparty_id for b in bills}
-            cps = (await session.execute(select(Counterparty).where(Counterparty.id.in_(cp_ids)))).scalars().all()
-            cp_map = {c.id: c for c in cps}
-            return [self._serialize_bill(b, cp_map) for b in bills]
+            cp_ids = {b["counterparty_id"] for b in bills}
+            cp_rows = (
+                await session.execute(
+                    select(Counterparty.id, Counterparty.code, Counterparty.name).where(Counterparty.id.in_(cp_ids))
+                )
+            ).all()
+            cp_map = {cid: (code, name) for cid, code, name in cp_rows}
+            out = []
+            for b in bills:
+                code, name = cp_map.get(b["counterparty_id"], ("", ""))
+                out.append({
+                    "id": b["id"],
+                    "ledger_id": b["ledger_id"],
+                    "bill_no": b["bill_no"],
+                    "bill_type": b["bill_type"],
+                    "counterparty_id": b["counterparty_id"],
+                    "counterparty_code": code,
+                    "counterparty_name": name,
+                    "contract_no": b["contract_no"] or "",
+                    "invoice_id": b["invoice_id"],
+                    "bill_date": b["bill_date"],
+                    "due_date": b["due_date"],
+                    "total_amount_fen": b["total_amount_fen"],
+                    "settled_amount_fen": b["settled_amount_fen"],
+                    "remaining_amount_fen": b["remaining_amount_fen"],
+                    "status": b["status"],
+                    "voucher_no": b["voucher_no"],
+                    "subject_code": b["subject_code"] or "",
+                    "ar_ap_subject_code": b["ar_ap_subject_code"] or "",
+                    "summary": b["summary"] or "",
+                    "portal_visible": bool(b["portal_visible"]),
+                    "portal_confirmed_at": b["portal_confirmed_at"],
+                    "created_at": b["created_at"],
+                })
+            return out
 
     async def get_bill_detail(self, ledger_id: int, bill_id: int) -> Optional[dict]:
-        async with get_db() as session:
+        async with get_read_db() as session:
             res = await session.execute(
                 select(ArApBill).where(and_(ArApBill.ledger_id == ledger_id, ArApBill.id == bill_id))
             )
@@ -849,10 +882,14 @@ class ArApRepository(BaseRepository):
             raise ValueError("账龄类型须为 receivable 或 payable")
         ref_date = _parse_iso_date(as_of_date, "截止日期") if as_of_date else date.today()
 
-        async with get_db() as session:
-            bills = (
+        async with get_read_db() as session:
+            bill_rows = (
                 await session.execute(
-                    select(ArApBill).where(
+                    select(
+                        ArApBill.counterparty_id,
+                        ArApBill.due_date,
+                        ArApBill.remaining_amount_fen,
+                    ).where(
                         and_(
                             ArApBill.ledger_id == ledger_id,
                             ArApBill.bill_type == bill_type,
@@ -861,24 +898,34 @@ class ArApRepository(BaseRepository):
                         )
                     )
                 )
-            ).scalars().all()
-            cp_ids = {b.counterparty_id for b in bills}
-            cps = (
-                (await session.execute(select(Counterparty).where(Counterparty.id.in_(cp_ids)))).scalars().all()
+            ).all()
+            cp_ids = {r[0] for r in bill_rows}
+            cp_rows = (
+                (
+                    await session.execute(
+                        select(
+                            Counterparty.id,
+                            Counterparty.code,
+                            Counterparty.name,
+                            Counterparty.credit_limit_fen,
+                        ).where(Counterparty.id.in_(cp_ids))
+                    )
+                ).all()
                 if cp_ids else []
             )
-            cp_map = {c.id: c for c in cps}
+            cp_map = {cid: (code, name, credit_lim) for cid, code, name, credit_lim in cp_rows}
+            due_cache: dict[str, date] = {}
 
             buckets_by_cp: dict[int, dict] = {}
-            for b in bills:
-                cp = cp_map.get(b.counterparty_id)
+            for cp_id, due_str, rem_raw in bill_rows:
+                cp_code, cp_name, cp_credit = cp_map.get(cp_id, ("", "", 0))
                 row = buckets_by_cp.setdefault(
-                    b.counterparty_id,
+                    cp_id,
                     {
-                        "counterparty_id": b.counterparty_id,
-                        "counterparty_code": cp.code if cp else "",
-                        "counterparty_name": cp.name if cp else "",
-                        "credit_limit_fen": cp.credit_limit_fen if cp else 0,
+                        "counterparty_id": cp_id,
+                        "counterparty_code": cp_code,
+                        "counterparty_name": cp_name,
+                        "credit_limit_fen": cp_credit,
                         "bill_count": 0,
                         "not_due_fen": 0,
                         "d1_30_fen": 0,
@@ -891,9 +938,12 @@ class ArApRepository(BaseRepository):
                         "over_credit": False,
                     },
                 )
-                due = _parse_iso_date(b.due_date, "到期日")
+                due = due_cache.get(due_str)
+                if due is None:
+                    due = _parse_iso_date(due_str, "到期日")
+                    due_cache[due_str] = due
                 overdue_days = (ref_date - due).days
-                rem = int(b.remaining_amount_fen or 0)
+                rem = int(rem_raw or 0)
                 row["bill_count"] += 1
                 row["total_remaining_fen"] += rem
                 if overdue_days <= 0:
@@ -948,7 +998,7 @@ class ArApRepository(BaseRepository):
         if s_date > e_date:
             raise ValueError("开始日期不能晚于结束日期")
 
-        async with get_db() as session:
+        async with get_read_db() as session:
             cp = (
                 await session.execute(
                     select(Counterparty).where(

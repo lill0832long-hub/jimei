@@ -1,5 +1,6 @@
 """API 路由注册 — 安全加固版"""
 import inspect
+import math
 import os
 import time
 import logging
@@ -10,6 +11,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from app.security import (
     enforce_ledger_access,
+    enforce_permission,
     extract_api_user_async,
     is_secure_request,
     require_api_user,
@@ -17,11 +19,136 @@ from app.security import (
 from app.services.fixed_asset_service import FixedAssetService
 from app.services.account_service import AccountService
 from app.services.ledger_service import LedgerService
+from app.services.storage_service import MAX_FILE_BYTES
 from app.services.voucher_service import VoucherService
 
 logger = logging.getLogger(__name__)
 DEBUG = os.getenv("DEBUG", "false").lower() == "true"
 _MAX_ANNOTATION_BYTES = 256 * 1024  # 256 KB 标注 JSON 上限
+_MAX_UPLOAD_HTTP_BYTES = MAX_FILE_BYTES + 256 * 1024  # 10MB 附件上限 + 256KB multipart 表单余量
+_MAX_MONETARY_YUAN = 1e12  # 金额上限 1 万亿元（对应 10^14 分，远低于 SQLite 64 位整数上限）
+_MAX_POSITIVE_INT = 2_147_483_647
+
+
+class _PayloadTooLargeError(HTTPException, OSError):
+    """流式请求体超限时在解析阶段立即中止读取：
+    - 继承 OSError：触发 Starlette MultiPartParser.parse() 及时关闭全部 SpooledTemporaryFile（0 ResourceWarning）；
+    - 继承 HTTPException：穿透 FastAPI get_request_handler 的 except HTTPException 而不被改写成 400。
+    """
+
+    def __init__(self, message: str):
+        HTTPException.__init__(self, status_code=413, detail=message)
+        self.message = message
+
+
+def _apply_security_headers(request: Request, response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if is_secure_request(request):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
+
+def _match_body_size_limit(method: str, path: str):
+    """返回需要早期/流式体积限定的路由上限 (max_bytes, error_message)，不匹配则返回 None。"""
+    if (method or "").upper() != "POST":
+        return None
+    if path.startswith("/api/v1/annotations/"):
+        return _MAX_ANNOTATION_BYTES, "标注内容超出 256KB 大小上限"
+    if (
+        path == "/api/v1/portal/documents"
+        or (
+            path.startswith("/api/v1/portal/tickets/")
+            and (path.endswith("/messages/upload") or path.endswith("/messages"))
+        )
+    ):
+        return _MAX_UPLOAD_HTTP_BYTES, f"上传请求体超出 {MAX_FILE_BYTES // (1024 * 1024)}MB 上限"
+    return None
+
+
+def _extract_payload_too_large(exc: BaseException):
+    if isinstance(exc, _PayloadTooLargeError):
+        return exc
+    if isinstance(exc, BaseExceptionGroup):
+        for sub in exc.exceptions:
+            found = _extract_payload_too_large(sub)
+            if found is not None:
+                return found
+    return None
+
+
+class _BodySizeLimitMiddleware:
+    """纯 ASGI 请求体体积上限中间件：
+    1) 有 Content-Length 且超限时，不读取任何请求体字节（0 字节）直接返回 HTTP 413；
+    2) 无 Content-Length（chunked/streaming）或声明失真时，在进入 multipart/JSON 解析前对 receive() 逐块计数，
+       一旦超限立即抛出 _PayloadTooLargeError(OSError) 中止读取并返回 HTTP 413。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        rule = _match_body_size_limit(scope.get("method", ""), scope.get("path", ""))
+        if rule is None:
+            await self.app(scope, receive, send)
+            return
+
+        max_bytes, err_msg = rule
+        # 1) 检查 Content-Length 头（0 字节读取拦截）
+        cl_val = None
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"content-length":
+                try:
+                    cl_val = int(v.decode("latin-1").strip())
+                except (TypeError, ValueError):
+                    cl_val = None
+                break
+        if cl_val is not None and cl_val > max_bytes:
+            req = Request(scope)
+            resp = _apply_security_headers(
+                req,
+                JSONResponse({"success": False, "error": err_msg}, status_code=413),
+            )
+            await resp(scope, receive, send)
+            return
+
+        # 2) 无 Content-Length 或声称未超限时，流式计数并在超限首块立即中止
+        bytes_seen = 0
+        response_started = False
+
+        async def _bounded_receive():
+            nonlocal bytes_seen
+            message = await receive()
+            if message.get("type") == "http.request":
+                body = message.get("body") or b""
+                bytes_seen += len(body)
+                if bytes_seen > max_bytes:
+                    raise _PayloadTooLargeError(err_msg)
+            return message
+
+        async def _tracked_send(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, _bounded_receive, _tracked_send)
+        except BaseException as exc:
+            too_large = _extract_payload_too_large(exc)
+            if too_large is None:
+                raise
+            if not response_started:
+                req = Request(scope)
+                resp = _apply_security_headers(
+                    req,
+                    JSONResponse({"success": False, "error": too_large.message}, status_code=413),
+                )
+                await resp(scope, receive, send)
 
 
 # ── 统一错误处理装饰器 ──
@@ -72,33 +199,45 @@ def api_error_handler(func):
 
 # ── 输入验证辅助函数 ──
 
-def _validate_positive_number(value, field_name, allow_zero=False):
-    """验证数值为正数"""
+def _validate_positive_number(value, field_name, allow_zero=False, max_val=_MAX_MONETARY_YUAN):
+    """验证数值为有限正数且不超过安全上限"""
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} 必须是有效数字")
     try:
         num = float(value)
+    except OverflowError:
+        raise ValueError(f"{field_name} 超出允许范围")
     except (TypeError, ValueError):
         raise ValueError(f"{field_name} 必须是有效数字")
+    if not math.isfinite(num):
+        raise ValueError(f"{field_name} 不能为 NaN 或无穷大")
     if not allow_zero and num <= 0:
         raise ValueError(f"{field_name} 必须为正数")
     if allow_zero and num < 0:
         raise ValueError(f"{field_name} 不能为负数")
+    if max_val is not None and num > max_val:
+        raise ValueError(f"{field_name} 超出允许范围")
     return num
 
 
-def _validate_positive_integer(value, field_name):
+def _validate_positive_integer(value, field_name, max_val=_MAX_POSITIVE_INT):
     """验证正整数"""
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} 必须是整数")
     try:
         num = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError(f"{field_name} 必须是整数")
     if num <= 0:
         raise ValueError(f"{field_name} 必须为正整数")
+    if max_val is not None and num > max_val:
+        raise ValueError(f"{field_name} 超出允许范围")
     return num
 
 
 def _validate_range(value, min_val, max_val, field_name):
     """验证数值在指定范围内"""
-    num = _validate_positive_number(value, field_name, allow_zero=True)
+    num = _validate_positive_number(value, field_name, allow_zero=True, max_val=max_val)
     if num < min_val or num > max_val:
         raise ValueError(f"{field_name} 必须在 {min_val} 到 {max_val} 之间")
     return num
@@ -138,10 +277,32 @@ def register_routes(app):
     import sys
     # Debug: routes registered
 
-    # ── 请求日志与 /api/v3/* 统一认证租户守卫中间件 ──
+    def _parse_content_length(request: Request):
+        raw = request.headers.get("content-length")
+        if not raw:
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    async def _handle_payload_too_large(request: Request, exc: _PayloadTooLargeError):
+        return _apply_security_headers(
+            request,
+            JSONResponse({"success": False, "error": exc.message}, status_code=413),
+        )
+
+    app.add_exception_handler(_PayloadTooLargeError, _handle_payload_too_large)
+
+    # 先注册纯 ASGI 请求体体积限制中间件（位于 BaseHTTPMiddleware 内侧、直接紧贴 ExceptionMiddleware/Router，
+    # 避免 BaseHTTPMiddleware 的 anyio task group 将 _PayloadTooLargeError 包装成 ExceptionGroup，
+    # 确保 MultiPartParser 捕获 OSError 释放全部临时文件且 FastAPI 放行 413 HTTPException！）
+    app.add_middleware(_BodySizeLimitMiddleware)
+
+    # ── 请求日志与 /api/v3/* 统一认证租户守卫 ──
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
-        """记录 API 请求日志并对历史 /api/v3/* 端点强制实施 JWT/签名Cookie 与 TenantGuard 鉴权"""
+        """记录 API 请求日志并对 /api/v3/* 强制鉴权与租户守卫"""
         start = time.time()
         path = request.url.path
 
@@ -154,21 +315,30 @@ def register_routes(app):
                     try:
                         q_ledger_id = int(raw_lid)
                     except (TypeError, ValueError):
-                        return JSONResponse({"success": False, "error": "ledger_id 必须是整数"}, status_code=400)
+                        return _apply_security_headers(
+                            request,
+                            JSONResponse({"success": False, "error": "ledger_id 必须是整数"}, status_code=400),
+                        )
                 enforce_ledger_access(user, q_ledger_id, allow_portal=False)
                 request.state.user = user
             except HTTPException as exc:
-                return JSONResponse({"success": False, "error": exc.detail}, status_code=exc.status_code)
+                return _apply_security_headers(
+                    request,
+                    JSONResponse({"success": False, "error": exc.detail}, status_code=exc.status_code),
+                )
 
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except BaseException as exc:
+            too_large = _extract_payload_too_large(exc)
+            if too_large is not None:
+                response = JSONResponse({"success": False, "error": too_large.message}, status_code=413)
+            else:
+                raise
         duration = time.time() - start
 
         # 统一注入生产级 HTTP 安全响应头
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        if is_secure_request(request):
-            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        _apply_security_headers(request, response)
 
         if path.startswith("/api/"):
             logger.info(
@@ -188,10 +358,16 @@ def register_routes(app):
         if user and obj_ledger_id is not None:
             enforce_ledger_access(user, int(obj_ledger_id), allow_portal=False)
 
+    def _enforce_v3_permission(request: Request, permission: str) -> None:
+        user = getattr(request.state, "user", None)
+        if not user:
+            raise HTTPException(status_code=401, detail="未登录")
+        enforce_permission(user, permission)
+
     @app.get("/api/v3/fa/list")
     @api_error_handler
     def api_v3_fa_list(ledger_id: int, status: str = None):
-        assets = FixedAssetService.get_all(ledger_id, status=status)
+        assets = FixedAssetService.get_all_dicts(ledger_id, status=status)
         return {"success": True, "data": assets, "count": len(assets)}
 
     @app.get("/api/v3/fa/{asset_id}")
@@ -240,6 +416,7 @@ def register_routes(app):
     @app.post("/api/v3/fa/create")
     @api_error_handler
     def _fa_create(request: Request):
+        _enforce_v3_permission(request, "manage_fixed_asset")
         p = request.query_params
         # 输入验证
         ledger_id = _validate_positive_integer(p.get("ledger_id"), "ledger_id")
@@ -265,6 +442,7 @@ def register_routes(app):
     @app.post("/api/v3/fa/{asset_id}/depreciate")
     @api_error_handler
     def _fa_depreciate(request: Request):
+        _enforce_v3_permission(request, "manage_fixed_asset")
         p = request.path_params
         q = request.query_params
         asset_id = _validate_positive_integer(p.get("asset_id"), "asset_id")
@@ -282,6 +460,7 @@ def register_routes(app):
     @app.post("/api/v3/fa/batch-depreciate")
     @api_error_handler
     def _fa_batch_dep(request: Request):
+        _enforce_v3_permission(request, "manage_fixed_asset")
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         year = _validate_positive_integer(q.get("year"), "year")
@@ -299,6 +478,7 @@ def register_routes(app):
     @app.post("/api/v3/fa/{asset_id}/dispose")
     @api_error_handler
     def _fa_dispose(request: Request):
+        _enforce_v3_permission(request, "manage_fixed_asset")
         p = request.path_params
         q = request.query_params
         asset_id = _validate_positive_integer(p.get("asset_id"), "asset_id")
@@ -318,6 +498,7 @@ def register_routes(app):
     @app.post("/api/v3/bank/create")
     @api_error_handler
     def _bank_create(request: Request):
+        _enforce_v3_permission(request, "manage_bank_account")
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         account_no = _validate_account_no(q.get("account_no"))
@@ -341,6 +522,7 @@ def register_routes(app):
     @app.post("/api/v3/bank/{bank_id}/reconcile")
     @api_error_handler
     def _bank_reconcile(request: Request):
+        _enforce_v3_permission(request, "manage_bank_account")
         p = request.path_params
         bank_id = _validate_positive_integer(p.get("bank_id"), "bank_id")
         bank = AccountService.get_bank_account(bank_id)
@@ -353,6 +535,7 @@ def register_routes(app):
     @app.post("/api/v3/aux/create")
     @api_error_handler
     def _aux_create(request: Request):
+        _enforce_v3_permission(request, "manage_auxiliary")
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         name = _validate_not_empty(q.get("name"), "name")
@@ -364,6 +547,7 @@ def register_routes(app):
     @app.post("/api/v3/period/close")
     @api_error_handler
     def _period_close(request: Request):
+        _enforce_v3_permission(request, "manage_period")
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         year = _validate_positive_integer(q.get("year"), "year")
@@ -376,6 +560,7 @@ def register_routes(app):
     @app.post("/api/v3/period/reverse")
     @api_error_handler
     def _period_reverse(request: Request):
+        _enforce_v3_permission(request, "manage_period")
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         year = _validate_positive_integer(q.get("year"), "year")
@@ -418,12 +603,20 @@ def register_routes(app):
 
     @app.post("/api/v1/annotations/{page}")
     async def api_save_annotations(page: str, request: Request, user: dict = Depends(require_api_user)):
-        """保存页面标注（仅管理员可写入，限制体积 <= 256KB）"""
+        """保存页面标注（仅管理员可写入，流式限量 <= 256KB，避免大包完整落入内存）"""
         if user.get("role") != "admin":
             raise HTTPException(status_code=403, detail="仅管理员可保存设计标注")
-        raw = await request.body()
-        if len(raw) > _MAX_ANNOTATION_BYTES:
+        cl = _parse_content_length(request)
+        if cl is not None and cl > _MAX_ANNOTATION_BYTES:
             raise HTTPException(status_code=413, detail="标注内容超出 256KB 大小上限")
+        chunks = bytearray()
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            chunks.extend(chunk)
+            if len(chunks) > _MAX_ANNOTATION_BYTES:
+                raise HTTPException(status_code=413, detail="标注内容超出 256KB 大小上限")
+        raw = bytes(chunks)
         try:
             body = json.loads(raw.decode("utf-8"))
         except Exception:

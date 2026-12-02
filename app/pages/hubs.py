@@ -12,15 +12,11 @@
 from nicegui import ui
 
 from app.components.state import state
-from app.services import LedgerService
+from app.components.ui_helpers import ensure_user_ledger_id
 
 
 def _ensure_ledger():
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    return state.selected_ledger_id
+    return ensure_user_ledger_id()
 
 
 def _get_hub_tab(hub_key: str, default_tab: str, valid_tabs: set) -> str:

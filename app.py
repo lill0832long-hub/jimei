@@ -24,7 +24,13 @@ from app.services import LedgerService
 # ── 初始化数据库 ──
 try:
     init_db()
+except RuntimeError:
+    # 生产环境安全引导校验失败（例如缺少 NIVO_INIT_ADMIN_PASSWORD）必须快速失败，禁止以 0 管理员状态启动服务
+    raise
 except Exception as e:
+    import sqlite3 as _sqlite3
+    if (os.getenv("NIVO_ENV") or "").strip().lower() in ("prod", "production") and not isinstance(e, _sqlite3.OperationalError):
+        raise
     print(f"init_db warning (DB may be locked by another process): {e}")
 try:
     init_v3_tables()
@@ -144,19 +150,16 @@ register_page("journal_form", render_journal_form)
 register_page("reports_center", render_reports_center)
 
 
+from app.components.ui_helpers import (
+    _PAGE_PERMISSIONS,
+    can_access_page as _can_access_page,
+    render_guarded_page,
+)
+
+
 def render_page():
-    """根据 state.current_page 分发到对应渲染函数（通过路由表查找）"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    page = state.current_page
-    from app.config import get_page_render
-    render_fn = get_page_render(page)
-    if render_fn:
-        render_fn()
-    else:
-        render_dashboard()
+    """根据 state.current_page 分发到对应渲染函数（与站内导航共享同一权限与账套边界守卫）"""
+    render_guarded_page()
 
 
 @ui.page("/")
@@ -230,12 +233,15 @@ def index():
                         break
             if _verified_user and _verify_live_user(_verified_user):
                 state.current_user = _verified_user
-                if _verified_user.get("ledger_id") and _verified_user.get("role") != "admin":
-                    state.selected_ledger_id = _verified_user["ledger_id"]
+                if _verified_user.get("role") != "admin":
+                    _ulid = _verified_user.get("ledger_id")
+                    state.selected_ledger_id = int(_ulid) if _ulid is not None else None
             else:
                 state.current_user = None
+                state.selected_ledger_id = None
     except Exception:
         state.current_user = None
+        state.selected_ledger_id = None
 
     # 从 URL query parameter 读取导航目标（底部导航栏/抽屉菜单点击后页面重载）
     if state.current_user is not None:
@@ -245,12 +251,19 @@ def index():
                 from app.components.ui_helpers import _MERGED_PAGE_ALIASES
                 _alias = _MERGED_PAGE_ALIASES.get(_page_param)
                 if _alias:
-                    state.current_page = _alias[0]
-                    if getattr(state, "_hub_tabs", None) is None:
-                        state._hub_tabs = {}
-                    state._hub_tabs[_alias[0]] = _alias[1]
+                    _target_page, _target_sub = _alias[0], _alias[1]
+                    if _can_access_page(state.current_user, _target_page, subtab=_target_sub):
+                        state.current_page = _target_page
+                        if getattr(state, "_hub_tabs", None) is None:
+                            state._hub_tabs = {}
+                        state._hub_tabs[_target_page] = _target_sub
+                    else:
+                        state.current_page = "dashboard"
                 else:
-                    state.current_page = _page_param
+                    if _can_access_page(state.current_user, _page_param):
+                        state.current_page = _page_param
+                    else:
+                        state.current_page = "dashboard"
         except Exception:
             pass
 

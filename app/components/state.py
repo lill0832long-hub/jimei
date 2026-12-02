@@ -168,6 +168,14 @@ class State:
 
     @property
     def ledger(self):
+        user = self.current_user if isinstance(self.current_user, dict) else None
+        if user and user.get("role") != "admin":
+            bound_lid = user.get("ledger_id")
+            if bound_lid is None:
+                self.selected_ledger_id = None
+                return None
+            self.selected_ledger_id = int(bound_lid)
+            return _get_ledger(int(bound_lid))
         if self.selected_ledger_id:
             return _get_ledger(self.selected_ledger_id)
         ledgers = _get_ledgers()

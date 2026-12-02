@@ -1,8 +1,8 @@
 """报表中心 — 统一财务三大报表 + 试算平衡（Excel 风格多标签页）"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import refresh_main
-from app.services import LedgerService
+from app.components.ui_helpers import refresh_main, ensure_user_ledger_id
+
 
 _REPORT_TABS = [
     ("balance_sheet",    "资产负债表", "account_balance",  "反映资产 / 负债 / 权益"),
@@ -14,16 +14,17 @@ _REPORT_TABS = [
 
 def render_reports_center():
     """报表中心 — 资产负债表 / 利润表 / 现金流量表 / 试算平衡表 一站式工作台"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = ensure_user_ledger_id()
     if not lid:
+        _user = state.current_user if isinstance(state.current_user, dict) else None
         with ui.card().classes("w-full max-w-md mx-auto mt-16"):
             with ui.column().classes("items-center gap-4 p-8"):
-                ui.icon("account_balance", size="48px").classes("text-grey-5")
-                ui.label("请先创建账套").classes("text-h6 text-grey-7")
+                if _user and _user.get("role") != "admin":
+                    ui.icon("lock", size="48px").classes("text-warning")
+                    ui.label("当前账号未绑定账套").classes("text-h6 text-grey-7")
+                else:
+                    ui.icon("account_balance", size="48px").classes("text-grey-5")
+                    ui.label("请先创建账套").classes("text-h6 text-grey-7")
         return
 
     hub_tabs = getattr(state, "_hub_tabs", None)

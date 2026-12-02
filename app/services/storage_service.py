@@ -8,11 +8,15 @@
 """
 import hashlib
 import hmac
+import io
 import os
 import re
 import urllib.parse
 import urllib.request
 import uuid
+import xml.etree.ElementTree as ET
+from xml.parsers import expat as _xml_expat
+import zipfile
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -41,6 +45,127 @@ def _sanitize_filename(name: str) -> str:
         return "upload.bin"
     cleaned = re.sub(r"[^\w.\-\u4e00-\u9fff]+", "_", base)
     return cleaned[:120] or "upload.bin"
+
+
+def _validate_file_signature(ext: str, content: bytes) -> None:
+    """校验文件内容魔数/结构签名与扩展名一致，拒绝将脚本/可执行体伪装成 PDF/图片/表格上传。"""
+    head = content[:16]
+    if ext == ".pdf":
+        if not content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"%PDF-"):
+            raise ValueError("文件内容与 .pdf 扩展名不匹配，请上传有效的 PDF 文件")
+    elif ext == ".png":
+        if not head.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("文件内容与 .png 扩展名不匹配，请上传有效的 PNG 图片")
+    elif ext in (".jpg", ".jpeg"):
+        if not head.startswith(b"\xff\xd8\xff"):
+            raise ValueError("文件内容与 JPEG 扩展名不匹配，请上传有效的 JPG/JPEG 图片")
+    elif ext == ".webp":
+        if not (len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"):
+            raise ValueError("文件内容与 .webp 扩展名不匹配，请上传有效的 WebP 图片")
+    elif ext == ".xlsx":
+        if not (head.startswith(b"PK\x03\x04") or head.startswith(b"PK\x05\x06")):
+            raise ValueError("文件内容与 .xlsx 扩展名不匹配，请上传有效的 Excel 文件")
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                infos = zf.infolist()
+                if not infos or len(infos) > 2000:
+                    raise ValueError("Excel 文件结构异常，请上传有效的 .xlsx 工作簿")
+                total_uncompressed = sum(max(0, int(info.file_size)) for info in infos)
+                if total_uncompressed > 100 * 1024 * 1024:
+                    raise ValueError("Excel 解压体积超出安全上限，已拒绝上传")
+                info_by_name = {info.filename.replace("\\", "/"): info for info in infos}
+
+                def _parse_ooxml_xml(member_name: str, expected_roots: Optional[set[str]] = None):
+                    info = info_by_name.get(member_name)
+                    if info is None or info.file_size <= 0 or info.file_size > 10 * 1024 * 1024:
+                        raise ValueError(f"Excel 缺少有效 OOXML 部件 {member_name}")
+                    raw_xml = zf.read(info)
+                    if not raw_xml.strip():
+                        raise ValueError(f"Excel 必需 XML 部件 {member_name} 为空")
+
+                    def _forbid_dtd(*_args, **_kwargs):
+                        raise ValueError(f"Excel XML 部件 {member_name} 禁止包含 DTD 或实体声明")
+
+                    # 使用标准库公开接口 xml.parsers.expat.ParserCreate() 执行跨编码 DTD/实体禁令检查
+                    # （不依赖纯 Python ElementTree 的私有 .parser 属性，确保 C 加速 _elementtree 与纯 Python 均 100% 兼容）
+                    expat_parser = _xml_expat.ParserCreate()
+                    expat_parser.StartDoctypeDeclHandler = _forbid_dtd
+                    expat_parser.EntityDeclHandler = _forbid_dtd
+                    expat_parser.UnparsedEntityDeclHandler = _forbid_dtd
+                    expat_parser.ExternalEntityRefHandler = _forbid_dtd
+                    expat_parser.NotationDeclHandler = _forbid_dtd
+                    try:
+                        expat_parser.Parse(raw_xml, True)
+                        root = ET.fromstring(raw_xml)
+                    except ValueError:
+                        raise
+                    except (ET.ParseError, _xml_expat.ExpatError, LookupError, UnicodeError) as exc:
+                        raise ValueError(f"Excel 必需 XML 部件 {member_name} 解析失败或编码无效") from exc
+                    if root is None:
+                        raise ValueError(f"Excel 必需 XML 部件 {member_name} 缺少根节点")
+                    local_root = root.tag.rsplit("}", 1)[-1]
+                    if expected_roots is not None and local_root not in expected_roots:
+                        raise ValueError(f"Excel XML 部件 {member_name} 根节点无效: {local_root}")
+                    return root, local_root
+
+                # 1) 校验 [Content_Types].xml 合法非空、无任何编码 DTD/实体声明，且声明了电子表格内容类型
+                ct_root, _ = _parse_ooxml_xml("[Content_Types].xml", {"Types"})
+                ct_children = list(ct_root)
+                has_sheet_ct = any(
+                    (
+                        "spreadsheetml" in (el.attrib.get("ContentType", "").lower())
+                        or "xl/workbook.xml" in (el.attrib.get("PartName", "").lower())
+                    )
+                    for el in ct_children
+                )
+                if not ct_children or not has_sheet_ct:
+                    raise ValueError("Excel [Content_Types].xml 缺少有效的电子表格内容类型声明")
+
+                # 2) 校验 xl/workbook.xml 合法非空、无 DTD/实体声明，且包含至少一个工作表声明 <sheet>
+                wb_root, _ = _parse_ooxml_xml("xl/workbook.xml", {"workbook"})
+                has_sheet_decl = any(el.tag.rsplit("}", 1)[-1] == "sheet" for el in wb_root.iter())
+                if not has_sheet_decl:
+                    raise ValueError("Excel xl/workbook.xml 缺少有效的工作表定义")
+
+                # 3) 对可选关系部件也执行解析层 DTD/实体禁令
+                for rel_member in ("_rels/.rels", "xl/_rels/workbook.xml.rels"):
+                    if rel_member in info_by_name:
+                        _parse_ooxml_xml(rel_member, {"Relationships"})
+
+                # 4) 校验全部工作表/图表 XML 候选部件（拒绝任意部件中的 DTD/实体/坏编码/坏 XML），并确认至少存在 1 个有效 worksheet/chartsheet
+                sheet_members = sorted(
+                    name for name in info_by_name
+                    if (name.startswith("xl/worksheets/") or name.startswith("xl/chartsheets/"))
+                    and name.endswith(".xml")
+                )
+                if not sheet_members:
+                    raise ValueError("Excel 文件缺少有效的工作表 XML 部件")
+                valid_sheet_count = 0
+                for sm in sheet_members:
+                    _, sm_root = _parse_ooxml_xml(sm, expected_roots=None)
+                    if (sm.startswith("xl/worksheets/") and sm_root == "worksheet") or (
+                        sm.startswith("xl/chartsheets/") and sm_root == "chartsheet"
+                    ):
+                        valid_sheet_count += 1
+                if valid_sheet_count < 1:
+                    raise ValueError("Excel 文件未包含任何有效的工作表或图表工作表 XML")
+        except zipfile.BadZipFile as exc:
+            raise ValueError("文件内容损坏或并非有效的 .xlsx 文件") from exc
+    elif ext == ".xls":
+        if not head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+            raise ValueError("文件内容与 .xls 扩展名不匹配，请上传有效的 Excel 文件")
+    elif ext in (".csv", ".txt"):
+        if b"\x00" in content:
+            raise ValueError(f"文件内容包含非法二进制 NUL 字节，不符合 {ext} 文本格式")
+        decoded = None
+        for enc in ("utf-8-sig", "gb18030"):
+            try:
+                decoded = content.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if decoded is None:
+            raise ValueError(f"无法解析 {ext} 文本编码，请确认上传有效文本文件")
 
 
 # ── 纯标准库 AWS Signature Version 4 客户端（兼容 MinIO / S3 / R2 / OSS） ──
@@ -144,6 +269,7 @@ class StorageService:
         ext = os.path.splitext(safe_name)[1].lower()
         if ext not in ALLOWED_EXTENSIONS:
             raise ValueError(f"不支持的文件类型 '{ext or '未知'}'，仅允许图片、PDF 及表格文档")
+        _validate_file_signature(ext, content)
 
         ym = datetime.now().strftime("%Y%m")
         unique_name = f"{datetime.now().strftime('%d%H%M%S')}_{uuid.uuid4().hex[:8]}_{safe_name}"

@@ -6,8 +6,28 @@ from app.components.ui_helpers import show_toast
 from app.services import AuthService
 
 
+def _resolve_audit_ledger_id(requested_lid=None):
+    actor = state.current_user if isinstance(state.current_user, dict) else None
+    if not actor or not AuthService.check_permission(actor, "view_audit_log"):
+        return None, False
+    if actor.get("role") == "admin":
+        return (requested_lid if requested_lid is not None else state.selected_ledger_id), True
+    actor_lid = actor.get("ledger_id")
+    if actor_lid is None:
+        return None, True
+    if requested_lid is not None and int(requested_lid) != int(actor_lid):
+        return None, False
+    return int(actor_lid), True
+
+
 def render_audit_log():
-    lid = state.selected_ledger_id
+    lid, allowed = _resolve_audit_ledger_id(state.selected_ledger_id)
+    if not allowed:
+        with ui.card().classes("w-full"):
+            with ui.card_section().classes("py-6 px-4"):
+                ui.label("⛔ 无权查看审计日志").classes("text-base font-bold text-negative")
+                ui.label("仅管理员或企业管理员可查看本账套审计日志。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+        return
     if not lid:
         with ui.card().classes("w-full"):
             with ui.card_section():
@@ -84,8 +104,9 @@ _audit_tables = {}
 
 
 def _do_query(ledger_id, module, action, start_date, end_date):
-    """执行查询，返回行数据"""
-    if not ledger_id:
+    """执行查询，返回行数据（强制执行角色与账套边界校验）"""
+    safe_lid, allowed = _resolve_audit_ledger_id(ledger_id)
+    if not allowed or not safe_lid:
         return []
     s_date = (start_date or "").strip()
     e_date = (end_date or "").strip()
@@ -94,7 +115,7 @@ def _do_query(ledger_id, module, action, start_date, end_date):
         return []
     try:
         return AuthService.get_audit_logs(
-            ledger_id, limit=500,
+            safe_lid, limit=500,
             module=module or None,
             action=(action or "").strip() or None,
             start_date=s_date or None,

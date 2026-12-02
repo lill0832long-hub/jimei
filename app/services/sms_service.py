@@ -15,9 +15,9 @@ import secrets
 import time
 from typing import Optional
 
-from sqlalchemy import and_, delete, select
+from sqlalchemy import and_, delete, select, update
 
-from app.models.base import get_db
+from app.models.base import get_db, get_write_db
 from app.models.registration import SmsVerificationCode
 from app.services._utils import run_async
 
@@ -60,11 +60,18 @@ def _sms_provider() -> str:
 
 
 def _dispatch_sms(phone: str, purpose: str, code: str) -> dict:
+    from app.security import is_production_env
     provider = _sms_provider()
+    is_prod = is_production_env()
     if provider == "mock":
-        logger.info("[NIVO-SMS-MOCK] phone=%s purpose=%s code=%s (valid %ds)", phone, purpose, code, SMS_TTL_SEC)
-        print(f"[NIVO-SMS-MOCK] 手机号={phone} 场景={purpose} 验证码={code}（{SMS_TTL_SEC}秒有效）")
-        hide_dbg = os.getenv("NIVO_HIDE_MOCK_SMS_CODE", "false").strip().lower() in ("1", "true", "yes")
+        allow_mock_prod = os.getenv("NIVO_ALLOW_MOCK_SMS_IN_PROD", "false").strip().lower() in ("1", "true", "yes")
+        if is_prod and not allow_mock_prod:
+            raise RuntimeError("生产环境禁止使用 mock 短信通道，请配置 NIVO_SMS_PROVIDER=aliyun 或 tencent")
+        hide_dbg = is_prod or (os.getenv("NIVO_HIDE_MOCK_SMS_CODE", "false").strip().lower() in ("1", "true", "yes"))
+        masked_code = "******" if hide_dbg else code
+        logger.info("[NIVO-SMS-MOCK] phone=%s purpose=%s code=%s (valid %ds)", phone, purpose, masked_code, SMS_TTL_SEC)
+        if not hide_dbg:
+            print(f"[NIVO-SMS-MOCK] 手机号={phone} 场景={purpose} 验证码={code}（{SMS_TTL_SEC}秒有效）")
         return {"provider": "mock", "sent": True, "debug_code": None if hide_dbg else code}
     if provider in ("aliyun", "tencent"):
         # 生产对接钩子：校验关键配置已齐备，由对应云厂商 SDK/HTTP 发送
@@ -83,8 +90,13 @@ def _dispatch_sms(phone: str, purpose: str, code: str) -> dict:
 
 
 async def _send_code_async(phone: str, purpose: str, client_ip: str, bypass_cooldown: bool = False) -> dict:
+    # 先校验通道可用性（例如生产禁用 mock 时不落盘无效记录）
+    from app.security import is_production_env
+    if _sms_provider() == "mock" and is_production_env() and os.getenv("NIVO_ALLOW_MOCK_SMS_IN_PROD", "false").strip().lower() not in ("1", "true", "yes"):
+        raise RuntimeError("生产环境禁止使用 mock 短信通道，请配置 NIVO_SMS_PROVIDER=aliyun 或 tencent")
+
     now = int(time.time())
-    async with get_db() as session:
+    async with get_write_db() as session:
         # 清理历史过期验证码
         await session.execute(delete(SmsVerificationCode).where(SmsVerificationCode.expires_at < now - 3600))
 
@@ -127,6 +139,54 @@ async def _send_code_async(phone: str, purpose: str, client_ip: str, bypass_cool
     }
 
 
+async def consume_sms_code_in_session(session, phone: str, purpose: str, code: str) -> None:
+    """在调用方已持有的写事务内原子核验并一次性消费短信验证码（条件 UPDATE rowcount==1）。"""
+    now = int(time.time())
+    clean_code = str(code or "").strip()
+    if len(clean_code) != 6 or not clean_code.isdigit():
+        raise ValueError("请输入 6 位数字短信验证码")
+
+    rec = (
+        await session.execute(
+            select(SmsVerificationCode)
+            .where(
+                and_(
+                    SmsVerificationCode.phone == phone,
+                    SmsVerificationCode.purpose == purpose,
+                    SmsVerificationCode.used_at.is_(None),
+                )
+            )
+            .order_by(SmsVerificationCode.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if rec is None:
+        raise ValueError("请先获取短信验证码或验证码已失效")
+    if now > int(rec.expires_at):
+        raise ValueError("短信验证码已过期，请重新获取")
+    if int(rec.attempts or 0) >= SMS_MAX_ATTEMPTS:
+        raise PermissionError("验证码错误次数过多，请重新获取新验证码")
+
+    expected = _hash_code(phone, purpose, clean_code)
+    if not hmac.compare_digest(rec.code_hash, expected):
+        raise ValueError("短信验证码错误")
+
+    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    upd_res = await session.execute(
+        update(SmsVerificationCode)
+        .where(
+            and_(
+                SmsVerificationCode.id == rec.id,
+                SmsVerificationCode.used_at.is_(None),
+                SmsVerificationCode.expires_at >= now,
+            )
+        )
+        .values(used_at=now_iso)
+    )
+    if int(getattr(upd_res, "rowcount", 0) or 0) != 1:
+        raise ValueError("短信验证码已被使用或已失效，请重新获取")
+
+
 async def _verify_code_async(phone: str, purpose: str, code: str, consume: bool = True) -> bool:
     now = int(time.time())
     clean_code = str(code or "").strip()
@@ -134,7 +194,7 @@ async def _verify_code_async(phone: str, purpose: str, code: str, consume: bool 
         raise ValueError("请输入 6 位数字短信验证码")
 
     err_to_raise = None
-    async with get_db() as session:
+    async with get_write_db() as session:
         rec = (
             await session.execute(
                 select(SmsVerificationCode)
@@ -158,14 +218,30 @@ async def _verify_code_async(phone: str, purpose: str, code: str, consume: bool 
 
         expected = _hash_code(phone, purpose, clean_code)
         if not hmac.compare_digest(rec.code_hash, expected):
-            rec.attempts = int(rec.attempts or 0) + 1
-            await session.flush()
-            left = max(0, SMS_MAX_ATTEMPTS - rec.attempts)
+            await session.execute(
+                update(SmsVerificationCode)
+                .where(SmsVerificationCode.id == rec.id)
+                .values(attempts=SmsVerificationCode.attempts + 1)
+            )
+            new_attempts = int(rec.attempts or 0) + 1
+            left = max(0, SMS_MAX_ATTEMPTS - new_attempts)
             # 在事务提交后再抛错，确保失败计数持久化不回滚
             err_to_raise = ValueError(f"短信验证码错误（剩余可试 {left} 次）")
         elif consume:
-            rec.used_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            await session.flush()
+            now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            upd_res = await session.execute(
+                update(SmsVerificationCode)
+                .where(
+                    and_(
+                        SmsVerificationCode.id == rec.id,
+                        SmsVerificationCode.used_at.is_(None),
+                        SmsVerificationCode.expires_at >= now,
+                    )
+                )
+                .values(used_at=now_iso)
+            )
+            if int(getattr(upd_res, "rowcount", 0) or 0) != 1:
+                raise ValueError("短信验证码已被使用或已失效，请重新获取")
 
     if err_to_raise is not None:
         raise err_to_raise

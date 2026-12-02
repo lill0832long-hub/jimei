@@ -7,7 +7,85 @@ from app.services import LedgerService, VoucherService, AccountService
 def get_ledgers():
     return LedgerService.get_all()
 
+
+_PAGE_PERMISSIONS = {
+    "settings": "manage_settings",
+    "audit_log": "view_audit_log",
+    "setup_wizard": "manage_ledger",
+}
+
+
+def can_access_page(user, page: str, subtab: str = None) -> bool:
+    """统一页面访问权限判定（首屏与站内导航共用）。"""
+    if not user or not isinstance(user, dict):
+        return False
+    if page == "about" or (page == "settings" and subtab == "about"):
+        return True
+    req_perm = _PAGE_PERMISSIONS.get(page)
+    if not req_perm:
+        return True
+    from app.services.auth_service import AuthService
+    return AuthService.check_permission(user, req_perm)
+
+
+def ensure_user_ledger_id():
+    """返回当前登录用户被授权的活动账套 ID（非管理员未绑定账套严格默认拒绝，严禁回退首个账套）。"""
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    if not user:
+        state.selected_ledger_id = None
+        return None
+    if user.get("role") != "admin":
+        ulid = user.get("ledger_id")
+        if ulid is None:
+            state.selected_ledger_id = None
+            return None
+        state.selected_ledger_id = int(ulid)
+        return int(ulid)
+    if not state.selected_ledger_id:
+        ledgers = LedgerService.get_all()
+        if ledgers:
+            state.selected_ledger_id = ledgers[0]["id"]
+    return state.selected_ledger_id
+
+
+def render_guarded_page():
+    """统一受控页面分发器（首屏 render_page 与站内 navigate/switch_tab/refresh_main 共用同一权限与账套守卫）。"""
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    page = state.current_page
+    hub_tabs = getattr(state, "_hub_tabs", None) or {}
+    subtab = hub_tabs.get(page)
+    if not can_access_page(user, page, subtab=subtab):
+        with ui.card().classes("w-full"):
+            with ui.card_section().classes("py-6 px-4"):
+                ui.label("⛔ 无权访问该功能页面").classes("text-base font-bold text-negative")
+                ui.label("当前账号角色缺少访问权限，请联系系统管理员。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+        return
+    if user and user.get("role") != "admin":
+        if user.get("ledger_id") is not None:
+            state.selected_ledger_id = int(user["ledger_id"])
+        else:
+            state.selected_ledger_id = None
+            if not (page == "about" or (page == "settings" and subtab == "about")):
+                with ui.card().classes("w-full"):
+                    with ui.card_section().classes("py-6 px-4"):
+                        ui.label("⚠️ 当前账号未绑定账套").classes("text-base font-bold text-warning")
+                        ui.label("该账号尚未分配所属企业账套，无法访问账务数据，请联系系统管理员完成账套绑定。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+                return
+    elif user and user.get("role") == "admin" and not state.selected_ledger_id:
+        ledgers = LedgerService.get_all()
+        if ledgers:
+            state.selected_ledger_id = ledgers[0]["id"]
+    from app.config import get_page_render
+    render_fn = get_page_render(page)
+    if render_fn:
+        render_fn()
+    else:
+        from app.pages.dashboard import render_dashboard
+        render_dashboard()
+
 def search_vouchers(keyword, limit=10):
+    if not state.selected_ledger_id:
+        return []
     return VoucherService.search(state.selected_ledger_id, keyword=keyword, limit=limit)
 
 def search_accounts_by_kw(keyword, limit=10):
@@ -423,7 +501,7 @@ def _rebuild_tab_bar():
 
 
 def _rebuild_tab_content():
-    """重渲染当前 tab 的内容区（统一渲染入口，不再 fallback 到 main_content）"""
+    """重渲染当前 tab 的内容区（统一走 render_guarded_page，严禁绕过权限与账套隔离守卫）"""
     if state.tab_contents is None:
         return
     try:
@@ -431,18 +509,11 @@ def _rebuild_tab_content():
     except RuntimeError:
         state.tab_contents = None
         return
-    from app.config import get_page_render
     state.tab_contents.clear()
     with state.tab_contents:
         try:
-            render_fn = get_page_render(state.current_page)
-            if render_fn:
-                render_fn()
-            else:
-                from app.pages.dashboard import render_dashboard
-                render_dashboard()
+            render_guarded_page()
         except Exception as e:
-            import traceback
             state.tab_contents.clear()
             with state.tab_contents:
                 show_page_error(
@@ -526,16 +597,28 @@ def render_header():
                 ui.label(VERSION_NAME).classes("header-version")
                 with ui.element("div").classes("header-divider"):
                     pass
-                ledgers = get_ledgers()
-                _u_cur = state.current_user or {}
-                if _u_cur.get("role") != "admin" and _u_cur.get("ledger_id") is not None:
+                _u_cur = state.current_user if isinstance(state.current_user, dict) else None
+                if not _u_cur:
+                    ledgers = []
+                    state.selected_ledger_id = None
+                elif _u_cur.get("role") == "admin":
+                    ledgers = get_ledgers() or []
+                elif _u_cur.get("ledger_id") is not None:
                     _bound_lid = int(_u_cur["ledger_id"])
-                    ledgers = [l for l in ledgers if int(l["id"]) == _bound_lid]
+                    _own_ledger = LedgerService.get_by_id(_bound_lid)
+                    ledgers = [_own_ledger] if _own_ledger else []
                     state.selected_ledger_id = _bound_lid
+                else:
+                    # 未绑定账套的非管理员：默认拒绝，严禁读取或渲染任何其他账套名称
+                    ledgers = []
+                    state.selected_ledger_id = None
                 ledger_options = {l["id"]: l['name'] for l in ledgers}
                 _period_refs = {}
                 if ledger_options:
                     def _on_ledger_change(e):
+                        _cur = state.current_user if isinstance(state.current_user, dict) else None
+                        if not _cur or (_cur.get("role") != "admin" and str(e.value) != str(_cur.get("ledger_id"))):
+                            return
                         state.selected_ledger_id = e.value
                         state._dashboard_cache = None
                         _auto_set_period(e.value)

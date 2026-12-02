@@ -2,7 +2,7 @@
 from sqlalchemy import select, text
 from app.models.ledger import Ledger
 from app.models.voucher import Voucher, JournalEntry
-from app.models.base import get_db
+from app.models.base import get_db, get_read_db
 from app.models.account import Account
 from .base import BaseRepository
 
@@ -11,12 +11,12 @@ class LedgerRepository(BaseRepository):
     model = Ledger
 
     async def get_all(self):
-        async with get_db() as session:
+        async with get_read_db() as session:
             result = await session.execute(select(Ledger))
             return result.scalars().all()
 
     async def get_by_id(self, ledger_id: int):
-        async with get_db() as session:
+        async with get_read_db() as session:
             return await session.get(Ledger, ledger_id)
 
     async def create(self, name, company="默认公司", currency="CNY", **kwargs):

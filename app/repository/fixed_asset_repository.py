@@ -3,7 +3,7 @@ import math
 from sqlalchemy import select, and_, func
 from app.models.fixed_asset import FixedAsset, FaChange
 from app.models.fa_category import FaCategory
-from app.models.base import get_db
+from app.models.base import get_db, get_read_db
 from .base import BaseRepository
 
 
@@ -13,7 +13,7 @@ class FixedAssetRepository(BaseRepository):
     model = FixedAsset
 
     async def get_by_ledger(self, ledger_id: int, status: str = None):
-        async with get_db() as session:
+        async with get_read_db() as session:
             stmt = select(FixedAsset).where(FixedAsset.ledger_id == ledger_id)
             if status:
                 stmt = stmt.where(FixedAsset.status == status)
@@ -21,8 +21,18 @@ class FixedAssetRepository(BaseRepository):
             result = await session.execute(stmt)
             return result.scalars().all()
 
+    async def get_dicts_by_ledger(self, ledger_id: int, status: str = None) -> list[dict]:
+        tbl = FixedAsset.__table__
+        async with get_read_db() as session:
+            stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
+            if status:
+                stmt = stmt.where(tbl.c.status == status)
+            stmt = stmt.order_by(tbl.c.asset_code)
+            result = await session.execute(stmt)
+            return [dict(r) for r in result.mappings().all()]
+
     async def get_by_id(self, asset_id: int):
-        async with get_db() as session:
+        async with get_read_db() as session:
             return await session.get(FixedAsset, asset_id)
 
     async def create(self, ledger_id: int, asset_code: str, asset_name: str,
