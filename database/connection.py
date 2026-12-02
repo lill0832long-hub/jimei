@@ -340,11 +340,21 @@ def init_db():
     # 初始化默认汇率数据
     _init_default_exchange_rates(c)
 
-    # 创建默认管理员账户
+    # 创建默认管理员账户（支持 NIVO_INIT_ADMIN_PASSWORD 生产环境变量以 bcrypt 哈希初始化）
     c.execute("SELECT COUNT(*) FROM users")
     if c.fetchone()[0] == 0:
+        import logging as _log
+        _init_pwd = (os.getenv("NIVO_INIT_ADMIN_PASSWORD") or "").strip()
+        if _init_pwd:
+            import bcrypt as _bcrypt
+            _admin_hash = _bcrypt.hashpw(_init_pwd.encode("utf-8"), _bcrypt.gensalt(rounds=12)).decode("utf-8")
+        else:
+            _log.getLogger(__name__).warning(
+                "未配置 NIVO_INIT_ADMIN_PASSWORD，将使用开发默认管理员密码初始化，生产环境请立即修改或配置该环境变量"
+            )
+            _admin_hash = "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9"
         c.execute("INSERT INTO users (username, password_hash, role) VALUES (?,?,?)",
-                  ("admin", "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9", "admin"))
+                  ("admin", _admin_hash, "admin"))
 
     # 索引
     c.execute("CREATE INDEX IF NOT EXISTS idx_voucher_ledger ON vouchers(ledger_id)")

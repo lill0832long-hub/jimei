@@ -1,5 +1,6 @@
 """SQLAlchemy 基础配置 — 异步引擎 + 会话管理"""
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from sqlalchemy import event
@@ -11,24 +12,35 @@ DATABASE_URL = os.getenv("DATABASE_URL") or f"sqlite+aiosqlite:///{DB_PATH}"
 
 _is_sqlite = DATABASE_URL.startswith("sqlite")
 _connect_args = {"check_same_thread": False} if _is_sqlite else {}
+_POOL_SIZE = int(os.getenv("NIVO_DB_POOL_SIZE", "20"))
+_MAX_OVERFLOW = int(os.getenv("NIVO_DB_MAX_OVERFLOW", "30"))
+_WAL_INITIALIZED_ENGINES: set[int] = set()
+_WRITE_LOCKS: dict[int, asyncio.Lock] = {}
 
 engine = create_async_engine(
     DATABASE_URL,
     echo=False,
     connect_args=_connect_args,
+    pool_size=_POOL_SIZE,
+    max_overflow=_MAX_OVERFLOW,
 )
 
 
 @event.listens_for(engine.sync_engine, "connect")
 def _configure_sqlite_pragmas(dbapi_connection, connection_record):
-    """Configure SQLite foreign keys, WAL concurrency, and busy timeout."""
+    """Configure SQLite foreign keys, one-time WAL mode, busy timeout, and RAM page/temp cache."""
     if not _is_sqlite:
         return
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.execute("PRAGMA journal_mode=WAL")
-    cursor.execute("PRAGMA busy_timeout=5000")
+    eng_key = id(engine.sync_engine)
+    if eng_key not in _WAL_INITIALIZED_ENGINES:
+        cursor.execute("PRAGMA journal_mode=WAL")
+        _WAL_INITIALIZED_ENGINES.add(eng_key)
+    cursor.execute("PRAGMA busy_timeout=15000")
     cursor.execute("PRAGMA synchronous=NORMAL")
+    cursor.execute("PRAGMA cache_size=-64000")
+    cursor.execute("PRAGMA temp_store=MEMORY")
     cursor.close()
 
 
@@ -58,6 +70,28 @@ async def get_db():
         except Exception:
             await session.rollback()
             raise
+
+
+def _get_sqlite_write_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lid = id(loop)
+    lock = _WRITE_LOCKS.get(lid)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WRITE_LOCKS[lid] = lock
+    return lock
+
+
+@asynccontextmanager
+async def get_write_db():
+    """写序列事务上下文管理器：SQLite 下按事件循环微串行化发号/写事务，杜绝并发发号冲突与 DEFERRED 锁升级死锁；只读请求完全不加锁。"""
+    if str(getattr(engine.url, "drivername", "")).startswith("sqlite"):
+        async with _get_sqlite_write_lock():
+            async with get_db() as session:
+                yield session
+    else:
+        async with get_db() as session:
+            yield session
 
 
 async def init_db():

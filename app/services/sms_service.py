@@ -64,7 +64,8 @@ def _dispatch_sms(phone: str, purpose: str, code: str) -> dict:
     if provider == "mock":
         logger.info("[NIVO-SMS-MOCK] phone=%s purpose=%s code=%s (valid %ds)", phone, purpose, code, SMS_TTL_SEC)
         print(f"[NIVO-SMS-MOCK] 手机号={phone} 场景={purpose} 验证码={code}（{SMS_TTL_SEC}秒有效）")
-        return {"provider": "mock", "sent": True, "debug_code": code}
+        hide_dbg = os.getenv("NIVO_HIDE_MOCK_SMS_CODE", "false").strip().lower() in ("1", "true", "yes")
+        return {"provider": "mock", "sent": True, "debug_code": None if hide_dbg else code}
     if provider in ("aliyun", "tencent"):
         # 生产对接钩子：校验关键配置已齐备，由对应云厂商 SDK/HTTP 发送
         ak = os.getenv("NIVO_SMS_ACCESS_KEY", "").strip()

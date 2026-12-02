@@ -1,4 +1,6 @@
 """标准 REST API v1 — 认证、往来单位主档与应收应付（AR/AP）业财闭环"""
+import asyncio
+import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -8,8 +10,10 @@ from pydantic import BaseModel, Field
 from app.security import (
     ACCESS_TOKEN_TTL,
     LEGACY_COOKIE_NAME,
+    PORTAL_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     _verify_live_claims,
+    consume_cookie_exchange_token,
     create_access_token,
     create_refresh_token,
     decode_jwt,
@@ -20,6 +24,8 @@ from app.security import (
     login_rate_limiter,
     require_api_user,
     revoke_request_tokens,
+    revoke_token,
+    sign_portal_cookie,
     sign_session_cookie,
 )
 from app.services.arap_service import ArApService
@@ -39,6 +45,10 @@ class LoginRequest(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(..., min_length=10)
+
+
+class CookieExchangeRequest(BaseModel):
+    token: str = Field(..., min_length=10)
 
 
 class CounterpartyCreate(BaseModel):
@@ -173,9 +183,9 @@ def _map_domain_error(exc: Exception) -> HTTPException:
 router = APIRouter(prefix="/api/v1", tags=["Customer & AR/AP Backend v1"])
 
 
-# 1) 认证接口
+# 1) 认证接口（sync def 由 FastAPI 派发线程池，使 bcrypt 与同步 DB I/O 绝不阻塞事件循环）
 @router.post("/auth/login")
-async def api_v1_login(body: LoginRequest, request: Request):
+def api_v1_login(body: LoginRequest, request: Request):
     uname = body.username.strip()
     ip = get_client_ip(request)
     login_rate_limiter.check_allowed(ip, uname)
@@ -218,8 +228,39 @@ async def api_v1_login(body: LoginRequest, request: Request):
     return resp
 
 
+@router.post("/auth/exchange-cookie")
+def api_v1_exchange_cookie(body: CookieExchangeRequest, request: Request):
+    """用 30 秒一次性 cookie_exchange 令牌换取服务端 HttpOnly 会话 Cookie（消除前端 document.cookie 暴露）。"""
+    user = consume_cookie_exchange_token(body.token)
+    sess_token = sign_session_cookie(user, ttl_seconds=86400)
+    is_sec = is_secure_request(request)
+    resp = JSONResponse({"success": True, "user": {k: user[k] for k in ("id", "username", "role", "ledger_id", "counterparty_id")}})
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=sess_token,
+        max_age=86400,
+        path="/",
+        httponly=True,
+        secure=is_sec,
+        samesite="lax",
+    )
+    if user.get("role") == "client_portal":
+        resp.set_cookie(
+            key=PORTAL_COOKIE_NAME,
+            value=sign_portal_cookie(user, ttl_seconds=86400),
+            max_age=86400,
+            path="/",
+            httponly=True,
+            secure=is_sec,
+            samesite="lax",
+        )
+    # 顺手清理旧版非 HttpOnly sess Cookie
+    resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
+    return resp
+
+
 @router.post("/auth/refresh")
-async def api_v1_refresh(body: RefreshRequest):
+def api_v1_refresh(body: RefreshRequest):
     try:
         claims = decode_jwt(body.refresh_token, expected_type="refresh")
     except PermissionError as exc:
@@ -242,10 +283,14 @@ async def api_v1_refresh(body: RefreshRequest):
             "token_version": claims.get("tv", 1),
         }
 
+    # Refresh Token Rotation：吊销旧 refresh_token 并签发全新一对令牌
+    revoke_token(body.refresh_token, reason="refresh_rotate")
     new_access = create_access_token(user_payload)
+    new_refresh = create_refresh_token(user_payload)
     return {
         "success": True,
         "access_token": new_access,
+        "refresh_token": new_refresh,
         "token_type": "bearer",
         "expires_in": ACCESS_TOKEN_TTL,
     }
@@ -253,18 +298,38 @@ async def api_v1_refresh(body: RefreshRequest):
 
 @router.post("/auth/logout")
 async def api_v1_logout(request: Request):
-    revoked = revoke_request_tokens(request, reason="logout")
+    extra_refresh = None
+    try:
+        raw_body = await request.body()
+        if raw_body:
+            parsed = json.loads(raw_body.decode("utf-8"))
+            if isinstance(parsed, dict) and parsed.get("refresh_token"):
+                extra_refresh = str(parsed["refresh_token"])
+    except Exception:
+        pass
+
+    def _revoke_all() -> int:
+        cnt = revoke_request_tokens(request, reason="logout")
+        if extra_refresh and revoke_token(extra_refresh, reason="logout"):
+            cnt += 1
+        return cnt
+
+    revoked = await asyncio.to_thread(_revoke_all)
     resp = JSONResponse({"success": True, "message": "已退出登录", "revoked_tokens": revoked})
     resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
     resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
     return resp
 
 
 @router.get("/auth/me")
-async def api_v1_me(user: dict = Depends(require_api_user)):
-    ledgers = LedgerService.get_all() or []
-    if user.get("role") != "admin" and user.get("ledger_id") is not None:
-        ledgers = [l for l in ledgers if int(l["id"]) == int(user["ledger_id"])]
+def api_v1_me(user: dict = Depends(require_api_user)):
+    if user.get("role") != "admin" and user.get("ledger_id") is None:
+        ledgers = []
+    else:
+        ledgers = LedgerService.get_all() or []
+        if user.get("role") != "admin":
+            ledgers = [l for l in ledgers if int(l["id"]) == int(user["ledger_id"])]
     return {
         "success": True,
         "user": user,
@@ -274,7 +339,7 @@ async def api_v1_me(user: dict = Depends(require_api_user)):
 
 # 2) 往来单位主档 CRUD（自动同步辅助核算）
 @router.get("/counterparties")
-async def api_v1_list_counterparties(
+def api_v1_list_counterparties(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     role_type: Optional[str] = Query(default=None),
     keyword: Optional[str] = Query(default=None),
@@ -291,7 +356,7 @@ async def api_v1_list_counterparties(
 
 
 @router.post("/counterparties")
-async def api_v1_create_counterparty(
+def api_v1_create_counterparty(
     body: CounterpartyCreate,
     user: dict = Depends(require_api_user),
 ):
@@ -306,7 +371,7 @@ async def api_v1_create_counterparty(
 
 
 @router.get("/counterparties/{cp_id}")
-async def api_v1_get_counterparty(
+def api_v1_get_counterparty(
     cp_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
@@ -320,7 +385,7 @@ async def api_v1_get_counterparty(
 
 
 @router.put("/counterparties/{cp_id}")
-async def api_v1_update_counterparty(
+def api_v1_update_counterparty(
     cp_id: int,
     body: CounterpartyUpdate,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -337,7 +402,7 @@ async def api_v1_update_counterparty(
 
 
 @router.delete("/counterparties/{cp_id}")
-async def api_v1_delete_counterparty(
+def api_v1_delete_counterparty(
     cp_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
@@ -353,7 +418,7 @@ async def api_v1_delete_counterparty(
 
 # 3) 应收应付单据、核销生单、账龄与对账单
 @router.get("/arap/bills")
-async def api_v1_list_bills(
+def api_v1_list_bills(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     bill_type: Optional[str] = Query(default=None),
     counterparty_id: Optional[int] = Query(default=None, gt=0),
@@ -373,7 +438,7 @@ async def api_v1_list_bills(
 
 
 @router.post("/arap/bills")
-async def api_v1_create_bill(
+def api_v1_create_bill(
     body: BillCreate,
     idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: dict = Depends(require_api_user),
@@ -402,7 +467,7 @@ async def api_v1_create_bill(
 
 
 @router.get("/arap/bills/{bill_id}")
-async def api_v1_get_bill(
+def api_v1_get_bill(
     bill_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
@@ -416,7 +481,7 @@ async def api_v1_get_bill(
 
 
 @router.post("/arap/bills/{bill_id}/confirm")
-async def api_v1_confirm_bill(
+def api_v1_confirm_bill(
     bill_id: int,
     body: Optional[BillConfirmRequest] = None,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -452,7 +517,7 @@ async def api_v1_confirm_bill(
 
 
 @router.post("/arap/bills/{bill_id}/settle")
-async def api_v1_settle_bill(
+def api_v1_settle_bill(
     bill_id: int,
     body: BillSettleRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -484,7 +549,7 @@ async def api_v1_settle_bill(
 
 
 @router.post("/arap/bills/{bill_id}/void")
-async def api_v1_void_bill(
+def api_v1_void_bill(
     bill_id: int,
     body: Optional[BillVoidRequest] = None,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -501,7 +566,7 @@ async def api_v1_void_bill(
 
 
 @router.post("/arap/bills/{bill_id}/visibility")
-async def api_v1_bill_visibility(
+def api_v1_bill_visibility(
     bill_id: int,
     body: BillVisibilityRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -517,7 +582,7 @@ async def api_v1_bill_visibility(
 
 
 @router.post("/invoices")
-async def api_v1_create_invoice(
+def api_v1_create_invoice(
     body: InvoiceCreateV1,
     idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: dict = Depends(require_api_user),
@@ -558,7 +623,7 @@ async def api_v1_create_invoice(
 
 
 @router.get("/arap/aging")
-async def api_v1_aging_report(
+def api_v1_aging_report(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     bill_type: str = Query(default="receivable", pattern="^(receivable|payable)$"),
     as_of_date: Optional[str] = Query(default=None),
@@ -574,7 +639,7 @@ async def api_v1_aging_report(
 
 
 @router.get("/arap/statement/{cp_id}")
-async def api_v1_statement(
+def api_v1_statement(
     cp_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     bill_type: str = Query(default="receivable", pattern="^(receivable|payable)$"),

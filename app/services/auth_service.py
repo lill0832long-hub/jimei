@@ -104,6 +104,13 @@ class AuthService:
         if hasattr(user, 'is_active') and not user.is_active:
             return None
         if AuthService.verify_password(password, user.password_hash):
+            # 透明升级遗留 SHA-256 / SHA-1 密码哈希至 bcrypt（不增加 token_version）
+            if not str(user.password_hash or "").startswith("$2"):
+                try:
+                    upgraded_hash = AuthService.hash_password(password)
+                    run_async(_auth_repo.update(user.id, password_hash=upgraded_hash, _rehash_only=True))
+                except Exception:
+                    pass
             return {
                 "id": user.id,
                 "username": user.username,
@@ -123,16 +130,25 @@ class AuthService:
 
     @staticmethod
     def update(user_id, **kwargs):
-        return to_dict(run_async(_auth_repo.update(user_id, **kwargs)))
+        res = to_dict(run_async(_auth_repo.update(user_id, **kwargs)))
+        from app.security import invalidate_user_auth_cache
+        invalidate_user_auth_cache(user_id)
+        return res
 
     @staticmethod
     def delete(user_id):
-        return to_dict(run_async(_auth_repo.delete(user_id)))
+        res = to_dict(run_async(_auth_repo.delete(user_id)))
+        from app.security import invalidate_user_auth_cache
+        invalidate_user_auth_cache(user_id)
+        return res
 
     @staticmethod
     def change_password(user_id, new_password):
         password_hash = AuthService.hash_password(new_password)
-        return to_dict(run_async(_auth_repo.update(user_id, password_hash=password_hash)))
+        res = to_dict(run_async(_auth_repo.update(user_id, password_hash=password_hash)))
+        from app.security import invalidate_user_auth_cache
+        invalidate_user_auth_cache(user_id)
+        return res
 
     @staticmethod
     def check_permission(user, permission):

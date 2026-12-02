@@ -39,11 +39,20 @@ class AuthRepository(BaseRepository):
             return user
 
     async def update(self, user_id: int, **kwargs):
+        rehash_only = bool(kwargs.pop("_rehash_only", False))
         async with get_db() as session:
             user = await session.get(User, user_id)
             if user:
+                bump_tv = False
+                if not rehash_only:
+                    if any(k in kwargs for k in ("password_hash", "role", "ledger_id")):
+                        bump_tv = True
+                    if "is_active" in kwargs and not kwargs["is_active"]:
+                        bump_tv = True
                 for k, v in kwargs.items():
                     setattr(user, k, v)
+                if bump_tv and hasattr(user, "token_version"):
+                    user.token_version = int(getattr(user, "token_version", None) or 1) + 1
             return user
 
     async def delete(self, user_id: int) -> bool:

@@ -2,9 +2,9 @@
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, text
 
-from app.models.base import get_db
+from app.models.base import get_db, get_write_db
 from app.models.counterparty import ArApBill, Counterparty
 from app.models.document import Document
 from app.models.portal import PortalMessage, PortalTicket, StatementConfirmation
@@ -596,7 +596,7 @@ class PortalRepository(BaseRepository):
         if prio not in VALID_TICKET_PRIORITIES:
             prio = "normal"
 
-        async with get_db() as session:
+        async with get_write_db() as session:
             tno = await self._next_ticket_no(session, ledger_id)
             ticket = PortalTicket(
                 ledger_id=ledger_id,
@@ -670,7 +670,7 @@ class PortalRepository(BaseRepository):
                 await session.execute(
                     select(PortalMessage)
                     .where(PortalMessage.ticket_id.in_(t_ids))
-                    .order_by(PortalMessage.id.asc())
+                    .order_by(PortalMessage.ticket_id.asc(), PortalMessage.id.asc())
                 )
             ).scalars().all()
             msg_by_tid: dict[int, list[PortalMessage]] = {}
@@ -907,69 +907,287 @@ class PortalRepository(BaseRepository):
             }
 
     async def get_notification_snapshot(self, ledger_id: int) -> dict:
+        """单会话单 SQL 聚合全部 6 项通知待办 + 超授信客户数（从 9 SQL / 3 次桥接收敛为 1 SQL / 1 次桥接）。"""
         today_str = date.today().isoformat()
+        lid = int(ledger_id)
         async with get_db() as session:
-            pending_docs = int(
-                (
-                    await session.execute(
-                        select(func.count(Document.id)).where(
-                            and_(Document.ledger_id == ledger_id, Document.review_status == "pending")
-                        )
-                    )
-                ).scalar() or 0
-            )
-            open_tickets = int(
-                (
-                    await session.execute(
-                        select(func.count(PortalTicket.id)).where(
-                            and_(PortalTicket.ledger_id == ledger_id, PortalTicket.status.in_(["open", "in_progress"]))
-                        )
-                    )
-                ).scalar() or 0
-            )
-            disputed_confs = int(
-                (
-                    await session.execute(
-                        select(func.count(StatementConfirmation.id)).where(
-                            and_(StatementConfirmation.ledger_id == ledger_id, StatementConfirmation.status == "disputed")
-                        )
-                    )
-                ).scalar() or 0
-            )
-            overdue_bills = list(
-                (
-                    await session.execute(
-                        select(ArApBill).where(
-                            and_(
-                                ArApBill.ledger_id == ledger_id,
-                                ArApBill.bill_type == "receivable",
-                                ArApBill.status.in_(["open", "partial"]),
-                                ArApBill.remaining_amount_fen > 0,
-                                ArApBill.due_date < today_str,
-                            )
-                        ).order_by(ArApBill.due_date.asc())
-                    )
-                ).scalars().all()
-            )
-            pending_regs = int(
-                (
-                    await session.execute(
-                        select(func.count(PortalRegistrationRequest.id)).where(
-                            and_(
-                                PortalRegistrationRequest.ledger_id == ledger_id,
-                                PortalRegistrationRequest.status == "pending",
-                            )
-                        )
-                    )
-                ).scalar() or 0
-            )
+            row = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT
+                            (SELECT COUNT(id) FROM documents
+                             WHERE ledger_id = :lid AND review_status = 'pending') AS pending_docs_count,
+                            (SELECT COUNT(id) FROM portal_tickets
+                             WHERE ledger_id = :lid AND status IN ('open', 'in_progress')) AS open_tickets_count,
+                            (SELECT COUNT(id) FROM portal_statement_confirmations
+                             WHERE ledger_id = :lid AND status = 'disputed') AS disputed_statements_count,
+                            (SELECT COUNT(id) FROM ar_ap_bills
+                             WHERE ledger_id = :lid AND bill_type = 'receivable'
+                               AND status IN ('open', 'partial') AND remaining_amount_fen > 0
+                               AND due_date < :today) AS overdue_bills_count,
+                            (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills
+                             WHERE ledger_id = :lid AND bill_type = 'receivable'
+                               AND status IN ('open', 'partial') AND remaining_amount_fen > 0
+                               AND due_date < :today) AS overdue_amount_fen,
+                            (SELECT COUNT(id) FROM portal_registration_requests
+                             WHERE ledger_id = :lid AND status = 'pending') AS pending_registrations_count,
+                            (SELECT COUNT(*) FROM (
+                                SELECT b.counterparty_id
+                                FROM ar_ap_bills b
+                                JOIN counterparties c ON c.id = b.counterparty_id
+                                WHERE b.ledger_id = :lid
+                                  AND b.bill_type = 'receivable'
+                                  AND b.status IN ('open', 'partial')
+                                  AND b.remaining_amount_fen > 0
+                                  AND c.credit_limit_fen > 0
+                                GROUP BY b.counterparty_id, c.credit_limit_fen
+                                HAVING SUM(b.remaining_amount_fen) > c.credit_limit_fen
+                            ) oc) AS over_credit_count
+                        """
+                    ),
+                    {"lid": lid, "today": today_str},
+                )
+            ).mappings().one()
             return {
-                "pending_docs_count": pending_docs,
-                "open_tickets_count": open_tickets,
-                "disputed_statements_count": disputed_confs,
-                "overdue_bills_count": len(overdue_bills),
-                "overdue_amount_fen": sum(int(b.remaining_amount_fen or 0) for b in overdue_bills),
-                "pending_registrations_count": pending_regs,
+                "pending_docs_count": int(row["pending_docs_count"] or 0),
+                "open_tickets_count": int(row["open_tickets_count"] or 0),
+                "disputed_statements_count": int(row["disputed_statements_count"] or 0),
+                "overdue_bills_count": int(row["overdue_bills_count"] or 0),
+                "overdue_amount_fen": int(row["overdue_amount_fen"] or 0),
+                "pending_registrations_count": int(row["pending_registrations_count"] or 0),
+                "over_credit_count": int(row["over_credit_count"] or 0),
+            }
+
+    async def get_summary_consolidated(
+        self,
+        ledger_id: int,
+        counterparty_id: Optional[int],
+        year: int,
+        month: int,
+    ) -> dict:
+        """单会话合并查询门户首页概览（从 20 SQL / 5 次桥接收敛为 2~3 条索引聚合 SQL / 1 次桥接）。"""
+        today_str = date.today().isoformat()
+        lid = int(ledger_id)
+        cp_id = int(counterparty_id) if counterparty_id is not None else None
+        yr = int(year)
+        mn = int(month)
+
+        async with get_db() as session:
+            # 1) 单条 SQL 聚合：账套信息 + 票据统计 + 工单统计 + 往来账单统计
+            if cp_id is not None:
+                agg = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT
+                                (SELECT name FROM ledgers WHERE id = :lid) AS ledger_name,
+                                (SELECT company FROM ledgers WHERE id = :lid) AS company_name,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND counterparty_id = :cpid) AS doc_total,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND counterparty_id = :cpid AND COALESCE(review_status, 'pending') = 'pending') AS doc_pending,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND counterparty_id = :cpid AND review_status = 'booked') AS doc_booked,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND counterparty_id = :cpid AND review_status = 'rejected') AS doc_rejected,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND counterparty_id = :cpid) AS tk_total,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND counterparty_id = :cpid AND status IN ('open', 'in_progress')) AS tk_open,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND counterparty_id = :cpid AND status IN ('resolved', 'closed')) AS tk_resolved,
+                                (SELECT COUNT(id) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial')) AS bill_open_cnt,
+                                (SELECT COUNT(id) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial', 'settled') AND (portal_confirmed_at IS NULL OR portal_confirmed_at = '')) AS bill_unconf_cnt,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial') AND bill_type = 'receivable') AS bill_ar_fen,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial') AND bill_type = 'payable') AS bill_ap_fen,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial') AND COALESCE(due_date, '') < :today) AS bill_overdue_fen
+                            """
+                        ),
+                        {"lid": lid, "cpid": cp_id, "today": today_str},
+                    )
+                ).mappings().one()
+            else:
+                agg = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT
+                                (SELECT name FROM ledgers WHERE id = :lid) AS ledger_name,
+                                (SELECT company FROM ledgers WHERE id = :lid) AS company_name,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid) AS doc_total,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND COALESCE(review_status, 'pending') = 'pending') AS doc_pending,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND review_status = 'booked') AS doc_booked,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND review_status = 'rejected') AS doc_rejected,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid) AS tk_total,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND status IN ('open', 'in_progress')) AS tk_open,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND status IN ('resolved', 'closed')) AS tk_resolved,
+                                (SELECT COUNT(id) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial')) AS bill_open_cnt,
+                                (SELECT COUNT(id) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial', 'settled') AND (portal_confirmed_at IS NULL OR portal_confirmed_at = '')) AS bill_unconf_cnt,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial') AND bill_type = 'receivable') AS bill_ar_fen,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial') AND bill_type = 'payable') AS bill_ap_fen,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial') AND COALESCE(due_date, '') < :today) AS bill_overdue_fen
+                            """
+                        ),
+                        {"lid": lid, "today": today_str},
+                    )
+                ).mappings().one()
+
+            ledger_name = agg["ledger_name"] or ""
+            company_name = agg["company_name"] or ledger_name
+            doc_stats = {
+                "total": int(agg["doc_total"] or 0),
+                "pending": int(agg["doc_pending"] or 0),
+                "booked": int(agg["doc_booked"] or 0),
+                "rejected": int(agg["doc_rejected"] or 0),
+            }
+            ticket_stats = {
+                "total": int(agg["tk_total"] or 0),
+                "open": int(agg["tk_open"] or 0),
+                "resolved": int(agg["tk_resolved"] or 0),
+            }
+            bill_stats = {
+                "open_count": int(agg["bill_open_cnt"] or 0),
+                "unconfirmed_count": int(agg["bill_unconf_cnt"] or 0),
+                "receivable_remaining_fen": int(agg["bill_ar_fen"] or 0),
+                "payable_remaining_fen": int(agg["bill_ap_fen"] or 0),
+                "overdue_fen": int(agg["bill_overdue_fen"] or 0),
+            }
+
+            if cp_id is not None:
+                cp = (
+                    await session.execute(
+                        select(Counterparty).where(
+                            and_(Counterparty.ledger_id == lid, Counterparty.id == cp_id)
+                        )
+                    )
+                ).scalar_one_or_none()
+                cp_info = (
+                    {
+                        "id": cp.id,
+                        "code": cp.code,
+                        "name": cp.name,
+                        "role_type": cp.role_type,
+                        "tax_no": cp.tax_no or "",
+                        "payment_term_days": cp.payment_term_days,
+                        "credit_limit_fen": cp.credit_limit_fen,
+                    }
+                    if cp
+                    else None
+                )
+                return {
+                    "mode": "counterparty",
+                    "ledger_name": ledger_name,
+                    "company_name": company_name,
+                    "period": f"{yr}-{mn:02d}",
+                    "counterparty": cp_info,
+                    "bills": bill_stats,
+                    "documents": doc_stats,
+                    "tickets": ticket_stats,
+                    "briefing": None,
+                }
+
+            # 2) 企业老板视角：1 条 SQL 算出当月营收/成本费用/预估增值税 + 本年银行现金发生额
+            year_start = f"{yr:04d}-01-01"
+            month_start = f"{yr:04d}-{mn:02d}-01"
+            month_end = f"{yr:04d}-{mn:02d}-31"
+            fin = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT
+                            COALESCE(SUM(CASE
+                                WHEN v.date >= :mstart AND a.category = '收入'
+                                     AND (v.description IS NULL OR v.description NOT LIKE '%结转%')
+                                     AND (v.voucher_no IS NULL OR v.voucher_no NOT LIKE '%-CLOSE')
+                                THEN COALESCE(je.credit, 0) - COALESCE(je.debit, 0)
+                                ELSE 0 END), 0) AS revenue,
+                            COALESCE(SUM(CASE
+                                WHEN v.date >= :mstart AND a.category = '费用'
+                                     AND (v.description IS NULL OR v.description NOT LIKE '%结转%')
+                                     AND (v.voucher_no IS NULL OR v.voucher_no NOT LIKE '%-CLOSE')
+                                THEN COALESCE(je.debit, 0) - COALESCE(je.credit, 0)
+                                ELSE 0 END), 0) AS expense,
+                            COALESCE(SUM(CASE
+                                WHEN je.account_code LIKE '1001%' OR je.account_code LIKE '1002%'
+                                THEN COALESCE(je.debit, 0) - COALESCE(je.credit, 0)
+                                ELSE 0 END), 0) AS cash_ytd_delta,
+                            COALESCE(SUM(CASE
+                                WHEN v.date >= :mstart AND (
+                                    je.tax_type = 'input'
+                                    OR (je.tax_type IS NULL AND (je.account_code LIKE '222101%' OR je.account_name LIKE '%进项税%'))
+                                )
+                                THEN CASE WHEN COALESCE(je.tax_amount, 0) > 0 THEN je.tax_amount ELSE COALESCE(je.debit, 0) - COALESCE(je.credit, 0) END
+                                ELSE 0 END), 0) AS vat_input,
+                            COALESCE(SUM(CASE
+                                WHEN v.date >= :mstart AND (
+                                    je.tax_type = 'output'
+                                    OR (je.tax_type IS NULL AND (je.account_code LIKE '222102%' OR je.account_name LIKE '%销项税%'))
+                                )
+                                THEN CASE WHEN COALESCE(je.tax_amount, 0) > 0 THEN je.tax_amount ELSE COALESCE(je.credit, 0) - COALESCE(je.debit, 0) END
+                                ELSE 0 END), 0) AS vat_output
+                        FROM journal_entries je
+                        JOIN vouchers v ON v.id = je.voucher_id
+                        LEFT JOIN accounts a ON a.code = je.account_code AND a.is_active = 1
+                        WHERE je.ledger_id = :lid
+                          AND v.ledger_id = :lid
+                          AND v.status = 'posted'
+                          AND v.date >= :ystart
+                          AND v.date <= :mend
+                        """
+                    ),
+                    {"lid": lid, "ystart": year_start, "mstart": month_start, "mend": month_end},
+                )
+            ).mappings().one()
+
+            # 3) 资金科目（1001/1002）期初余额（命中 idx_ob_ledger_year_code_month 索引，去重父子期初）
+            ob_rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT account_code, balance, month
+                        FROM opening_balances
+                        WHERE ledger_id = :lid
+                          AND year = :yr
+                          AND month <= :mn
+                          AND (account_code LIKE '1001%' OR account_code LIKE '1002%')
+                        """
+                    ),
+                    {"lid": lid, "yr": yr, "mn": mn},
+                )
+            ).all()
+
+            def _dedup_prefix_ob(prefix: str) -> float:
+                latest_by_code: dict[str, tuple[int, float]] = {}
+                for r in ob_rows:
+                    code = str(r[0] or "")
+                    if not code.startswith(prefix):
+                        continue
+                    bal = float(r[1] or 0)
+                    m_val = int(r[2] or 0)
+                    prev = latest_by_code.get(code)
+                    if prev is None or m_val > prev[0]:
+                        latest_by_code[code] = (m_val, bal)
+                if prefix in latest_by_code and abs(latest_by_code[prefix][1]) > 1e-9:
+                    return latest_by_code[prefix][1]
+                return sum(val for k, (_, val) in latest_by_code.items() if k != prefix)
+
+            cash_open = _dedup_prefix_ob("1001") + _dedup_prefix_ob("1002")
+            revenue = round(float(fin["revenue"] or 0), 2)
+            expense = round(float(fin["expense"] or 0), 2)
+            net_profit = round(revenue - expense, 2)
+            cash_balance = round(cash_open + float(fin["cash_ytd_delta"] or 0), 2)
+            est_vat_payable = round(float(fin["vat_output"] or 0) - float(fin["vat_input"] or 0), 2)
+
+            return {
+                "mode": "enterprise",
+                "ledger_name": ledger_name,
+                "company_name": company_name,
+                "period": f"{yr}-{mn:02d}",
+                "counterparty": None,
+                "bills": bill_stats,
+                "documents": doc_stats,
+                "tickets": ticket_stats,
+                "briefing": {
+                    "revenue": revenue,
+                    "expense": expense,
+                    "net_profit": net_profit,
+                    "cash_balance": cash_balance,
+                    "est_vat_payable": est_vat_payable,
+                },
             }
 
     async def get_portal_counters(

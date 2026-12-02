@@ -220,20 +220,26 @@ class AlembicVersionedMigrationTests(unittest.TestCase):
 
             self.assertIsNone(get_current_revision(db_path=db))
 
-            # 1. 首次升级（依次应用 0001 与 0002）
+            # 1. 首次升级（依次应用 0001、0002、0003）
             r1 = run_upgrade(db_path=db)
-            self.assertEqual(r1["current"], "0002_user_registration_and_sms")
-            self.assertEqual(r1["applied"], ["0001_customer_backend_p1_p2", "0002_user_registration_and_sms"])
+            self.assertEqual(r1["current"], "0003_perf_indexes")
+            self.assertEqual(
+                r1["applied"],
+                ["0001_customer_backend_p1_p2", "0002_user_registration_and_sms", "0003_perf_indexes"],
+            )
             self.assertIn("users.token_version", r1["added_columns"])
             self.assertIn("documents.review_note", r1["added_columns"])
-            self.assertEqual(get_current_revision(db_path=db), "0002_user_registration_and_sms")
+            self.assertEqual(get_current_revision(db_path=db), "0003_perf_indexes")
 
             # 2. 幂等二次升级
             r2 = run_upgrade(db_path=db)
             self.assertEqual(r2["applied"], [])
             self.assertEqual(r2["added_columns"], [])
 
-            # 3. 依次回滚 0002 -> 0001 -> None（保留既有主表）
+            # 3. 依次回滚 0003 -> 0002 -> 0001 -> None（保留既有主表）
+            rd3 = run_downgrade(db_path=db)
+            self.assertEqual(rd3["downgraded"], "0003_perf_indexes")
+            self.assertEqual(rd3["current"], "0002_user_registration_and_sms")
             rd2 = run_downgrade(db_path=db)
             self.assertEqual(rd2["downgraded"], "0002_user_registration_and_sms")
             self.assertEqual(rd2["current"], "0001_customer_backend_p1_p2")
@@ -245,7 +251,7 @@ class AlembicVersionedMigrationTests(unittest.TestCase):
 
             # 4. 重新升级恢复至最新
             r3 = run_upgrade(db_path=db)
-            self.assertEqual(r3["current"], "0002_user_registration_and_sms")
+            self.assertEqual(r3["current"], "0003_perf_indexes")
 
         # 5. PostgreSQL 全库 DDL 包含全部新增安全表
         ddl = dump_postgres_ddl()

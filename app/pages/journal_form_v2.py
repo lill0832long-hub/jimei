@@ -102,19 +102,29 @@ if (!window.v5init) {
         v5calcTotals();
     };
 
+    function _v5EscAttr(v) {
+        return String(v == null ? '' : v)
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
+
     window.v5rebuildTable = function(acctOpts, entries) {
         var tbody = document.getElementById('vcBody');
         if (!tbody) return;
         tbody.innerHTML = '';
         entries.forEach(function(e, idx) {
-            var sel = acctOpts.replace('value="' + e.acct_code + '"', 'value="' + e.acct_code + '" selected');
+            var safeCode = _v5EscAttr(e.acct_code || '');
+            var sel = safeCode ? acctOpts.replace('value="' + safeCode + '"', 'value="' + safeCode + '" selected') : acctOpts;
             var tr = document.createElement('tr');
             tr.innerHTML =
                 '<td class="vctd vctd-seq">' + (idx+1) + '</td>'
-                + '<td class="vctd vctd-summary"><input type="text" class="vctd-inp" name="r' + idx + '_summ" value="' + (e.summary || '') + '" placeholder="摘要" /></td>'
+                + '<td class="vctd vctd-summary"><input type="text" class="vctd-inp" name="r' + idx + '_summ" value="' + _v5EscAttr(e.summary || '') + '" placeholder="摘要" /></td>'
                 + '<td class="vctd vctd-acct"><select class="vctd-sel" name="r' + idx + '_acct">' + sel + '</select></td>'
-                + '<td class="vctd vctd-debit"><input type="number" class="vctd-inp vctd-num" name="r' + idx + '_dr" value="' + (e.debit || '') + '" placeholder="0.00" step="0.01" min="0" /></td>'
-                + '<td class="vctd vctd-credit"><input type="number" class="vctd-inp vctd-num" name="r' + idx + '_cr" value="' + (e.credit || '') + '" placeholder="0.00" step="0.01" min="0" /></td>'
+                + '<td class="vctd vctd-debit"><input type="number" class="vctd-inp vctd-num" name="r' + idx + '_dr" value="' + _v5EscAttr(e.debit || '') + '" placeholder="0.00" step="0.01" min="0" /></td>'
+                + '<td class="vctd vctd-credit"><input type="number" class="vctd-inp vctd-num" name="r' + idx + '_cr" value="' + _v5EscAttr(e.credit || '') + '" placeholder="0.00" step="0.01" min="0" /></td>'
                 + '<td class="vctd vctd-op"><button type="button" class="vctd-del-btn" onclick="v5delRow(this)">&times;</button></td>';
             tbody.appendChild(tr);
             tr.querySelectorAll('.vctd-num').forEach(function(inp) {
@@ -165,15 +175,16 @@ def _render_voucher_form_dialog(detail=None):
 
     # 科目选项 HTML
     _acct_opts_base = '<option value="">— 选择科目 —</option>' + ''.join(
-        f'<option value="{c}">{html_mod.escape(disp)}</option>'
+        f'<option value="{html_mod.escape(str(c), quote=True)}">{html_mod.escape(disp)}</option>'
         for c, disp in acct_opts_list
     )
 
     def _acct_options_html(selected_code=""):
         if selected_code:
+            safe_sel = html_mod.escape(str(selected_code), quote=True)
             return _acct_opts_base.replace(
-                f'value="{selected_code}"',
-                f'value="{selected_code}" selected'
+                f'value="{safe_sel}"',
+                f'value="{safe_sel}" selected'
             )
         return _acct_opts_base
 

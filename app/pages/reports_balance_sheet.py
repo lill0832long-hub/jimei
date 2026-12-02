@@ -1,4 +1,5 @@
 """报表 — 资产负债表"""
+import html as _html
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import format_amount, show_toast, refresh_main, navigate, render_kpi_cards
@@ -135,8 +136,9 @@ def _render_report_data(container, compare_mom):
         # ── 表格构建 ──
         def _build_bs_table(title, items, icon, color_var):
             rows_html = ""
+            safe_title = _html.escape(str(title or ""), quote=True)
             for item in items:
-                name = item.get("name", "")
+                name = _html.escape(str(item.get("name", "")), quote=True)
                 end_val = item.get("end", 0)
                 open_val = item.get("open", 0)
                 level = item.get("level", 1)
@@ -153,7 +155,7 @@ def _render_report_data(container, compare_mom):
 
             return f'''<table class="tb-table">
             <thead><tr>
-                <th class="tb-th">{title}</th>
+                <th class="tb-th">{safe_title}</th>
                 <th class="tb-th tb-th-num">期末余额</th>
                 <th class="tb-th tb-th-num">年初余额</th>
             </tr></thead>

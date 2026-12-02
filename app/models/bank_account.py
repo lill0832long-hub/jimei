@@ -19,6 +19,7 @@ class BankAccount(Base, CreatedAtMixin, SoftDeleteMixin):
 
     __table_args__ = (
         Index("idx_bank_account_ledger", "ledger_id"),
+        Index("idx_bank_acct_ledger_active", "ledger_id", "is_active"),
     )
 
 
@@ -38,4 +39,5 @@ class BankStatement(Base, CreatedAtMixin):
 
     __table_args__ = (
         Index("idx_bank_stmt_account", "bank_account_id"),
+        Index("idx_bank_stmt_acct_match", "bank_account_id", "is_matched", "statement_date"),
     )

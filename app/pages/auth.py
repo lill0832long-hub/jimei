@@ -7,16 +7,15 @@ from app.version import APP_TITLE, BRAND_NAME, VERSION_NAME
 
 
 def do_logout():
-    """统一登出（同时清除签名会话 Cookie 并调用后端吊销黑名单）"""
+    """统一登出（服务端清除 HttpOnly 会话 Cookie 并写入 JWT 黑名单）"""
     state.current_user = None
     state.current_page = "dashboard"
     ui.run_javascript(
         "document.cookie='sess=;path=/;max-age=0';"
-        "document.cookie='nivo_sess=;path=/;max-age=0';"
-        "document.cookie='nivo_portal_sess=;path=/;max-age=0';"
-        "fetch('/api/v1/auth/logout',{method:'POST'}).catch(()=>{});"
+        "fetch('/api/v1/auth/logout',{method:'POST',credentials:'same-origin'})"
+        ".catch(function(){})"
+        ".finally(function(){window.location.href='/';});"
     )
-    ui.navigate.to("/")
 
 
 def render_login(invite_code: str = ""):
@@ -238,10 +237,10 @@ def render_login(invite_code: str = ""):
 
 
 def do_login(username, password, login_btn, remember, username_input):
-    """执行登录逻辑（含防暴力破解限流与 HTTPS 自动 Secure Cookie）"""
+    """执行登录逻辑（含防暴力破解限流与一次性令牌换取服务端 HttpOnly Cookie）"""
     from fastapi import HTTPException
     from nicegui import context
-    from app.security import get_client_ip, login_rate_limiter, sign_session_cookie
+    from app.security import create_cookie_exchange_token, get_client_ip, login_rate_limiter
 
     login_btn.props("loading")
     req = getattr(getattr(context, "client", None), "request", None)
@@ -283,14 +282,16 @@ def do_login(username, password, login_btn, remember, username_input):
         )
         show_toast(welcome_tip, "success")
         login_btn.props(remove="loading")
-        signed_tok = sign_session_cookie(user, ttl_seconds=86400)
+        exchange_tok = create_cookie_exchange_token(user, ttl_seconds=30)
         ui.run_javascript(
             "try{"
-            f"var tok={_json.dumps(signed_tok)};"
-            "var sec=(location.protocol==='https:')?';Secure':'';"
-            "document.cookie='nivo_sess='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
-            "document.cookie='sess='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
-            "window.location.href='/';}catch(e){console.error(e)}"
+            f"var tok={_json.dumps(exchange_tok)};"
+            "fetch('/api/v1/auth/exchange-cookie',{"
+            "method:'POST',credentials:'same-origin',"
+            "headers:{'Content-Type':'application/json'},"
+            "body:JSON.stringify({token:tok})"
+            "}).finally(function(){window.location.href='/';});"
+            "}catch(e){console.error(e);window.location.href='/';}"
         )
     else:
         left = login_rate_limiter.record_failure(ip, username)
@@ -304,8 +305,9 @@ def do_login(username, password, login_btn, remember, username_input):
 def _show_unified_register_dialog(init_invite: str = ""):
     """Nivo V2.1 统一三合一注册弹窗（新企业开账套 | 客户邀请码注册 | 客户申请开通）"""
     import json as _json
+    import os as _os
     from nicegui import context
-    from app.security import get_client_ip, sign_session_cookie
+    from app.security import create_cookie_exchange_token, get_client_ip
     from app.services import RegistrationService, SmsService
 
     default_tab = "invite" if init_invite else "saas"
@@ -315,16 +317,18 @@ def _show_unified_register_dialog(init_invite: str = ""):
         if ledger_id is not None:
             state.selected_ledger_id = ledger_id
         state.current_page = "dashboard"
-        signed_tok = sign_session_cookie(user, ttl_seconds=86400)
+        exchange_tok = create_cookie_exchange_token(user, ttl_seconds=30)
         show_toast(ok_msg, "success")
         dlg.close()
         ui.run_javascript(
             "try{"
-            f"var tok={_json.dumps(signed_tok)};"
-            "var sec=(location.protocol==='https:')?';Secure':'';"
-            "document.cookie='nivo_sess='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
-            "document.cookie='sess='+tok+';path=/;max-age=86400;SameSite=Lax'+sec;"
-            "window.location.href='/';}catch(e){console.error(e)}"
+            f"var tok={_json.dumps(exchange_tok)};"
+            "fetch('/api/v1/auth/exchange-cookie',{"
+            "method:'POST',credentials:'same-origin',"
+            "headers:{'Content-Type':'application/json'},"
+            "body:JSON.stringify({token:tok})"
+            "}).finally(function(){window.location.href='/';});"
+            "}catch(e){console.error(e);window.location.href='/';}"
         )
 
     def _send_sms_helper(phone_val: str, purpose: str):
@@ -370,6 +374,9 @@ def _show_unified_register_dialog(init_invite: str = ""):
                     pwd2_inp = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
 
                 def _do_saas():
+                    if _os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER", "true").strip().lower() not in ("1", "true", "yes"):
+                        show_toast("当前实例已关闭公开企业自助注册，请联系系统管理员开通账号", "error")
+                        return
                     if (pwd_inp.value or "") != (pwd2_inp.value or ""):
                         show_toast("两次输入的密码不一致", "warning")
                         return

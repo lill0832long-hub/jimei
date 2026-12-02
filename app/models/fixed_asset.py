@@ -28,6 +28,8 @@ class FixedAsset(Base, TimestampMixin):
 
     __table_args__ = (
         Index("idx_fixed_asset_ledger", "ledger_id"),
+        Index("idx_fixed_assets_ledger_code", "ledger_id", "asset_code"),
+        Index("idx_fixed_assets_ledger_status", "ledger_id", "status"),
     )
 
 

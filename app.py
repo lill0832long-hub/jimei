@@ -197,18 +197,17 @@ def index():
         '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">'
     )
 
-    # 从 HMAC 签名 cookie 恢复 session（优先 nivo_sess / sess 签名令牌，平滑兼容旧版未签名 cookie 并自动升级）
-    import json as _json
+    # 仅接受经 HMAC-SHA256 签名且通过实时黑名单/停用/改密校验的会话 Cookie（彻底移除明文未签名 sess 回退）
     import urllib.parse as _urlparse
     from nicegui import context
     from app.security import (
         LEGACY_COOKIE_NAME as _LEGACY_COOKIE_NAME,
         PORTAL_COOKIE_NAME as _PORTAL_COOKIE_NAME,
         SESSION_COOKIE_NAME as _SESSION_COOKIE_NAME,
-        sign_session_cookie as _sign_session_cookie,
+        verify_live_user as _verify_live_user,
+        verify_portal_cookie as _verify_portal_cookie,
         verify_session_cookie as _verify_session_cookie,
     )
-    _upgrade_legacy_session = False
     try:
         # NiceGUI 3.x 的 Client 没有 .cookies（只有 .request.cookies），
         # 旧写法会抛 AttributeError 并被吞掉，导致刷新后永远停回登录页。
@@ -221,29 +220,22 @@ def index():
             for _cname in (_SESSION_COOKIE_NAME, _LEGACY_COOKIE_NAME, _PORTAL_COOKIE_NAME):
                 _raw_tok = _cookies.get(_cname)
                 if _raw_tok:
-                    _verified_user = _verify_session_cookie(_urlparse.unquote(_raw_tok))
+                    _unq = _urlparse.unquote(_raw_tok)
+                    _verified_user = (
+                        _verify_portal_cookie(_unq)
+                        if _cname == _PORTAL_COOKIE_NAME
+                        else _verify_session_cookie(_unq)
+                    )
                     if _verified_user:
                         break
-            if _verified_user:
+            if _verified_user and _verify_live_user(_verified_user):
                 state.current_user = _verified_user
                 if _verified_user.get("ledger_id") and _verified_user.get("role") != "admin":
                     state.selected_ledger_id = _verified_user["ledger_id"]
             else:
-                # 兼容升级前浏览器遗留的明文 JSON sess cookie（仅首页恢复，随后静默升级为 HMAC 签名 cookie；API 接口一律拒收明文 cookie）
-                _legacy_raw = _cookies.get(_LEGACY_COOKIE_NAME)
-                if _legacy_raw:
-                    data = _json.loads(_urlparse.unquote(_legacy_raw))
-                    if isinstance(data, dict) and data.get("username", data.get("u", "")):
-                        state.current_user = {
-                            "id": data.get("id", 0),
-                            "username": data.get("username", data.get("u", "")),
-                            "role": data.get("role", data.get("r", "")),
-                            "ledger_id": data.get("ledger_id"),
-                            "counterparty_id": data.get("counterparty_id"),
-                        }
-                        _upgrade_legacy_session = True
+                state.current_user = None
     except Exception:
-        pass
+        state.current_user = None
 
     # 从 URL query parameter 读取导航目标（底部导航栏/抽屉菜单点击后页面重载）
     if state.current_user is not None:
@@ -289,15 +281,6 @@ def index():
         if _os.path.exists(_js_path):
             with open(_js_path, encoding="utf-8") as _f:
                 ui.add_head_html(f"<script>{_f.read()}</script>")
-        if _upgrade_legacy_session and state.current_user:
-            _upgraded_tok = _sign_session_cookie(state.current_user)
-            ui.add_head_html(
-                f'<script>'
-                f'var sec=(location.protocol==="https:")?";Secure":"";'
-                f'document.cookie="{_SESSION_COOKIE_NAME}=" + encodeURIComponent("{_upgraded_tok}") + "; path=/; max-age=86400; SameSite=Lax"+sec;'
-                f'document.cookie="{_LEGACY_COOKIE_NAME}=" + encodeURIComponent("{_upgraded_tok}") + "; path=/; max-age=86400; SameSite=Lax"+sec;'
-                f'</script>'
-            )
 
         render_header()
         with ui.row(wrap=False).classes("w-full main-row"):

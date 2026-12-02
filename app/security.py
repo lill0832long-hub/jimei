@@ -1,8 +1,10 @@
 """统一认证与多租户安全引擎（零额外依赖 RFC 7519 HS256 JWT + HMAC 签名 Cookie + 令牌撤销黑名单 + 登录防爆破限流 + TenantGuard/PortalGuard）"""
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import threading
@@ -11,6 +13,8 @@ import uuid
 from typing import Optional
 
 from fastapi import HTTPException, Request
+
+logger = logging.getLogger(__name__)
 
 _SECRET_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -23,6 +27,109 @@ REFRESH_TOKEN_TTL = int(os.getenv("NIVO_REFRESH_TTL", str(86400 * 7)))  # 7 天
 SESSION_COOKIE_NAME = "nivo_sess"
 PORTAL_COOKIE_NAME = "nivo_portal_sess"
 LEGACY_COOKIE_NAME = "sess"
+
+# ── 实时鉴权微缓存（短 TTL + 吊销/改密/停用瞬时主动失效，按当前 DB engine 实例隔离） ──
+_AUTH_CACHE_LOCK = threading.Lock()
+# key = (engine_id, jti, user_id, token_version) -> monotonic_expires_at
+_AUTH_LIVE_CACHE: dict[tuple[int, str, int, int], float] = {}
+_AUTH_CACHE_MAX_SIZE = 4096
+
+# ── 一次性 Cookie 交换令牌防重放表（jti -> exp_ts） ──
+_EXCHANGE_JTI_LOCK = threading.Lock()
+_CONSUMED_EXCHANGE_JTIS: dict[str, int] = {}
+
+
+def _auth_cache_ttl() -> float:
+    try:
+        return max(0.0, float(os.getenv("NIVO_AUTH_CACHE_TTL", "5.0")))
+    except (TypeError, ValueError):
+        return 5.0
+
+
+def _current_engine_id() -> int:
+    try:
+        import app.models.base as models_base
+        return id(models_base.engine)
+    except Exception:
+        return 0
+
+
+def _auth_cache_key(claims: dict) -> tuple[int, str, int, int]:
+    jti = str(claims.get("jti") or "")
+    uid = int(claims.get("id") or 0)
+    tv_raw = claims.get("tv")
+    tv = int(tv_raw) if tv_raw not in (None, "") else 1
+    return (_current_engine_id(), jti, uid, tv)
+
+
+def _is_live_cached(claims: dict) -> bool:
+    ttl = _auth_cache_ttl()
+    if ttl <= 0:
+        return False
+    key = _auth_cache_key(claims)
+    now = time.monotonic()
+    with _AUTH_CACHE_LOCK:
+        exp = _AUTH_LIVE_CACHE.get(key)
+        if exp is not None:
+            if exp > now:
+                return True
+            _AUTH_LIVE_CACHE.pop(key, None)
+    return False
+
+
+def _put_live_cache(claims: dict) -> None:
+    ttl = _auth_cache_ttl()
+    if ttl <= 0:
+        return
+    key = _auth_cache_key(claims)
+    now = time.monotonic()
+    with _AUTH_CACHE_LOCK:
+        if len(_AUTH_LIVE_CACHE) >= _AUTH_CACHE_MAX_SIZE:
+            expired = [k for k, v in _AUTH_LIVE_CACHE.items() if v <= now]
+            for k in expired:
+                _AUTH_LIVE_CACHE.pop(k, None)
+            if len(_AUTH_LIVE_CACHE) >= _AUTH_CACHE_MAX_SIZE:
+                _AUTH_LIVE_CACHE.clear()
+        _AUTH_LIVE_CACHE[key] = now + ttl
+
+
+def invalidate_jti_cache(jti: Optional[str]) -> None:
+    """吊销令牌时立即清除该 jti 的实时校验缓存。"""
+    if not jti:
+        return
+    target = str(jti)
+    with _AUTH_CACHE_LOCK:
+        for k in [k for k in _AUTH_LIVE_CACHE if k[1] == target]:
+            _AUTH_LIVE_CACHE.pop(k, None)
+
+
+def invalidate_user_auth_cache(user_id: Optional[int]) -> None:
+    """用户改密/停用/改角色/删除时立即清除该用户全部实时校验缓存。"""
+    if not user_id:
+        return
+    uid = int(user_id)
+    with _AUTH_CACHE_LOCK:
+        for k in [k for k in _AUTH_LIVE_CACHE if k[2] == uid]:
+            _AUTH_LIVE_CACHE.pop(k, None)
+
+
+def clear_auth_live_cache() -> None:
+    with _AUTH_CACHE_LOCK:
+        _AUTH_LIVE_CACHE.clear()
+
+
+def _trusted_proxies() -> set[str]:
+    raw = os.getenv("NIVO_TRUSTED_PROXIES", "127.0.0.1,::1,localhost,testclient")
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def _is_from_trusted_proxy(request: Optional[Request]) -> bool:
+    if request is None:
+        return False
+    client = getattr(request, "client", None)
+    remote_host = (getattr(client, "host", None) or "").strip()
+    trusted = _trusted_proxies()
+    return "*" in trusted or remote_host in trusted
 
 
 def _get_secret() -> bytes:
@@ -51,34 +158,38 @@ def _get_secret() -> bytes:
 
 
 def is_secure_request(request: Optional[Request] = None) -> bool:
-    """判断当前环境或请求是否为 HTTPS（支持 NIVO_COOKIE_SECURE=true 及反代 X-Forwarded-Proto）。"""
+    """判断当前环境或请求是否为 HTTPS（仅在可信反代来源时采信 X-Forwarded-Proto）。"""
     if os.getenv("NIVO_COOKIE_SECURE", "false").strip().lower() in ("1", "true", "yes"):
         return True
     if request is None:
         return False
-    xfp = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-    if xfp == "https":
-        return True
+    if _is_from_trusted_proxy(request):
+        xfp = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if xfp == "https":
+            return True
     return str(getattr(request.url, "scheme", "")).lower() == "https"
 
 
 def get_client_ip(request: Optional[Request] = None) -> str:
+    """提取客户端真实 IP：仅当直连来源位于 NIVO_TRUSTED_PROXIES 白名单时采信代理转发头，防止 XFF 伪造绕过限流。"""
     if request is None:
         return "local"
-    xff = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-    if xff:
-        return xff
-    xri = (request.headers.get("X-Real-IP") or "").strip()
-    if xri:
-        return xri
     client = getattr(request, "client", None)
-    return getattr(client, "host", None) or "unknown"
+    remote_host = (getattr(client, "host", None) or "").strip() or "unknown"
+    if _is_from_trusted_proxy(request):
+        xff = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        if xff:
+            return xff
+        xri = (request.headers.get("X-Real-IP") or "").strip()
+        if xri:
+            return xri
+    return remote_host
 
 
 # ── 登录防暴力破解滑动窗口限流器 ──
 
 class LoginRateLimiter:
-    """按 (client_ip, username) 维度的滑动窗口登录失败限流与临时锁定。"""
+    """双维度滑动窗口登录失败限流：(client_ip, username) 精准防爆破 + 纯 username 维度防分布式换 IP 撞库。"""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -96,42 +207,74 @@ class LoginRateLimiter:
     def _bucket_key(ip: str, username: str) -> str:
         return f"{(ip or 'unknown').strip()}::{(username or '').strip().lower()}"
 
+    @staticmethod
+    def _user_bucket_key(username: str) -> str:
+        return f"__user__::{(username or '').strip().lower()}"
+
+    def _check_key_locked(self, key: str, now: float) -> None:
+        until = self._locked_until.get(key, 0.0)
+        if until > now:
+            retry_after = max(1, int(until - now))
+            mins = max(1, (retry_after + 59) // 60)
+            raise HTTPException(
+                status_code=429,
+                detail=f"登录失败次数过多，账号已临时锁定，请约 {mins} 分钟后再试",
+                headers={"Retry-After": str(retry_after)},
+            )
+        elif until > 0:
+            self._locked_until.pop(key, None)
+
     def check_allowed(self, ip: str, username: str) -> None:
-        key = self._bucket_key(ip, username)
+        ip_key = self._bucket_key(ip, username)
+        user_key = self._user_bucket_key(username)
         now = time.time()
         with self._lock:
-            until = self._locked_until.get(key, 0.0)
-            if until > now:
-                retry_after = max(1, int(until - now))
-                mins = max(1, (retry_after + 59) // 60)
-                raise HTTPException(
-                    status_code=429,
-                    detail=f"登录失败次数过多，账号已临时锁定，请约 {mins} 分钟后再试",
-                    headers={"Retry-After": str(retry_after)},
-                )
-            elif until > 0:
-                self._locked_until.pop(key, None)
+            self._check_key_locked(ip_key, now)
+            if (username or "").strip():
+                self._check_key_locked(user_key, now)
 
     def record_failure(self, ip: str, username: str) -> int:
         max_attempts, window_sec, lockout_sec = self._cfg()
-        key = self._bucket_key(ip, username)
+        user_max_attempts = max_attempts * 3
+        ip_key = self._bucket_key(ip, username)
+        user_key = self._user_bucket_key(username)
         now = time.time()
         cutoff = now - window_sec
         with self._lock:
-            hits = [ts for ts in self._failures.get(key, []) if ts >= cutoff]
+            # 1) (ip, username) 桶
+            hits = [ts for ts in self._failures.get(ip_key, []) if ts >= cutoff]
             hits.append(now)
-            self._failures[key] = hits
+            self._failures[ip_key] = hits
             if len(hits) >= max_attempts:
-                self._locked_until[key] = now + lockout_sec
-                self._failures.pop(key, None)
-                return 0
-            return max(0, max_attempts - len(hits))
+                self._locked_until[ip_key] = now + lockout_sec
+                self._failures.pop(ip_key, None)
+                ip_left = 0
+            else:
+                ip_left = max(0, max_attempts - len(hits))
+
+            # 2) 纯 username 桶（防止跨 IP 轮换绕过账号爆破保护）
+            user_left = ip_left
+            if (username or "").strip():
+                u_hits = [ts for ts in self._failures.get(user_key, []) if ts >= cutoff]
+                u_hits.append(now)
+                self._failures[user_key] = u_hits
+                if len(u_hits) >= user_max_attempts:
+                    self._locked_until[user_key] = now + lockout_sec
+                    self._failures.pop(user_key, None)
+                    user_left = 0
+                else:
+                    user_left = max(0, user_max_attempts - len(u_hits))
+
+            return min(ip_left, user_left)
 
     def record_success(self, ip: str, username: str) -> None:
-        key = self._bucket_key(ip, username)
+        ip_key = self._bucket_key(ip, username)
+        user_key = self._user_bucket_key(username)
         with self._lock:
-            self._failures.pop(key, None)
-            self._locked_until.pop(key, None)
+            self._failures.pop(ip_key, None)
+            self._locked_until.pop(ip_key, None)
+            self._failures.pop(user_key, None)
+            self._locked_until.pop(user_key, None)
 
     def reset_all(self) -> None:
         with self._lock:
@@ -222,6 +365,41 @@ def create_refresh_token(user: dict, ttl_seconds: int = REFRESH_TOKEN_TTL) -> st
     return encode_jwt(_user_claims(user), ttl_seconds=ttl_seconds, token_type="refresh")
 
 
+def create_cookie_exchange_token(user: dict, ttl_seconds: int = 30) -> str:
+    """签发 30 秒一次性令牌，专用于 NiceGUI 登录后通过服务端接口换取 HttpOnly 会话 Cookie。"""
+    return encode_jwt(_user_claims(user), ttl_seconds=ttl_seconds, token_type="cookie_exchange")
+
+
+def consume_cookie_exchange_token(token: str) -> dict:
+    """消费一次性 cookie_exchange 令牌（防重放 + 实时校验账号有效状态）。"""
+    try:
+        claims = decode_jwt(token, expected_type="cookie_exchange")
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail=str(exc))
+
+    jti = str(claims.get("jti") or "")
+    exp = int(claims.get("exp") or (int(time.time()) + 30))
+    now = int(time.time())
+    with _EXCHANGE_JTI_LOCK:
+        # 顺手清理过期记录
+        expired = [k for k, v in _CONSUMED_EXCHANGE_JTIS.items() if v < now]
+        for k in expired:
+            _CONSUMED_EXCHANGE_JTIS.pop(k, None)
+        if not jti or jti in _CONSUMED_EXCHANGE_JTIS:
+            raise HTTPException(status_code=401, detail="一次性登录交换令牌已使用或无效")
+        _CONSUMED_EXCHANGE_JTIS[jti] = exp
+
+    _verify_live_claims(claims)
+    return {
+        "id": claims.get("id", 0),
+        "username": claims.get("username", ""),
+        "role": claims.get("role", "viewer"),
+        "ledger_id": claims.get("ledger_id"),
+        "counterparty_id": claims.get("counterparty_id"),
+        "token_version": claims.get("tv", 1),
+    }
+
+
 # ── JWT 撤销黑名单与实时账号/版本校验 ──
 
 async def _revoke_jti_async(jti: str, user_id: Optional[int], expires_at: int, reason: str) -> None:
@@ -280,6 +458,8 @@ def revoke_token(token: str, reason: str = "logout") -> bool:
     jti = claims.get("jti")
     if not jti:
         return False
+    # 先行失效内存微缓存，保证高并发下零延迟生效
+    invalidate_jti_cache(str(jti))
     from app.services._utils import run_async
     try:
         run_async(_revoke_jti_async(str(jti), claims.get("id"), int(claims.get("exp") or time.time()), reason))
@@ -303,6 +483,9 @@ def revoke_request_tokens(request: Request, reason: str = "logout") -> int:
 
 
 def _verify_live_claims(claims: dict) -> None:
+    """实时校验令牌是否被吊销、账号是否被停用或改密（含短 TTL 微缓存 + Fail-Closed 保护）。"""
+    if _is_live_cached(claims):
+        return
     from app.services._utils import run_async
     try:
         err = run_async(
@@ -312,11 +495,28 @@ def _verify_live_claims(claims: dict) -> None:
                 claims.get("tv"),
             )
         )
-    except Exception:
-        # 兼容尚未初始化 revoked_tokens 表的极端启动阶段
-        err = None
+    except Exception as exc:
+        # 仅当数据库尚未建 revoked_tokens/users 表（极早启动/空库迁移前）允许跳过；其余 DB 故障一律 Fail-Closed 拒绝
+        err_msg = str(exc).lower()
+        if "no such table" in err_msg:
+            err = None
+        else:
+            logger.error("Live token verification DB failure (fail-closed): %s", exc)
+            raise HTTPException(status_code=503, detail="认证服务暂时不可用，请稍后重试")
     if err:
         raise HTTPException(status_code=401, detail=err)
+    _put_live_cache(claims)
+
+
+def verify_live_user(claims: Optional[dict]) -> bool:
+    """供 NiceGUI 页面入口安全校验已签名 Cookie 的实时有效性（返回 bool，不抛 HTTPException）。"""
+    if not claims:
+        return False
+    try:
+        _verify_live_claims(claims)
+        return True
+    except HTTPException:
+        return False
 
 
 # ── HMAC 签名浏览器 Session Cookie（NiceGUI 端与 API 共享） ──
@@ -367,51 +567,66 @@ def verify_portal_cookie(cookie_value: str) -> Optional[dict]:
 
 # ── FastAPI 统一鉴权与多租户 TenantGuard / PortalGuard ──
 
-def extract_api_user(request: Request, allow_portal_cookie: bool = False) -> dict:
-    """从 Authorization: Bearer <jwt> 或已签名 Session Cookie 提取并实时校验当前用户。"""
+def _extract_raw_claims(request: Request, allow_portal_cookie: bool = False) -> dict:
+    """纯内存解析 Bearer JWT 或已签名 Session Cookie（零 DB I/O）。"""
     auth_header = request.headers.get("Authorization", "")
     if auth_header.lower().startswith("bearer "):
         token = auth_header[7:].strip()
         try:
-            claims = decode_jwt(token, expected_type="access")
+            return decode_jwt(token, expected_type="access")
         except PermissionError as exc:
             raise HTTPException(status_code=401, detail=str(exc))
-        _verify_live_claims(claims)
-        return {
-            "id": claims.get("id", 0),
-            "username": claims.get("username", ""),
-            "role": claims.get("role", "viewer"),
-            "ledger_id": claims.get("ledger_id"),
-            "counterparty_id": claims.get("counterparty_id"),
-        }
 
     if allow_portal_cookie:
         raw_portal = request.cookies.get(PORTAL_COOKIE_NAME)
         if raw_portal:
             puser = verify_portal_cookie(raw_portal)
             if puser:
-                _verify_live_claims(puser)
-                return {k: puser[k] for k in ("id", "username", "role", "ledger_id", "counterparty_id")}
+                return puser
 
     for cname in (SESSION_COOKIE_NAME, LEGACY_COOKIE_NAME):
         raw_cookie = request.cookies.get(cname)
         if raw_cookie:
             user = verify_session_cookie(raw_cookie)
             if user:
-                _verify_live_claims(user)
-                return {k: user[k] for k in ("id", "username", "role", "ledger_id", "counterparty_id")}
+                return user
 
     raise HTTPException(status_code=401, detail="未登录或身份令牌已失效")
 
 
+def _claims_to_user_dict(claims: dict) -> dict:
+    return {
+        "id": claims.get("id", 0),
+        "username": claims.get("username", ""),
+        "role": claims.get("role", "viewer"),
+        "ledger_id": claims.get("ledger_id"),
+        "counterparty_id": claims.get("counterparty_id"),
+    }
+
+
+def extract_api_user(request: Request, allow_portal_cookie: bool = False) -> dict:
+    """从 Authorization: Bearer <jwt> 或已签名 Session Cookie 提取并实时校验当前用户（同步版）。"""
+    claims = _extract_raw_claims(request, allow_portal_cookie=allow_portal_cookie)
+    _verify_live_claims(claims)
+    return _claims_to_user_dict(claims)
+
+
+async def extract_api_user_async(request: Request, allow_portal_cookie: bool = False) -> dict:
+    """非阻塞异步鉴权：微缓存命中零阻塞直接返回，未命中时 offload 到线程池，绝不阻塞 Uvicorn 事件循环。"""
+    claims = _extract_raw_claims(request, allow_portal_cookie=allow_portal_cookie)
+    if not _is_live_cached(claims):
+        await asyncio.to_thread(_verify_live_claims, claims)
+    return _claims_to_user_dict(claims)
+
+
 async def require_api_user(request: Request) -> dict:
-    """FastAPI Depends 依赖：强制要求合法登录态。"""
-    return extract_api_user(request, allow_portal_cookie=False)
+    """FastAPI Depends 依赖：强制要求合法登录态（非阻塞）。"""
+    return await extract_api_user_async(request, allow_portal_cookie=False)
 
 
 async def require_portal_user(request: Request) -> dict:
-    """FastAPI Depends 依赖：门户路由鉴权（接受 Bearer JWT、nivo_portal_sess 或内部会话 Cookie）。"""
-    return extract_api_user(request, allow_portal_cookie=True)
+    """FastAPI Depends 依赖：门户路由鉴权（接受 Bearer JWT、nivo_portal_sess 或内部会话 Cookie，非阻塞）。"""
+    return await extract_api_user_async(request, allow_portal_cookie=True)
 
 
 def enforce_portal_scope(

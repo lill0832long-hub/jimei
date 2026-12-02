@@ -47,6 +47,7 @@ class PortalMessage(Base, CreatedAtMixin):
 
     __table_args__ = (
         Index("idx_portal_msg_ticket", "ticket_id"),
+        Index("idx_portal_msg_ticket_id", "ticket_id", "id"),
         Index("idx_portal_msg_ledger", "ledger_id"),
     )
 

@@ -13,6 +13,7 @@ class AuxiliaryCategory(Base, CreatedAtMixin, SoftDeleteMixin):
 
     __table_args__ = (
         Index("idx_aux_cat_ledger", "ledger_id"),
+        Index("idx_aux_ledger_type_name", "ledger_id", "aux_type", "name"),
     )
     aux_type = Column(Text, nullable=False)
     code = Column(Text, nullable=False)

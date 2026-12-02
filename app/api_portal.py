@@ -1,4 +1,8 @@
 """二期外部客户自助门户 REST API（/api/v1/portal/*）— 严守 client_portal 行级隔离与会计协同鉴权"""
+import asyncio
+import json
+import re
+import urllib.parse
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -19,13 +23,41 @@ from app.security import (
     require_api_user,
     require_portal_user,
     revoke_request_tokens,
+    revoke_token,
     sign_portal_cookie,
 )
 from app.services.auth_service import AuthService
 from app.services.portal_service import PortalService
-from app.services.storage_service import StorageService
+from app.services.storage_service import MAX_FILE_BYTES, StorageService
 
 portal_router = APIRouter(prefix="/api/v1/portal", tags=["Client Self-Service Portal v1"])
+_UPLOAD_CHUNK_BYTES = 64 * 1024
+
+
+async def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_FILE_BYTES) -> bytes:
+    """分块流式读取上传文件，一旦超出 max_bytes 立即中止并抛出 HTTP 413，防止大文件 OOM。"""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"单个文件大小不能超过 {max_bytes // (1024 * 1024)} MB",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _content_disposition_attachment(filename: str) -> str:
+    """生成符合 RFC 5987 的安全下载响应头，过滤换行与引号防止响应头注入与 Latin-1 编码异常。"""
+    clean = re.sub(r"[\r\n\"\\]+", "_", str(filename or "download")).strip() or "download"
+    ascii_fallback = re.sub(r"[^\x20-\x7e]+", "_", clean).strip(" .") or "download"
+    quoted_utf8 = urllib.parse.quote(clean, safe="")
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quoted_utf8}'
 
 
 # ── Pydantic v2 请求模型 ──
@@ -136,7 +168,7 @@ def _map_err(exc: Exception) -> HTTPException:
 # ── 1) 门户专用登录 / 退出（独立 nivo_portal_sess Cookie，不覆盖会计端登录态） ──
 
 @portal_router.post("/auth/login")
-async def portal_login(body: PortalLoginRequest, request: Request):
+def portal_login(body: PortalLoginRequest, request: Request):
     uname = body.username.strip()
     ip = get_client_ip(request)
     login_rate_limiter.check_allowed(ip, uname)
@@ -184,14 +216,30 @@ async def portal_login(body: PortalLoginRequest, request: Request):
 
 @portal_router.post("/auth/logout")
 async def portal_logout(request: Request):
-    revoked = revoke_request_tokens(request, reason="portal_logout")
+    extra_refresh = None
+    try:
+        raw_body = await request.body()
+        if raw_body:
+            parsed = json.loads(raw_body.decode("utf-8"))
+            if isinstance(parsed, dict) and parsed.get("refresh_token"):
+                extra_refresh = str(parsed["refresh_token"])
+    except Exception:
+        pass
+
+    def _revoke_all() -> int:
+        cnt = revoke_request_tokens(request, reason="portal_logout")
+        if extra_refresh and revoke_token(extra_refresh, reason="portal_logout"):
+            cnt += 1
+        return cnt
+
+    revoked = await asyncio.to_thread(_revoke_all)
     resp = JSONResponse({"success": True, "message": "已退出客户门户", "revoked_tokens": revoked})
     resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
     return resp
 
 
 @portal_router.post("/auth/change-password")
-async def portal_change_own_password(
+def portal_change_own_password(
     body: PortalChangePasswordRequest,
     user: dict = Depends(require_portal_user),
 ):
@@ -208,7 +256,7 @@ async def portal_change_own_password(
 # ── 2) 门户首页简报（客户往来视角 / 企业老板月度经营与纳税预估简报） ──
 
 @portal_router.get("/summary")
-async def portal_summary(
+def portal_summary(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     counterparty_id: Optional[int] = Query(default=None, gt=0),
     year: Optional[int] = Query(default=None, ge=2000, le=2100),
@@ -226,7 +274,7 @@ async def portal_summary(
 # ── 3) 客户传票与进度追踪 + 会计审核 ──
 
 @portal_router.get("/documents")
-async def portal_list_documents(
+def portal_list_documents(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     counterparty_id: Optional[int] = Query(default=None, gt=0),
     review_status: Optional[str] = Query(default=None),
@@ -255,8 +303,9 @@ async def portal_upload_document(
 ):
     lid, cp_id = enforce_portal_scope(user, ledger_id, counterparty_id)
     try:
-        raw = await file.read()
-        doc = PortalService.upload_document(
+        raw = await _read_upload_bounded(file, MAX_FILE_BYTES)
+        doc = await asyncio.to_thread(
+            PortalService.upload_document,
             ledger_id=lid,
             file_name=file.filename or "upload.pdf",
             content=raw,
@@ -271,7 +320,7 @@ async def portal_upload_document(
 
 
 @portal_router.get("/documents/{doc_id}/download")
-async def portal_download_document(
+def portal_download_document(
     doc_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
@@ -288,7 +337,7 @@ async def portal_download_document(
         return Response(
             content=raw,
             media_type="application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{doc["file_name"]}"'},
+            headers={"Content-Disposition": _content_disposition_attachment(doc["file_name"])},
         )
     abs_path = StorageService.resolve_safe_path(fp)
     if not abs_path:
@@ -297,7 +346,7 @@ async def portal_download_document(
 
 
 @portal_router.post("/documents/{doc_id}/review")
-async def portal_review_document(
+def portal_review_document(
     doc_id: int,
     body: DocumentReviewRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -323,7 +372,7 @@ async def portal_review_document(
 
 
 @portal_router.post("/documents/{doc_id}/convert")
-async def portal_convert_document(
+def portal_convert_document(
     doc_id: int,
     body: DocumentConvertRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -369,7 +418,7 @@ async def portal_convert_document(
 # ── 4) 客户可见账单、对账单查看与在线签认 ──
 
 @portal_router.get("/bills")
-async def portal_list_bills(
+def portal_list_bills(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     counterparty_id: Optional[int] = Query(default=None, gt=0),
     bill_type: Optional[str] = Query(default=None),
@@ -385,7 +434,7 @@ async def portal_list_bills(
 
 
 @portal_router.post("/bills/{bill_id}/confirm")
-async def portal_confirm_bill(
+def portal_confirm_bill(
     bill_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
@@ -399,7 +448,7 @@ async def portal_confirm_bill(
 
 
 @portal_router.get("/statement")
-async def portal_get_statement(
+def portal_get_statement(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     counterparty_id: Optional[int] = Query(default=None, gt=0),
     bill_type: str = Query(default="receivable", pattern="^(receivable|payable)$"),
@@ -418,7 +467,7 @@ async def portal_get_statement(
 
 
 @portal_router.post("/statements/confirm")
-async def portal_confirm_statement(
+def portal_confirm_statement(
     body: StatementConfirmRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
@@ -450,7 +499,7 @@ async def portal_confirm_statement(
 # ── 5) 在线工单与专属会计沟通 ──
 
 @portal_router.get("/tickets")
-async def portal_list_tickets(
+def portal_list_tickets(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     counterparty_id: Optional[int] = Query(default=None, gt=0),
     status: Optional[str] = Query(default=None),
@@ -466,7 +515,7 @@ async def portal_list_tickets(
 
 
 @portal_router.post("/tickets")
-async def portal_create_ticket(
+def portal_create_ticket(
     body: TicketCreateRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
@@ -496,7 +545,7 @@ async def portal_create_ticket(
 
 
 @portal_router.get("/tickets/{ticket_id}")
-async def portal_get_ticket(
+def portal_get_ticket(
     ticket_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
@@ -509,7 +558,7 @@ async def portal_get_ticket(
 
 
 @portal_router.post("/tickets/{ticket_id}/messages")
-async def portal_post_message(
+def portal_post_message(
     ticket_id: int,
     body: TicketMessageRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -532,7 +581,7 @@ async def portal_post_message(
 
 
 @portal_router.post("/tickets/{ticket_id}/status")
-async def portal_update_ticket_status(
+def portal_update_ticket_status(
     ticket_id: int,
     body: TicketStatusRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -556,9 +605,10 @@ async def portal_post_message_upload(
 ):
     lid, cp_id = enforce_portal_scope(user, ledger_id, None)
     try:
-        raw = await file.read() if file is not None else None
+        raw = await _read_upload_bounded(file, MAX_FILE_BYTES) if file is not None else None
         fname = file.filename if file is not None else None
-        msg = PortalService.post_message_with_attachment(
+        msg = await asyncio.to_thread(
+            PortalService.post_message_with_attachment,
             ledger_id=lid,
             ticket_id=ticket_id,
             body=body,
@@ -575,7 +625,7 @@ async def portal_post_message_upload(
 
 
 @portal_router.get("/messages/{message_id}/attachment")
-async def portal_download_message_attachment(
+def portal_download_message_attachment(
     message_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
@@ -593,7 +643,7 @@ async def portal_download_message_attachment(
         return Response(
             content=raw,
             media_type="application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            headers={"Content-Disposition": _content_disposition_attachment(fname)},
         )
     abs_path = StorageService.resolve_safe_path(fp)
     if not abs_path:
@@ -604,7 +654,7 @@ async def portal_download_message_attachment(
 # ── 6) 管理员 / 会计开通与管理客户门户账号（严格拒收 client_portal 角色） ──
 
 @portal_router.get("/accounts")
-async def portal_list_accounts(
+def portal_list_accounts(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
@@ -618,7 +668,7 @@ async def portal_list_accounts(
 
 
 @portal_router.post("/accounts")
-async def portal_create_account(
+def portal_create_account(
     body: PortalAccountCreate,
     user: dict = Depends(require_api_user),
 ):
@@ -639,7 +689,7 @@ async def portal_create_account(
 
 
 @portal_router.post("/accounts/{user_id}/toggle")
-async def portal_toggle_account(
+def portal_toggle_account(
     user_id: int,
     body: PortalAccountToggle,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -658,7 +708,7 @@ async def portal_toggle_account(
 
 
 @portal_router.post("/accounts/{user_id}/reset-password")
-async def portal_reset_account_password(
+def portal_reset_account_password(
     user_id: int,
     body: PortalPasswordResetRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
@@ -679,7 +729,7 @@ async def portal_reset_account_password(
 # ── 7) 会计端实时待办通知中心 & 逾期催收提醒 ──
 
 @portal_router.get("/notifications")
-async def portal_accountant_notifications(
+def portal_accountant_notifications(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
@@ -696,7 +746,7 @@ async def portal_accountant_notifications(
 
 
 @portal_router.post("/dunning/{counterparty_id}")
-async def portal_send_dunning(
+def portal_send_dunning(
     counterparty_id: int,
     body: Optional[DunningRequest] = None,
     ledger_id: Optional[int] = Query(default=None, gt=0),

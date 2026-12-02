@@ -1,4 +1,5 @@
 """用户注册与短信验证码 REST API（SaaS 多租户公开注册 + 客户门户邀请码注册 + 自主申请待审绑定）"""
+import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -93,7 +94,7 @@ def _map_err(exc: Exception) -> HTTPException:
 # ── 1) 短信验证码发送（公开接口，60s 同号冷却防刷） ──
 
 @reg_router.post("/auth/sms/send")
-async def api_v1_sms_send(body: SmsSendRequest, request: Request):
+def api_v1_sms_send(body: SmsSendRequest, request: Request):
     try:
         res = SmsService.send_code(body.phone, body.purpose, client_ip=get_client_ip(request))
         return {"success": True, "data": res}
@@ -104,7 +105,10 @@ async def api_v1_sms_send(body: SmsSendRequest, request: Request):
 # ── 2) SaaS 多租户企业公开注册（自动新建隔离账套 + tenant_admin + 直接登录） ──
 
 @reg_router.post("/auth/register")
-async def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
+def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
+    allow_public = os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER", "true").strip().lower() in ("1", "true", "yes")
+    if not allow_public:
+        raise HTTPException(status_code=403, detail="当前实例已关闭公开企业自助注册，请联系系统管理员开通账号")
     try:
         res = RegistrationService.register_saas_enterprise(
             company_name=body.company_name,
@@ -145,7 +149,7 @@ async def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
 # ── 3) 客户门户邀请码校验 & 凭邀请码自助设密注册 ──
 
 @reg_router.get("/portal/invites/verify/{code}")
-async def api_v1_verify_invite(code: str):
+def api_v1_verify_invite(code: str):
     try:
         info = RegistrationService.inspect_portal_invite(code)
         return {"success": True, "data": info}
@@ -154,7 +158,7 @@ async def api_v1_verify_invite(code: str):
 
 
 @reg_router.post("/portal/auth/register-invite")
-async def api_v1_register_via_invite(body: PortalInviteRegisterRequest, request: Request):
+def api_v1_register_via_invite(body: PortalInviteRegisterRequest, request: Request):
     try:
         user = RegistrationService.register_via_portal_invite(
             invite_code=body.invite_code,
@@ -203,7 +207,7 @@ async def api_v1_register_via_invite(body: PortalInviteRegisterRequest, request:
 # ── 4) 客户门户自主提交申请（待会计审批） ──
 
 @reg_router.post("/portal/auth/apply")
-async def api_v1_portal_apply(body: PortalApplyRequest):
+def api_v1_portal_apply(body: PortalApplyRequest):
     try:
         req = RegistrationService.submit_portal_application(
             company_name=body.company_name,
@@ -223,7 +227,7 @@ async def api_v1_portal_apply(body: PortalApplyRequest):
 # ── 5) 会计端：邀请码生成/列表/撤销 & 外部申请审批 ──
 
 @reg_router.get("/portal/invites")
-async def api_v1_list_invites(
+def api_v1_list_invites(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
@@ -237,7 +241,7 @@ async def api_v1_list_invites(
 
 
 @reg_router.post("/portal/invites")
-async def api_v1_create_invite(
+def api_v1_create_invite(
     body: PortalInviteCreateRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
@@ -262,7 +266,7 @@ async def api_v1_create_invite(
 
 
 @reg_router.post("/portal/invites/{invite_id}/revoke")
-async def api_v1_revoke_invite(
+def api_v1_revoke_invite(
     invite_id: int,
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
@@ -280,7 +284,7 @@ async def api_v1_revoke_invite(
 
 
 @reg_router.get("/portal/registrations")
-async def api_v1_list_registrations(
+def api_v1_list_registrations(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     status: Optional[str] = Query(default=None),
     user: dict = Depends(require_api_user),
@@ -295,7 +299,7 @@ async def api_v1_list_registrations(
 
 
 @reg_router.post("/portal/registrations/{request_id}/review")
-async def api_v1_review_registration(
+def api_v1_review_registration(
     request_id: int,
     body: PortalApplicationReviewRequest,
     ledger_id: Optional[int] = Query(default=None, gt=0),

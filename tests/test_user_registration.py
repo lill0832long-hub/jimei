@@ -322,19 +322,25 @@ class Migration0002Tests(unittest.TestCase):
             conn.close()
 
             r = run_upgrade(db_path=db)
-            self.assertEqual(r["applied"], ["0001_customer_backend_p1_p2", "0002_user_registration_and_sms"])
-            self.assertEqual(get_current_revision(db_path=db), "0002_user_registration_and_sms")
+            self.assertEqual(
+                r["applied"],
+                ["0001_customer_backend_p1_p2", "0002_user_registration_and_sms", "0003_perf_indexes"],
+            )
+            self.assertEqual(get_current_revision(db_path=db), "0003_perf_indexes")
 
-            # 回滚 0002 -> 回到 0001
+            # 回滚 0003 -> 0002 -> 0001
+            rd3 = run_downgrade(db_path=db)
+            self.assertEqual(rd3["downgraded"], "0003_perf_indexes")
+            self.assertEqual(rd3["current"], "0002_user_registration_and_sms")
             rd = run_downgrade(db_path=db)
             self.assertEqual(rd["downgraded"], "0002_user_registration_and_sms")
             self.assertEqual(rd["current"], "0001_customer_backend_p1_p2")
             self.assertIn("portal_invites", rd["dropped_tables"])
             self.assertEqual(get_current_revision(db_path=db), "0001_customer_backend_p1_p2")
 
-            # 再次升级 -> 仅应用 0002
+            # 再次升级 -> 应用 0002 与 0003
             r2 = run_upgrade(db_path=db)
-            self.assertEqual(r2["applied"], ["0002_user_registration_and_sms"])
+            self.assertEqual(r2["applied"], ["0002_user_registration_and_sms", "0003_perf_indexes"])
 
         ddl = dump_postgres_ddl()
         for tbl in ("sms_verification_codes", "portal_invites", "portal_registration_requests"):

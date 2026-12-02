@@ -107,9 +107,10 @@ def render_trial_balance():
                     table_html += '</tr></thead>'
                     table_html += '<tbody>'
 
+                    import html as _html
                     for b in cat_items:
-                        code = b.get("account_code", "")
-                        name = b.get("account_name", "")
+                        code = _html.escape(str(b.get("account_code", "")), quote=True)
+                        name = _html.escape(str(b.get("account_name", "")), quote=True)
                         opening = float(b.get("opening_balance", 0) if b.get("opening_balance") is not None else 0)
                         debit = float(b.get("period_debit", 0) if b.get("period_debit") is not None else 0)
                         credit = float(b.get("period_credit", 0) if b.get("period_credit") is not None else 0)

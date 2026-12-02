@@ -172,7 +172,11 @@ class StorageService:
         os.makedirs(target_dir, exist_ok=True)
 
         abs_path = os.path.abspath(os.path.join(target_dir, unique_name))
-        if not abs_path.startswith(root):
+        try:
+            in_root = os.path.commonpath([root, abs_path]) == root
+        except ValueError:
+            in_root = False
+        if not in_root:
             raise ValueError("非法存储路径")
 
         with open(abs_path, "wb") as fh:
@@ -193,7 +197,11 @@ class StorageService:
             return None
         root = _upload_root()
         candidate = os.path.abspath(os.path.join(root, stored_path))
-        if not candidate.startswith(root) or not os.path.isfile(candidate):
+        try:
+            in_root = os.path.commonpath([root, candidate]) == root
+        except ValueError:
+            in_root = False
+        if not in_root or not os.path.isfile(candidate):
             return None
         return candidate
 

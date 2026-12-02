@@ -112,6 +112,7 @@ class AccountRepository(BaseRepository):
 
     async def get_avg_amount(self, ledger_id: int, account_code: str, months: int = 3):
         """获取某科目最近 N 个月的平均发生金额"""
+        months_int = max(1, min(120, int(months)))
         async with get_db() as session:
             stmt = select(
                 func.avg(JournalEntry.debit + JournalEntry.credit).label("avg_amount")
@@ -121,7 +122,7 @@ class AccountRepository(BaseRepository):
                 JournalEntry.ledger_id == ledger_id,
                 JournalEntry.account_code == account_code,
                 Voucher.status == "posted",
-                Voucher.date >= text(f"date('now', '-{months} months')"),
+                Voucher.date >= text(f"date('now', '-{months_int} months')"),
             )
             result = await session.execute(stmt)
             row = result.fetchone()

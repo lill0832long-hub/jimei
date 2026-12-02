@@ -6,7 +6,7 @@ from app.models.voucher_workflow import VoucherWorkflow
 from app.models.voucher_template import VoucherTemplate
 from app.models.scheduled_voucher import ScheduledVoucher
 from app.models.invoice import InvoiceVoucher
-from app.models.base import get_db
+from app.models.base import get_db, get_write_db
 from .base import BaseRepository
 
 
@@ -60,7 +60,7 @@ class VoucherRepository(BaseRepository):
 
     async def create_with_entries(self, ledger_id: int, date: str, description: str, entries: list, status: str = "draft", voucher_no: str = None):
         """Create a voucher with its journal entries in one transaction."""
-        async with get_db() as session:
+        async with get_write_db() as session:
             # Generate voucher number if not provided
             if not voucher_no:
                 voucher_no = await self._generate_voucher_no(session, ledger_id, date)

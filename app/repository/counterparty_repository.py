@@ -6,7 +6,7 @@ from sqlalchemy import and_, func, or_, select
 
 from app.models.account import Account
 from app.models.auxiliary import AuxiliaryCategory, VoucherEntryAuxiliary
-from app.models.base import get_db
+from app.models.base import get_db, get_write_db
 from app.models.counterparty import ArApBill, ArApSettlement, Counterparty
 from app.models.voucher import JournalEntry, Voucher
 from app.repository.base import BaseRepository
@@ -484,7 +484,7 @@ class ArApRepository(BaseRepository):
             raise ValueError("单据金额必须大于 0")
         b_date = _parse_iso_date(data.get("bill_date"), "业务日期")
 
-        async with get_db() as session:
+        async with get_write_db() as session:
             cp = (
                 await session.execute(
                     select(Counterparty).where(
@@ -537,7 +537,7 @@ class ArApRepository(BaseRepository):
         direct_post: bool = False,
         user_id: Optional[int] = None,
     ) -> dict:
-        async with get_db() as session:
+        async with get_write_db() as session:
             bill = (
                 await session.execute(
                     select(ArApBill).where(and_(ArApBill.ledger_id == ledger_id, ArApBill.id == bill_id))
@@ -648,7 +648,7 @@ class ArApRepository(BaseRepository):
             raise ValueError("核销金额必须大于 0")
         idem = str(idempotency_key).strip() if idempotency_key else None
 
-        async with get_db() as session:
+        async with get_write_db() as session:
             # 幂等防重：同一 idempotency_key 直接返回已创建记录
             if idem:
                 dup_stl = (

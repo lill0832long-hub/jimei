@@ -16,4 +16,5 @@ class OpeningBalance(Base):
     __table_args__ = (
         UniqueConstraint("ledger_id", "account_code", "year", "month"),
         Index("idx_ob_ledger", "ledger_id"),
+        Index("idx_ob_ledger_year_code_month", "ledger_id", "year", "account_code", "month"),
     )

@@ -14,6 +14,7 @@ class ClosingEntry(Base, CreatedAtMixin):
     __table_args__ = (
         Index("idx_closing_ledger", "ledger_id"),
         Index("idx_closing_period", "period"),
+        Index("idx_closing_ledger_period", "ledger_id", "period"),
     )
     close_type = Column(Text, nullable=False)
     voucher_id = Column(Integer)

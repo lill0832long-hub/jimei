@@ -32,11 +32,28 @@ _COLUMN_MIGRATIONS = {
 }
 
 
+_INDEX_MIGRATIONS = [
+    ("documents", "idx_documents_ledger_status", ("ledger_id", "review_status"), "CREATE INDEX IF NOT EXISTS idx_documents_ledger_status ON documents(ledger_id, review_status)"),
+    ("documents", "idx_documents_ledger_cp", ("ledger_id", "counterparty_id"), "CREATE INDEX IF NOT EXISTS idx_documents_ledger_cp ON documents(ledger_id, counterparty_id)"),
+    ("bank_statements", "idx_bank_stmt_acct_match", ("bank_account_id", "is_matched", "statement_date"), "CREATE INDEX IF NOT EXISTS idx_bank_stmt_acct_match ON bank_statements(bank_account_id, is_matched, statement_date)"),
+    ("invoices", "idx_invoices_ledger_no", ("ledger_id", "invoice_no"), "CREATE INDEX IF NOT EXISTS idx_invoices_ledger_no ON invoices(ledger_id, invoice_no)"),
+    ("invoices", "idx_invoices_ledger_type", ("ledger_id", "invoice_type"), "CREATE INDEX IF NOT EXISTS idx_invoices_ledger_type ON invoices(ledger_id, invoice_type)"),
+    ("auxiliary_categories", "idx_aux_ledger_type_name", ("ledger_id", "aux_type", "name"), "CREATE INDEX IF NOT EXISTS idx_aux_ledger_type_name ON auxiliary_categories(ledger_id, aux_type, name)"),
+    ("closing_entries", "idx_closing_ledger_period", ("ledger_id", "period"), "CREATE INDEX IF NOT EXISTS idx_closing_ledger_period ON closing_entries(ledger_id, period)"),
+    ("bank_accounts", "idx_bank_acct_ledger_active", ("ledger_id", "is_active"), "CREATE INDEX IF NOT EXISTS idx_bank_acct_ledger_active ON bank_accounts(ledger_id, is_active)"),
+    ("portal_messages", "idx_portal_msg_ticket_id", ("ticket_id", "id"), "CREATE INDEX IF NOT EXISTS idx_portal_msg_ticket_id ON portal_messages(ticket_id, id)"),
+    ("opening_balances", "idx_ob_ledger_year_code_month", ("ledger_id", "year", "account_code", "month"), "CREATE INDEX IF NOT EXISTS idx_ob_ledger_year_code_month ON opening_balances(ledger_id, year, account_code, month)"),
+    ("fixed_assets", "idx_fixed_assets_ledger_code", ("ledger_id", "asset_code"), "CREATE INDEX IF NOT EXISTS idx_fixed_assets_ledger_code ON fixed_assets(ledger_id, asset_code)"),
+    ("fixed_assets", "idx_fixed_assets_ledger_status", ("ledger_id", "status"), "CREATE INDEX IF NOT EXISTS idx_fixed_assets_ledger_status ON fixed_assets(ledger_id, status)"),
+]
+
+
 async def _ensure_schema_async(db_path: Optional[str] = None) -> dict:
     # 导入全部模型确保 Base.metadata 完整注册
     import app.models  # noqa: F401
 
     added_columns: list[str] = []
+    added_indexes: list[str] = []
     temp_engine = None
     target_engine = default_engine
     if db_path:
@@ -65,11 +82,28 @@ async def _ensure_schema_async(db_path: Optional[str] = None) -> dict:
                                 text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}")
                             )
                             added_columns.append(f"{table_name}.{col_name}")
+
+                tbl_rows = await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
+                existing_tables = {row[0] for row in tbl_rows.fetchall()}
+                idx_rows = await conn.execute(text("SELECT name FROM sqlite_master WHERE type='index'"))
+                existing_indexes = {row[0] for row in idx_rows.fetchall()}
+                cols_cache: dict[str, set[str]] = {}
+                for tbl_name, idx_name, req_cols, ddl in _INDEX_MIGRATIONS:
+                    if tbl_name not in existing_tables or idx_name in existing_indexes:
+                        continue
+                    if tbl_name not in cols_cache:
+                        c_res = await conn.execute(text(f"PRAGMA table_info({tbl_name})"))
+                        cols_cache[tbl_name] = {row[1] for row in c_res.fetchall()}
+                    if not set(req_cols).issubset(cols_cache[tbl_name]):
+                        continue
+                    logger.info("Creating perf index %s on %s", idx_name, tbl_name)
+                    await conn.execute(text(ddl))
+                    added_indexes.append(idx_name)
     finally:
         if temp_engine is not None:
             await temp_engine.dispose()
 
-    return {"added_columns": added_columns}
+    return {"added_columns": added_columns, "added_indexes": added_indexes}
 
 
 def ensure_customer_backend_schema(db_path: Optional[str] = None) -> dict:

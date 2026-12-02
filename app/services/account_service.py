@@ -123,6 +123,10 @@ class AccountService:
         return to_dict(run_async(_bank_repo.get_by_ledger(ledger_id)))
 
     @staticmethod
+    def get_bank_account(bank_id):
+        return to_dict(run_async(_bank_repo.get_by_id(int(bank_id))))
+
+    @staticmethod
     def get_cash_report(ledger_id, start_date=None, end_date=None):
         return run_async(_bank_repo.get_cash_report(
             ledger_id,

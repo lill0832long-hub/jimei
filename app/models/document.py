@@ -29,4 +29,6 @@ class Document(Base, CreatedAtMixin):
 
     __table_args__ = (
         Index("idx_document_ledger", "ledger_id"),
+        Index("idx_documents_ledger_status", "ledger_id", "review_status"),
+        Index("idx_documents_ledger_cp", "ledger_id", "counterparty_id"),
     )

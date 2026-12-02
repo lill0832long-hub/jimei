@@ -86,15 +86,16 @@ def render_journal_form(detail=None):
         init_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
 
     _acct_opts_base = '<option value="">— 选择科目 —</option>' + ''.join(
-        f'<option value="{c}">{html_mod.escape(disp)}</option>'
+        f'<option value="{html_mod.escape(str(c), quote=True)}">{html_mod.escape(disp)}</option>'
         for c, disp in acct_opts_list
     )
 
     def _acct_options_html(selected_code=""):
         if selected_code:
+            safe_sel = html_mod.escape(str(selected_code), quote=True)
             return _acct_opts_base.replace(
-                f'value="{selected_code}"',
-                f'value="{selected_code}" selected'
+                f'value="{safe_sel}"',
+                f'value="{safe_sel}" selected'
             )
         return _acct_opts_base
 

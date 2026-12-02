@@ -16,6 +16,8 @@ class Invoice(Base, TimestampMixin):
     __table_args__ = (
         Index("idx_invoice_ledger", "ledger_id"),
         Index("idx_invoice_status", "status"),
+        Index("idx_invoices_ledger_no", "ledger_id", "invoice_no"),
+        Index("idx_invoices_ledger_type", "ledger_id", "invoice_type"),
         UniqueConstraint("ledger_id", "invoice_no", name="uq_invoice_ledger_no"),
     )
     invoice_date = Column(Text)

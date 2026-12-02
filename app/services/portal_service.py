@@ -52,14 +52,20 @@ class PortalService:
 
     @staticmethod
     def toggle_account(ledger_id: int, user_id: int, is_active: bool) -> dict:
-        return run_async(_portal_repo.toggle_portal_account(ledger_id, user_id, is_active))
+        res = run_async(_portal_repo.toggle_portal_account(ledger_id, user_id, is_active))
+        from app.security import invalidate_user_auth_cache
+        invalidate_user_auth_cache(user_id)
+        return res
 
     @staticmethod
     def reset_account_password(ledger_id: int, user_id: int, new_password: str) -> dict:
         if not new_password or len(str(new_password)) < 6:
             raise ValueError("新密码长度不能少于 6 位")
         pwd_hash = AuthService.hash_password(str(new_password))
-        return run_async(_portal_repo.reset_portal_password(ledger_id, user_id, pwd_hash))
+        res = run_async(_portal_repo.reset_portal_password(ledger_id, user_id, pwd_hash))
+        from app.security import invalidate_user_auth_cache
+        invalidate_user_auth_cache(user_id)
+        return res
 
     @staticmethod
     def change_own_password(user_id: int, old_password: str, new_password: str) -> dict:
@@ -76,6 +82,8 @@ class PortalService:
             raise ValueError("当前原密码不正确")
         new_hash = AuthService.hash_password(str(new_password))
         run_async(_portal_repo.update_user_password_hash(int(user_id), new_hash))
+        from app.security import invalidate_user_auth_cache
+        invalidate_user_auth_cache(user_id)
         return {"id": rec["id"], "username": rec["username"], "changed": True}
 
     # ── 票据自助上传与审核 ──
@@ -184,64 +192,14 @@ class PortalService:
         today = date.today()
         yr = int(year or today.year)
         mn = int(month or today.month)
-        counters = run_async(_portal_repo.get_portal_counters(ledger_id, counterparty_id=counterparty_id))
-        ledger = LedgerService.get_by_id(ledger_id) or {"id": ledger_id, "name": ""}
-
-        # 绑定了具体往来单位的外部客户：仅暴露该往来单位专属账单/传票/工单数据，绝不泄漏企业内部经营利润
-        if counterparty_id is not None:
-            return {
-                "mode": "counterparty",
-                "ledger_name": ledger.get("name", ""),
-                "company_name": ledger.get("company", "") or ledger.get("name", ""),
-                "period": f"{yr}-{mn:02d}",
-                "counterparty": counters["counterparty"],
-                "bills": counters["bills"],
-                "documents": counters["documents"],
-                "tickets": counters["tickets"],
-                "briefing": None,
-            }
-
-        # 未绑定具体往来单位的企业老板（代账客户视角）：展示该账套的月度经营与纳税预估简报
-        revenue = 0.0
-        expense = 0.0
-        net_profit = 0.0
-        cash_balance = 0.0
-        est_vat_payable = 0.0
-        try:
-            inc = ReportService.get_income_statement(ledger_id, yr, mn) or {}
-            revenue = round(float(inc.get("total_revenue", 0) or 0), 2)
-            expense = round(float(inc.get("total_expense", 0) or 0), 2)
-            net_profit = round(float(inc.get("net_profit", revenue - expense) or 0), 2)
-        except Exception:
-            pass
-        try:
-            kpi = ReportService.get_dashboard_kpi(ledger_id, yr, mn) or {}
-            cash_balance = round(float(kpi.get("bank_balance", 0) or 0) + float(kpi.get("cash_balance", 0) or 0), 2)
-        except Exception:
-            pass
-        try:
-            vat = TaxService.calculate_vat(ledger_id, yr, mn) or {}
-            est_vat_payable = round(float(vat.get("vat_payable", vat.get("payable", 0)) or 0), 2)
-        except Exception:
-            pass
-
-        return {
-            "mode": "enterprise",
-            "ledger_name": ledger.get("name", ""),
-            "company_name": ledger.get("company", "") or ledger.get("name", ""),
-            "period": f"{yr}-{mn:02d}",
-            "counterparty": None,
-            "bills": counters["bills"],
-            "documents": counters["documents"],
-            "tickets": counters["tickets"],
-            "briefing": {
-                "revenue": revenue,
-                "expense": expense,
-                "net_profit": net_profit,
-                "cash_balance": cash_balance,
-                "est_vat_payable": est_vat_payable,
-            },
-        }
+        return run_async(
+            _portal_repo.get_summary_consolidated(
+                ledger_id=ledger_id,
+                counterparty_id=counterparty_id,
+                year=yr,
+                month=mn,
+            )
+        )
 
     # ── 在线账单与对账单签认 ──
 
@@ -583,12 +541,7 @@ class PortalService:
     @staticmethod
     def get_accountant_notifications(ledger_id: int) -> dict:
         snap = run_async(_portal_repo.get_notification_snapshot(ledger_id))
-        over_credit_cnt = 0
-        try:
-            aging = ArApService.get_aging_report(ledger_id, bill_type="receivable")
-            over_credit_cnt = int((aging.get("summary") or {}).get("over_credit_count") or 0)
-        except Exception:
-            pass
+        over_credit_cnt = int(snap.get("over_credit_count") or 0)
 
         items = []
         if snap["pending_docs_count"] > 0:

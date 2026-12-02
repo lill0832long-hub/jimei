@@ -1,13 +1,19 @@
 """API 路由注册 — 安全加固版"""
+import inspect
 import os
 import time
 import logging
 import functools
 import json
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from app.security import enforce_ledger_access, extract_api_user, is_secure_request
+from app.security import (
+    enforce_ledger_access,
+    extract_api_user_async,
+    is_secure_request,
+    require_api_user,
+)
 from app.services.fixed_asset_service import FixedAssetService
 from app.services.account_service import AccountService
 from app.services.ledger_service import LedgerService
@@ -15,41 +21,53 @@ from app.services.voucher_service import VoucherService
 
 logger = logging.getLogger(__name__)
 DEBUG = os.getenv("DEBUG", "false").lower() == "true"
+_MAX_ANNOTATION_BYTES = 256 * 1024  # 256 KB 标注 JSON 上限
 
 
 # ── 统一错误处理装饰器 ──
 
-def api_error_handler(func):
-    """API 错误处理装饰器
+def _handle_api_exception(func_name: str, exc: Exception) -> JSONResponse:
+    if isinstance(exc, HTTPException):
+        return JSONResponse({"success": False, "error": exc.detail}, status_code=exc.status_code)
+    if isinstance(exc, ValueError):
+        logger.warning(f"Validation error in {func_name}: {exc}")
+        msg = str(exc) if DEBUG else "输入数据无效"
+        return JSONResponse({"success": False, "error": msg}, status_code=400)
+    if isinstance(exc, KeyError):
+        logger.warning(f"Missing field in {func_name}: {exc}")
+        msg = f"缺少必填字段: {exc}" if DEBUG else "缺少必填字段"
+        return JSONResponse({"success": False, "error": msg}, status_code=400)
+    if isinstance(exc, PermissionError):
+        logger.warning(f"Permission denied in {func_name}: {exc}")
+        msg = str(exc) if DEBUG else "权限不足"
+        return JSONResponse({"success": False, "error": msg}, status_code=403)
+    if isinstance(exc, FileNotFoundError):
+        logger.warning(f"Not found in {func_name}: {exc}")
+        msg = str(exc) if DEBUG else "请求的资源不存在"
+        return JSONResponse({"success": False, "error": msg}, status_code=404)
+    logger.error(f"Unexpected error in {func_name}: {exc}", exc_info=True)
+    msg = str(exc) if DEBUG else "服务器内部错误，请稍后重试"
+    return JSONResponse({"success": False, "error": msg}, status_code=500)
 
-    生产环境：返回友好提示，不暴露内部信息
-    开发环境：返回详细错误信息（通过 DEBUG 环境变量控制）
-    """
+
+def api_error_handler(func):
+    """API 错误处理装饰器（同时兼容 sync def 与 async def，避免阻塞事件循环）"""
+    if inspect.iscoroutinefunction(func):
+        @functools.wraps(func)
+        async def async_wrapper(*args, **kwargs):
+            try:
+                return await func(*args, **kwargs)
+            except Exception as e:
+                return _handle_api_exception(func.__name__, e)
+        return async_wrapper
+
     @functools.wraps(func)
-    async def wrapper(*args, **kwargs):
+    def sync_wrapper(*args, **kwargs):
         try:
-            return await func(*args, **kwargs)
-        except ValueError as e:
-            logger.warning(f"Validation error in {func.__name__}: {e}")
-            msg = str(e) if DEBUG else "输入数据无效"
-            return JSONResponse({"success": False, "error": msg}, status_code=400)
-        except KeyError as e:
-            logger.warning(f"Missing field in {func.__name__}: {e}")
-            msg = f"缺少必填字段: {e}" if DEBUG else "缺少必填字段"
-            return JSONResponse({"success": False, "error": msg}, status_code=400)
-        except PermissionError as e:
-            logger.warning(f"Permission denied in {func.__name__}: {e}")
-            msg = str(e) if DEBUG else "权限不足"
-            return JSONResponse({"success": False, "error": msg}, status_code=403)
-        except FileNotFoundError as e:
-            logger.warning(f"Not found in {func.__name__}: {e}")
-            msg = str(e) if DEBUG else "请求的资源不存在"
-            return JSONResponse({"success": False, "error": msg}, status_code=404)
+            return func(*args, **kwargs)
         except Exception as e:
-            logger.error(f"Unexpected error in {func.__name__}: {e}", exc_info=True)
-            msg = str(e) if DEBUG else "服务器内部错误，请稍后重试"
-            return JSONResponse({"success": False, "error": msg}, status_code=500)
-    return wrapper
+            return _handle_api_exception(func.__name__, e)
+    return sync_wrapper
 
 
 # ── 输入验证辅助函数 ──
@@ -129,7 +147,7 @@ def register_routes(app):
 
         if path.startswith("/api/v3/"):
             try:
-                user = extract_api_user(request)
+                user = await extract_api_user_async(request)
                 raw_lid = request.query_params.get("ledger_id")
                 q_ledger_id = None
                 if raw_lid not in (None, ""):
@@ -162,51 +180,56 @@ def register_routes(app):
         return response
 
     # ═══════════════════════════
-    #  GET 路由
+    #  GET 路由（sync def 自动派发线程池，不阻塞 Uvicorn 事件循环）
     # ═══════════════════════════
+
+    def _enforce_obj_ledger(request: Request, obj_ledger_id) -> None:
+        user = getattr(request.state, "user", None)
+        if user and obj_ledger_id is not None:
+            enforce_ledger_access(user, int(obj_ledger_id), allow_portal=False)
 
     @app.get("/api/v3/fa/list")
     @api_error_handler
-    async def api_v3_fa_list(ledger_id: int, status: str = None):
+    def api_v3_fa_list(ledger_id: int, status: str = None):
         assets = FixedAssetService.get_all(ledger_id, status=status)
         return {"success": True, "data": assets, "count": len(assets)}
 
     @app.get("/api/v3/fa/{asset_id}")
     @api_error_handler
-    async def api_v3_fa_detail(asset_id: int, request: Request):
+    def api_v3_fa_detail(asset_id: int, request: Request):
         a = FixedAssetService.get_by_id(asset_id)
         if not a:
             raise FileNotFoundError("固定资产不存在")
-        user = getattr(request.state, "user", None)
-        if user and isinstance(a, dict) and a.get("ledger_id") is not None:
-            try:
-                enforce_ledger_access(user, int(a["ledger_id"]), allow_portal=False)
-            except HTTPException as exc:
-                raise PermissionError(exc.detail)
+        if isinstance(a, dict):
+            _enforce_obj_ledger(request, a.get("ledger_id"))
         return {"success": True, "data": a}
 
     @app.get("/api/v3/bank/list")
     @api_error_handler
-    async def api_v3_bank_list(ledger_id: int):
+    def api_v3_bank_list(ledger_id: int):
         return {"success": True, "data": AccountService.get_bank_accounts(ledger_id)}
 
     @app.get("/api/v3/bank/{bank_id}/reconciliation")
     @api_error_handler
-    async def api_v3_bank_reconciliation(bank_id: int, period: str = None):
+    def api_v3_bank_reconciliation(bank_id: int, request: Request, period: str = None):
+        bank = AccountService.get_bank_account(bank_id)
+        if not bank:
+            raise FileNotFoundError("银行账户不存在")
+        _enforce_obj_ledger(request, bank.get("ledger_id"))
         yr, mn = None, None
         if period and "-" in period:
             parts = period.split("-", 1)
             yr, mn = int(parts[0]), int(parts[1])
-        return {"success": True, "data": AccountService.get_bank_reconciliation(None, bank_id, yr, mn)}
+        return {"success": True, "data": AccountService.get_bank_reconciliation(bank.get("ledger_id"), bank_id, yr, mn)}
 
     @app.get("/api/v3/aux/list")
     @api_error_handler
-    async def api_v3_aux_list(ledger_id: int, aux_type: str = None):
+    def api_v3_aux_list(ledger_id: int, aux_type: str = None):
         return {"success": True, "data": AccountService.get_auxiliaries(ledger_id, category=aux_type)}
 
     @app.get("/api/v3/period/status")
     @api_error_handler
-    async def api_v3_period_status(ledger_id: int, year: int, month: int):
+    def api_v3_period_status(ledger_id: int, year: int, month: int):
         period = LedgerService.get_period_status(ledger_id, year, month)
         return {"success": True, "data": {"status": period, "period": f"{year}-{month:02d}"}}
 
@@ -216,7 +239,7 @@ def register_routes(app):
 
     @app.post("/api/v3/fa/create")
     @api_error_handler
-    async def _fa_create(request: Request):
+    def _fa_create(request: Request):
         p = request.query_params
         # 输入验证
         ledger_id = _validate_positive_integer(p.get("ledger_id"), "ledger_id")
@@ -241,10 +264,14 @@ def register_routes(app):
 
     @app.post("/api/v3/fa/{asset_id}/depreciate")
     @api_error_handler
-    async def _fa_depreciate(request: Request):
+    def _fa_depreciate(request: Request):
         p = request.path_params
         q = request.query_params
         asset_id = _validate_positive_integer(p.get("asset_id"), "asset_id")
+        asset = FixedAssetService.get_by_id(asset_id)
+        if not asset:
+            raise FileNotFoundError("固定资产不存在")
+        _enforce_obj_ledger(request, asset.get("ledger_id") if isinstance(asset, dict) else getattr(asset, "ledger_id", None))
         year = _validate_positive_integer(q.get("year"), "year")
         month = _validate_positive_integer(q.get("month"), "month")
         if month < 1 or month > 12:
@@ -254,7 +281,7 @@ def register_routes(app):
 
     @app.post("/api/v3/fa/batch-depreciate")
     @api_error_handler
-    async def _fa_batch_dep(request: Request):
+    def _fa_batch_dep(request: Request):
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         year = _validate_positive_integer(q.get("year"), "year")
@@ -271,10 +298,14 @@ def register_routes(app):
 
     @app.post("/api/v3/fa/{asset_id}/dispose")
     @api_error_handler
-    async def _fa_dispose(request: Request):
+    def _fa_dispose(request: Request):
         p = request.path_params
         q = request.query_params
         asset_id = _validate_positive_integer(p.get("asset_id"), "asset_id")
+        asset = FixedAssetService.get_by_id(asset_id)
+        if not asset:
+            raise FileNotFoundError("资产不存在")
+        _enforce_obj_ledger(request, asset.get("ledger_id") if isinstance(asset, dict) else getattr(asset, "ledger_id", None))
         dispose_type = _validate_not_empty(q.get("dispose_type"), "dispose_type")
         if dispose_type not in ("sale", "scrap", "donation", "other"):
             raise ValueError("dispose_type 无效，必须为 sale/scrap/donation/other")
@@ -286,7 +317,7 @@ def register_routes(app):
 
     @app.post("/api/v3/bank/create")
     @api_error_handler
-    async def _bank_create(request: Request):
+    def _bank_create(request: Request):
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         account_no = _validate_account_no(q.get("account_no"))
@@ -309,15 +340,19 @@ def register_routes(app):
 
     @app.post("/api/v3/bank/{bank_id}/reconcile")
     @api_error_handler
-    async def _bank_reconcile(request: Request):
+    def _bank_reconcile(request: Request):
         p = request.path_params
         bank_id = _validate_positive_integer(p.get("bank_id"), "bank_id")
-        matched = AccountService.auto_match(None, bank_id)
+        bank = AccountService.get_bank_account(bank_id)
+        if not bank:
+            raise FileNotFoundError("银行账户不存在")
+        _enforce_obj_ledger(request, bank.get("ledger_id"))
+        matched = AccountService.auto_match(bank.get("ledger_id"), bank_id)
         return JSONResponse({"success": True, "matched": matched})
 
     @app.post("/api/v3/aux/create")
     @api_error_handler
-    async def _aux_create(request: Request):
+    def _aux_create(request: Request):
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         name = _validate_not_empty(q.get("name"), "name")
@@ -328,7 +363,7 @@ def register_routes(app):
 
     @app.post("/api/v3/period/close")
     @api_error_handler
-    async def _period_close(request: Request):
+    def _period_close(request: Request):
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         year = _validate_positive_integer(q.get("year"), "year")
@@ -340,7 +375,7 @@ def register_routes(app):
 
     @app.post("/api/v3/period/reverse")
     @api_error_handler
-    async def _period_reverse(request: Request):
+    def _period_reverse(request: Request):
         q = request.query_params
         ledger_id = _validate_positive_integer(q.get("ledger_id"), "ledger_id")
         year = _validate_positive_integer(q.get("year"), "year")
@@ -349,7 +384,7 @@ def register_routes(app):
         return JSONResponse({"success": True, "data": result})
 
     # ═══════════════════════════
-    #  标注 API（设计协作）
+    #  标注 API（设计协作 — 仅限已认证管理员读写）
     # ═══════════════════════════
 
     # 标注文件保存路径：优先用环境变量，否则用项目根目录下的 .claude/annotations/
@@ -365,12 +400,14 @@ def register_routes(app):
     os.makedirs(_ANNOTATIONS_DIR, exist_ok=True)
 
     def _annotation_file(page: str) -> str:
-        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in page)
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (page or ""))[:80] or "default"
         return os.path.join(_ANNOTATIONS_DIR, f"{safe}.json")
 
     @app.get("/api/v1/annotations/{page}")
-    async def api_get_annotations(page: str):
-        """读取页面标注"""
+    def api_get_annotations(page: str, user: dict = Depends(require_api_user)):
+        """读取页面标注（仅管理员可访问）"""
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="仅管理员可访问设计标注")
         f = _annotation_file(page)
         if os.path.exists(f):
             with open(f, "r", encoding="utf-8") as fh:
@@ -380,9 +417,17 @@ def register_routes(app):
         return JSONResponse({"success": True, "data": data})
 
     @app.post("/api/v1/annotations/{page}")
-    async def api_save_annotations(page: str, request: Request):
-        """保存页面标注"""
-        body = await request.json()
+    async def api_save_annotations(page: str, request: Request, user: dict = Depends(require_api_user)):
+        """保存页面标注（仅管理员可写入，限制体积 <= 256KB）"""
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="仅管理员可保存设计标注")
+        raw = await request.body()
+        if len(raw) > _MAX_ANNOTATION_BYTES:
+            raise HTTPException(status_code=413, detail="标注内容超出 256KB 大小上限")
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise HTTPException(status_code=400, detail="标注请求体须为合法 JSON")
         f = _annotation_file(page)
         with open(f, "w", encoding="utf-8") as fh:
             json.dump(body, fh, ensure_ascii=False, indent=2)

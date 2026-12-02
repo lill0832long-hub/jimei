@@ -1,4 +1,5 @@
 """报表 — 利润表"""
+import html as _html
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import refresh_main, format_amount, navigate, render_kpi_cards
@@ -109,8 +110,9 @@ def render_income_statement():
         name_style = f"{name_weight}{indent}{profit_color}"
         yoy_pct_class = r.get("yoy_pct_class", "yoy-flat")
 
+        safe_name = _html.escape(str(r.get("name", "")), quote=True)
         rows_html += f'''<tr class="{row_class}">
-            <td class="tb-td tb-td-name" style="{name_style}">{r["name"]}</td>
+            <td class="tb-td tb-td-name" style="{name_style}">{safe_name}</td>
             <td class="tb-td tb-td-num">{r["ytd"]}</td>
             <td class="tb-td tb-td-num">{r["month"]}</td>
             <td class="tb-td tb-td-num">{r["yoy"]}</td>
