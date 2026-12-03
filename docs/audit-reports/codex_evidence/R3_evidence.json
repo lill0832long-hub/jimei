@@ -1,0 +1,918 @@
+{
+  "schema_version": 1,
+  "audit": "Nivo V2.1 Codex Round 3",
+  "date_asia_shanghai": "2026-12-02",
+  "verdict": "BLOCK",
+  "findings_by_severity": {
+    "P0": 0,
+    "P1": 4,
+    "P2": 1
+  },
+  "scope": {
+    "source_root": "E:/ClaudeCode/my-project",
+    "input": "Current working tree, including uncommitted changes and untracked tests/test_codex_r2_remediation.py",
+    "tracked_runtime_and_repair_paths": 32,
+    "source_git_gstack_visibility_warning": true,
+    "round_3_reviewed_code_paths": [
+      "app.py",
+      "app/components/state.py",
+      "app/components/ui_helpers.py",
+      "app/pages/auth.py",
+      "app/pages/dashboard.py",
+      "app/pages/settings.py",
+      "app/repository/report_repository.py",
+      "app/repository/voucher_repository.py",
+      "app/routes.py",
+      "app/services/auth_service.py",
+      "app/services/fixed_asset_service.py",
+      "app/services/storage_service.py",
+      "app/services/voucher_service.py",
+      "database/connection.py"
+    ],
+    "python": "F:/tools/Python311/python.exe -B -W default",
+    "dependencies": [
+      "isolated_snapshot",
+      "E:/ClaudeCode/my-project/.pip-packages"
+    ],
+    "framework_versions": {
+      "nicegui": "3.13.0",
+      "fastapi": "0.137.0",
+      "starlette": "1.3.1",
+      "openpyxl": "3.1.5"
+    },
+    "source_db_access": "Shared read-only file stream for SHA-256 and size only",
+    "network_listener_for_audit": false,
+    "nicegui_ui_method": "Actual ASGI responses plus callbacks for controls registered in the resulting per-client context",
+    "production_positive_method": "Full app.py __main__, server configuration and ASGI lifespan exercised without TCP binding",
+    "vault_note": "External vault read-only in this session",
+    "obsidian_checkpoint_saved": false,
+    "requests_to_existing_port_8090": 0
+  },
+  "source_integrity": {
+    "head_before": "651c56429b75b25d800f172e721f0b9a3bb4a15c",
+    "head_after": "651c56429b75b25d800f172e721f0b9a3bb4a15c",
+    "head_equal": true,
+    "status_before": [
+      " M .claude/settings.local.json",
+      " M app.py",
+      " M app/api_portal.py",
+      " M app/api_registration.py",
+      " M app/api_v1.py",
+      " M app/components/state.py",
+      " M app/components/ui_helpers.py",
+      " M app/models/base.py",
+      " M app/models/schema_upgrade.py",
+      " M app/pages/audit_log.py",
+      " M app/pages/auth.py",
+      " M app/pages/dashboard.py",
+      " M app/pages/import_export.py",
+      " M app/pages/settings.py",
+      " M app/repository/counterparty_repository.py",
+      " M app/repository/fixed_asset_repository.py",
+      " M app/repository/ledger_repository.py",
+      " M app/repository/portal_repository.py",
+      " M app/repository/report_repository.py",
+      " M app/repository/voucher_repository.py",
+      " M app/routes.py",
+      " M app/security.py",
+      " M app/services/auth_service.py",
+      " M app/services/counterparty_service.py",
+      " M app/services/fixed_asset_service.py",
+      " M app/services/registration_service.py",
+      " M app/services/sms_service.py",
+      " M app/services/storage_service.py",
+      " M app/services/voucher_service.py",
+      " M database/connection.py",
+      " M deploy/.env.production.example",
+      " M deploy/nginx.conf",
+      " M memory/daily/daily-log.md",
+      " M migrations/versions/0003_perf_indexes.py",
+      "?? AGENTS.md",
+      "?? tests/test_codex_r2_remediation.py"
+    ],
+    "status_after": [
+      " M .claude/settings.local.json",
+      " M app.py",
+      " M app/api_portal.py",
+      " M app/api_registration.py",
+      " M app/api_v1.py",
+      " M app/components/state.py",
+      " M app/components/ui_helpers.py",
+      " M app/models/base.py",
+      " M app/models/schema_upgrade.py",
+      " M app/pages/audit_log.py",
+      " M app/pages/auth.py",
+      " M app/pages/dashboard.py",
+      " M app/pages/import_export.py",
+      " M app/pages/settings.py",
+      " M app/repository/counterparty_repository.py",
+      " M app/repository/fixed_asset_repository.py",
+      " M app/repository/ledger_repository.py",
+      " M app/repository/portal_repository.py",
+      " M app/repository/report_repository.py",
+      " M app/repository/voucher_repository.py",
+      " M app/routes.py",
+      " M app/security.py",
+      " M app/services/auth_service.py",
+      " M app/services/counterparty_service.py",
+      " M app/services/fixed_asset_service.py",
+      " M app/services/registration_service.py",
+      " M app/services/sms_service.py",
+      " M app/services/storage_service.py",
+      " M app/services/voucher_service.py",
+      " M database/connection.py",
+      " M deploy/.env.production.example",
+      " M deploy/nginx.conf",
+      " M memory/daily/daily-log.md",
+      " M migrations/versions/0003_perf_indexes.py",
+      "?? AGENTS.md",
+      "?? tests/test_codex_r2_remediation.py"
+    ],
+    "status_exactly_equal": true,
+    "modified_tracked_before": 34,
+    "untracked_before": 2,
+    "manifest_entries": 212,
+    "different_snapshot_source_files": [],
+    "source_db_before": {
+      "bytes": 7692288,
+      "sha256": "0F7F80558F435A654F436EBFD62045E8BBB59ADAB2A6CE52D6A22C44D28101F5"
+    },
+    "source_db_after": {
+      "bytes": 7692288,
+      "sha256": "0F7F80558F435A654F436EBFD62045E8BBB59ADAB2A6CE52D6A22C44D28101F5"
+    },
+    "source_db_match": true,
+    "verified_at": "2026-12-02T21:08:25.9993204+08:00"
+  },
+  "suite_runner": {
+    "executed": 109,
+    "passed": 109,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "elapsed_seconds": 163.109,
+    "resource_warnings": 0,
+    "warning_categories": {},
+    "pass_by_module": {
+      "tests.test_accounting_audit_fixes": 6,
+      "tests.test_chart_analysis": 11,
+      "tests.test_codex_r2_remediation": 15,
+      "tests.test_cross_form_burnin": 12,
+      "tests.test_customer_backend": 10,
+      "tests.test_finance_summaries": 5,
+      "tests.test_form_logic_and_merges": 7,
+      "tests.test_invoice_service": 11,
+      "tests.test_portal_phase2": 11,
+      "tests.test_production_hardening": 5,
+      "tests.test_security_p0_fixes": 11,
+      "tests.test_user_registration": 5
+    },
+    "remediation_passed": [
+      "test_01_p0_settings_audit_rbac_and_admin_elevation_blocked",
+      "test_02_p1_income_statement_no_double_counting_5xxx",
+      "test_03_p1_voucher_concurrent_post_and_reverse_atomic_cas",
+      "test_04_p1_nonfinite_amounts_rejected",
+      "test_05_p1_unbound_ledger_fail_closed_and_v3_write_permissions",
+      "test_06_p1_atomic_refresh_rotation_and_invite_sms_quota",
+      "test_07_p1_production_defaults_and_xff_anti_spoof",
+      "test_08_p2_magic_bytes_early_413_and_xlsx_formula_escape",
+      "test_09_p2_explain_query_plan_no_residual_scans_or_temp_btrees",
+      "test_10_r3_global_account_write_restricted_to_global_admin",
+      "test_11_r3_unbound_user_nicegui_ledger_isolation",
+      "test_12_r3_income_statement_multilevel_descendants",
+      "test_13_r3_fixed_asset_upper_bound_and_voucher_overflow_guard",
+      "test_14_r3_production_empty_db_app_startup_fails_fast",
+      "test_15_r3_pre_multipart_streaming_413_and_strict_xlsx_ooxml"
+    ],
+    "failing_tests": [],
+    "reported_unittest_seconds": 162.972,
+    "exit_code": 0
+  },
+  "standalone_test_json_file": {
+    "executed": 5,
+    "passed": 5,
+    "failed": 0,
+    "errors": 0,
+    "resource_warnings": 0,
+    "exit_code": 0
+  },
+  "independent_checks": {
+    "ui": {
+      "admin_home_http": 200,
+      "admin_visible_ledgers": 3,
+      "fixture_ledger_count": 3,
+      "unbound": {
+        "/": {
+          "http": 200,
+          "ledger_name_occurrences": 0,
+          "unbound_hint": true
+        },
+        "/?page=reports_center": {
+          "http": 200,
+          "ledger_name_occurrences": 0,
+          "unbound_hint": true
+        },
+        "/?page=journal": {
+          "http": 200,
+          "ledger_name_occurrences": 0,
+          "unbound_hint": true
+        },
+        "/?page=settings": {
+          "http": 200,
+          "ledger_name_occurrences": 0,
+          "unbound_hint": true
+        }
+      },
+      "bound_http": 200,
+      "bound_own_visible": true,
+      "bound_other_visible": 0,
+      "tenant_settings_http": 200,
+      "tenant_add_button": false,
+      "tenant_readonly_hint": true,
+      "tenant_attempt_new_account_rows": 0,
+      "tenant_attempt_visible_in_other_ledger": false,
+      "admin_settings_http": 200,
+      "admin_add_button": true,
+      "admin_attempt_new_account_rows": 1,
+      "admin_shared_account_visible_in_other_ledger": true,
+      "resource_warnings": 0
+    },
+    "report": {
+      "triple_small": {
+        "trial_balance": [
+          0,
+          15,
+          -15
+        ],
+        "dashboard": [
+          0,
+          15,
+          -15
+        ],
+        "owner_briefing": [
+          0,
+          15,
+          -15
+        ],
+        "income_statement": [
+          0,
+          15,
+          -15
+        ],
+        "income_ytd": [
+          0,
+          15,
+          -15
+        ],
+        "trial_balance_debit_credit": [
+          15,
+          15
+        ],
+        "management_row": 15,
+        "expense_leaf_levels": [
+          3
+        ],
+        "operating_revenue_leaf_levels": []
+      },
+      "triple_enterprise": {
+        "trial_balance": [
+          0,
+          15,
+          -15
+        ],
+        "dashboard": [
+          0,
+          15,
+          -15
+        ],
+        "owner_briefing": [
+          0,
+          15,
+          -15
+        ],
+        "income_statement": [
+          0,
+          15,
+          -15
+        ],
+        "income_ytd": [
+          0,
+          15,
+          -15
+        ],
+        "trial_balance_debit_credit": [
+          15,
+          15
+        ],
+        "management_row": 15,
+        "expense_leaf_levels": [
+          3
+        ],
+        "operating_revenue_leaf_levels": []
+      },
+      "deeper": {
+        "trial_balance": [
+          120.5,
+          35,
+          85.5
+        ],
+        "dashboard": [
+          120.5,
+          35,
+          85.5
+        ],
+        "owner_briefing": [
+          120.5,
+          35,
+          85.5
+        ],
+        "income_statement": [
+          120.5,
+          35,
+          85.5
+        ],
+        "income_ytd": [
+          120.5,
+          35,
+          85.5
+        ],
+        "trial_balance_debit_credit": [
+          155.5,
+          155.5
+        ],
+        "management_row": 35,
+        "expense_leaf_levels": [
+          4,
+          3,
+          4
+        ],
+        "operating_revenue_leaf_levels": [
+          3
+        ]
+      },
+      "cycle": {
+        "trial_balance": [
+          120.5,
+          35,
+          85.5
+        ],
+        "dashboard": [
+          120.5,
+          35,
+          85.5
+        ],
+        "owner_briefing": [
+          120.5,
+          35,
+          85.5
+        ],
+        "income_statement": [
+          120.5,
+          35,
+          85.5
+        ],
+        "income_ytd": [
+          120.5,
+          35,
+          85.5
+        ],
+        "trial_balance_debit_credit": [
+          155.5,
+          155.5
+        ],
+        "management_row": 35,
+        "expense_leaf_levels": [
+          4,
+          3,
+          4
+        ],
+        "operating_revenue_leaf_levels": [
+          3
+        ]
+      },
+      "cycle_same_totals": true,
+      "nonoperating_leaf_net_current_month": 18,
+      "nonoperating_leaf_net_trial_balance": 18,
+      "investment_row": 13.25,
+      "independent_expense_groups": {
+        "trial_balance": [
+          0,
+          30,
+          -30
+        ],
+        "dashboard": [
+          0,
+          30,
+          -30
+        ],
+        "owner_briefing": [
+          0,
+          30,
+          -30
+        ],
+        "income_statement": [
+          0,
+          30,
+          -30
+        ],
+        "income_ytd": [
+          0,
+          45,
+          -27
+        ],
+        "trial_balance_debit_credit": [
+          30,
+          30
+        ],
+        "management_row": 23,
+        "expense_leaf_levels": [
+          3
+        ],
+        "operating_revenue_leaf_levels": []
+      },
+      "intersecting_expense_groups": {
+        "trial_balance": [
+          0,
+          30,
+          -30
+        ],
+        "dashboard": [
+          0,
+          30,
+          -30
+        ],
+        "owner_briefing": [
+          0,
+          30,
+          -30
+        ],
+        "income_statement": [
+          0,
+          37,
+          -37
+        ],
+        "income_ytd": [
+          0,
+          52,
+          -34
+        ],
+        "trial_balance_debit_credit": [
+          30,
+          30
+        ],
+        "management_row": 30,
+        "expense_leaf_levels": [
+          3
+        ],
+        "operating_revenue_leaf_levels": []
+      },
+      "resource_warnings": 0
+    },
+    "monetary": {
+      "create_http": {
+        "1000000000001": 400,
+        "1e100": 400,
+        "1e308": 400
+      },
+      "rejected_create_row_delta": {
+        "fixed_assets": 0,
+        "fa_changes": 0,
+        "vouchers": 0,
+        "journal_entries": 0,
+        "voucher_workflow": 0
+      },
+      "exact_limit_create_http": 200,
+      "exact_limit_asset": [
+        100000000000000,
+        "in_use"
+      ],
+      "dispose_http": 400,
+      "errors": {
+        "FixedAssetService.create": "ValueError",
+        "FixedAssetService.dispose": "ValueError",
+        "VoucherService.create": "ValueError",
+        "VoucherRepository.create_with_entries": "ValueError"
+      },
+      "invalid_dispose_and_direct_row_delta": {
+        "fixed_assets": 0,
+        "fa_changes": 0,
+        "vouchers": 0,
+        "journal_entries": 0,
+        "voucher_workflow": 0
+      },
+      "resource_warnings": 0
+    },
+    "upload": {
+      "xlsx_http": {
+        "ordinary_zip": 400,
+        "valid_openpyxl": 200,
+        "empty_required_xml_members": 200,
+        "member_count_2001": 400
+      },
+      "xlsx_document_row_delta": {
+        "ordinary_zip": 0,
+        "valid_openpyxl": 1,
+        "empty_required_xml_members": 1,
+        "member_count_2001": 0
+      },
+      "limits": {
+        "documents_content_length": {
+          "http": 413,
+          "offered_bytes": 12582912,
+          "actually_read_bytes": 0,
+          "receive_calls": 0,
+          "delivered_chunk_bytes": 32768,
+          "security_headers": {
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "SAMEORIGIN",
+            "referrer-policy": "strict-origin-when-cross-origin",
+            "strict-transport-security": "max-age=31536000; includeSubDomains"
+          },
+          "all_security_headers": true,
+          "multipart_spools_created": 0,
+          "multipart_spools_rolled": 0,
+          "multipart_spools_closed": 0
+        },
+        "documents_stream": {
+          "http": 413,
+          "offered_bytes": 12582912,
+          "actually_read_bytes": 10780672,
+          "receive_calls": 329,
+          "delivered_chunk_bytes": 32768,
+          "security_headers": {
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "SAMEORIGIN",
+            "referrer-policy": "strict-origin-when-cross-origin",
+            "strict-transport-security": "max-age=31536000; includeSubDomains"
+          },
+          "all_security_headers": true,
+          "multipart_spools_created": 1,
+          "multipart_spools_rolled": 1,
+          "multipart_spools_closed": 1
+        },
+        "ticket_upload_content_length": {
+          "http": 413,
+          "offered_bytes": 12582912,
+          "actually_read_bytes": 0,
+          "receive_calls": 0,
+          "delivered_chunk_bytes": 32768,
+          "security_headers": {
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "SAMEORIGIN",
+            "referrer-policy": "strict-origin-when-cross-origin",
+            "strict-transport-security": "max-age=31536000; includeSubDomains"
+          },
+          "all_security_headers": true,
+          "multipart_spools_created": 0,
+          "multipart_spools_rolled": 0,
+          "multipart_spools_closed": 0
+        },
+        "ticket_upload_stream": {
+          "http": 413,
+          "offered_bytes": 12582912,
+          "actually_read_bytes": 10780672,
+          "receive_calls": 329,
+          "delivered_chunk_bytes": 32768,
+          "security_headers": {
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "SAMEORIGIN",
+            "referrer-policy": "strict-origin-when-cross-origin",
+            "strict-transport-security": "max-age=31536000; includeSubDomains"
+          },
+          "all_security_headers": true,
+          "multipart_spools_created": 1,
+          "multipart_spools_rolled": 1,
+          "multipart_spools_closed": 1
+        },
+        "annotations_stream": {
+          "http": 413,
+          "offered_bytes": 12582912,
+          "actually_read_bytes": 270336,
+          "receive_calls": 33,
+          "delivered_chunk_bytes": 8192,
+          "security_headers": {
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "SAMEORIGIN",
+            "referrer-policy": "strict-origin-when-cross-origin",
+            "strict-transport-security": "max-age=31536000; includeSubDomains"
+          },
+          "all_security_headers": true,
+          "multipart_spools_created": 0,
+          "multipart_spools_rolled": 0,
+          "multipart_spools_closed": 0
+        },
+        "ticket_json_stream": {
+          "http": 413,
+          "offered_bytes": 12582912,
+          "actually_read_bytes": 10756096,
+          "receive_calls": 1313,
+          "delivered_chunk_bytes": 8192,
+          "security_headers": {
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "SAMEORIGIN",
+            "referrer-policy": "strict-origin-when-cross-origin",
+            "strict-transport-security": "max-age=31536000; includeSubDomains"
+          },
+          "all_security_headers": true,
+          "multipart_spools_created": 0,
+          "multipart_spools_rolled": 0,
+          "multipart_spools_closed": 0
+        }
+      },
+      "rejected_stream_write_delta": {
+        "documents": 0,
+        "portal_messages": 0,
+        "stored_files": 0
+      },
+      "resource_warnings": 0
+    },
+    "wizard_visibility": {
+      "bound": {
+        "http": 200,
+        "wizard_rendered": true
+      },
+      "tenant": {
+        "http": 200,
+        "wizard_rendered": true
+      },
+      "admin": {
+        "http": 200,
+        "wizard_rendered": true
+      },
+      "tenant_import": {
+        "has_manage_ledger": false,
+        "has_manage_global_accounts": false,
+        "new_ledger_rows": 1,
+        "new_shared_accounts_visible_in_other_ledger": 19
+      },
+      "resource_warnings": 0
+    },
+    "page_navigation": {
+      "journal": {
+        "initial_http": 200,
+        "initial_unbound_hint_without_fixture_data": true,
+        "initial_ledger_selected": false,
+        "ledger_selected_after_sidebar_click": true,
+        "selected_unassigned_ledger": true,
+        "synthetic_voucher_description_rendered": true,
+        "synthetic_report_amount_rendered": true
+      },
+      "reports_center": {
+        "initial_http": 200,
+        "initial_unbound_hint_without_fixture_data": true,
+        "initial_ledger_selected": false,
+        "ledger_selected_after_sidebar_click": true,
+        "selected_unassigned_ledger": true,
+        "synthetic_voucher_description_rendered": false,
+        "synthetic_report_amount_rendered": true
+      },
+      "resource_warnings": 0
+    }
+  },
+  "production_subprocesses": {
+    "missing_both_vars_same_path": {
+      "process_exit": 1,
+      "duration_seconds": 2.297,
+      "resource_warnings": 0,
+      "runtime_error": true,
+      "short_password_message": false,
+      "asgi_served": false,
+      "persisted_admins": 0
+    },
+    "short11_url_only": {
+      "process_exit": 1,
+      "duration_seconds": 2.234,
+      "resource_warnings": 0,
+      "runtime_error": true,
+      "short_password_message": true,
+      "asgi_served": false,
+      "persisted_admins": 0
+    },
+    "missing_path_only": {
+      "process_exit": 1,
+      "duration_seconds": 2.172,
+      "resource_warnings": 0,
+      "runtime_error": true,
+      "short_password_message": false,
+      "asgi_served": false,
+      "persisted_admins": 0
+    },
+    "valid12_url_only": {
+      "process_exit": 0,
+      "duration_seconds": 5.703,
+      "resource_warnings": 0,
+      "server_configuration_loaded": true,
+      "asgi_lifespan_completed": true,
+      "bootstrap_total_users": 1,
+      "bootstrap_active_admins": 1,
+      "admin_bcrypt_and_password_match": true,
+      "legacy_and_orm_same_db": true,
+      "orm_db_created": true,
+      "landing_http": 200,
+      "admin_login_http": 200
+    },
+    "valid12_both_vars_same_path": {
+      "process_exit": 0,
+      "duration_seconds": 5.578,
+      "resource_warnings": 0,
+      "server_configuration_loaded": true,
+      "asgi_lifespan_completed": true,
+      "bootstrap_total_users": 1,
+      "bootstrap_active_admins": 1,
+      "admin_bcrypt_and_password_match": true,
+      "legacy_and_orm_same_db": true,
+      "orm_db_created": true,
+      "landing_http": 200,
+      "admin_login_http": 200
+    },
+    "valid12_path_only": {
+      "process_exit": 0,
+      "duration_seconds": 5.406,
+      "resource_warnings": 0,
+      "server_configuration_loaded": true,
+      "asgi_lifespan_completed": true,
+      "bootstrap_total_users": 1,
+      "bootstrap_active_admins": 1,
+      "admin_bcrypt_and_password_match": true,
+      "legacy_and_orm_same_db": false,
+      "orm_db_created": true,
+      "landing_http": 200,
+      "admin_login_http": 401
+    }
+  },
+  "round_2_closed_regression_spot_checks": {
+    "atomic": {
+      "voucher_post": {
+        "PermissionError": 9,
+        "ok": 1
+      },
+      "voucher_reverse": {
+        "PermissionError": 9,
+        "ok": 1
+      },
+      "voucher_final_status": "reversed",
+      "voucher_workflow_logs": {
+        "post": 1,
+        "reverse": 1
+      },
+      "refresh_http": {
+        "200": 1,
+        "401": 9
+      },
+      "invite_claims": {
+        "PermissionError": 5,
+        "ok": 1
+      },
+      "invite_db_quota_and_status": [
+        1,
+        "used"
+      ],
+      "losing_invite_sms_still_usable": 5,
+      "same_sms_concurrent_consumes": {
+        "ValueError": 9,
+        "ok": 1
+      },
+      "resource_warnings": 0
+    },
+    "performance": {
+      "expected_index_count": 23,
+      "found_index_count": 23,
+      "missing_indexes": [],
+      "plans": {
+        "users": [
+          "SEARCH users USING INDEX idx_users_ledger_role_id (ledger_id=? AND role=?)"
+        ],
+        "fixed_asset_changes": [
+          "SEARCH fa_changes USING COVERING INDEX idx_fa_changes_asset_type (asset_id=? AND change_type=?)"
+        ],
+        "bills_by_ledger": [
+          "SEARCH ar_ap_bills USING COVERING INDEX idx_arap_bill_ledger_date_id (ledger_id=?)"
+        ],
+        "bills_by_counterparty": [
+          "SEARCH ar_ap_bills USING COVERING INDEX idx_arap_bill_ledger_cp_date_id (ledger_id=? AND counterparty_id=?)"
+        ],
+        "bills_by_type": [
+          "SEARCH ar_ap_bills USING COVERING INDEX idx_arap_bill_ledger_type_date_id (ledger_id=? AND bill_type=?)"
+        ],
+        "bill_settlements": [
+          "SEARCH ar_ap_settlements USING COVERING INDEX idx_arap_settlement_bill_date_id (bill_id=?)"
+        ],
+        "portal_tickets": [
+          "SEARCH portal_tickets USING COVERING INDEX idx_portal_ticket_ledger_id (ledger_id=?)"
+        ],
+        "portal_registration_requests": [
+          "SEARCH portal_registration_requests USING COVERING INDEX idx_portal_reg_ledger_id (ledger_id=?)"
+        ],
+        "credit_limit": [
+          "SEARCH ar_ap_bills USING COVERING INDEX idx_arap_bill_over_credit (ledger_id=? AND counterparty_id=? AND bill_type=? AND status=? AND remaining_amount_fen>?)"
+        ]
+      },
+      "no_table_scan_or_temp_btree": true,
+      "ticket_rows": 2400,
+      "bill_rows": 2400,
+      "results_per_operation": 25,
+      "same_result_ids": true,
+      "warm_read": {
+        "read_only": {
+          "samples": 36,
+          "median_ms": 10.132,
+          "p95_ms": 12.556,
+          "sql_commits": 0
+        },
+        "commit_control": {
+          "samples": 36,
+          "median_ms": 10.044,
+          "p95_ms": 13.169,
+          "sql_commits": 72
+        }
+      },
+      "schema_upgrade_idempotent": true,
+      "resource_warnings": 0
+    }
+  },
+  "findings": [
+    {
+      "id": "R3-F1",
+      "severity": "P1",
+      "round_2": "R2-P1-1",
+      "scope": "既有初始化写入口未纳入全局权限",
+      "paths": [
+        "app.py:154",
+        "app.py:159",
+        "app/pages/setup_wizard.py:220",
+        "app/repository/account_repository.py:56"
+      ],
+      "observation": "绑定企业管理员通过实际页面回调创建 1 个账套并写入 19 个可被其他账套读取的共享科目。"
+    },
+    {
+      "id": "R3-F2",
+      "severity": "P1",
+      "round_2": "R2-P1-2",
+      "scope": "已有站内重渲染入口未调用本轮账套守卫",
+      "paths": [
+        "app/components/ui_helpers.py:427",
+        "app/components/ui_helpers.py:970",
+        "app/pages/hubs.py:18",
+        "app/pages/reports_center.py:17"
+      ],
+      "observation": "未绑定查看者通过站内导航，看到未授权账套的合成凭证摘要和报表金额。"
+    },
+    {
+      "id": "R3-F3",
+      "severity": "P1",
+      "round_2": "R2-P1-3",
+      "scope": "递归汇总的跨报表分组去重缺口",
+      "paths": [
+        "app/repository/report_repository.py:940",
+        "app/repository/report_repository.py:1003",
+        "app/repository/report_repository.py:1049"
+      ],
+      "observation": "跨报表费用分组的已存父子结构使同一笔 7 元被计两次，利润表费用 37 元而试算平衡表和老板简报均为 30 元。"
+    },
+    {
+      "id": "R3-F4",
+      "severity": "P1",
+      "round_2": "R2-P1-5",
+      "scope": "本轮新增数据库路径选择在两个数据库层中不一致",
+      "paths": [
+        "database/connection.py:17",
+        "app/models/base.py:10",
+        "app/models/base.py:11",
+        "app.py:24"
+      ],
+      "observation": "生产空库仅设置 NIVO_DB_PATH 和有效引导密码时，原生 SQLite 库有 1 名管理员，ORM 读取另一库，首页 200，管理员登录 401。"
+    },
+    {
+      "id": "R3-F5",
+      "severity": "P2",
+      "round_2": "R2-P2-1",
+      "scope": "XLSX 结构检查只验证 ZIP 成员名称",
+      "paths": [
+        "app/services/storage_service.py:67",
+        "app/services/storage_service.py:75",
+        "app/services/storage_service.py:202",
+        "app/api_portal.py:302"
+      ],
+      "observation": "必要 XML 成员为空的普通 ZIP 仍获 HTTP 200 并写入 1 行文档。"
+    }
+  ],
+  "round_2_exit_status": {
+    "R2-P1-1": "PARTIAL",
+    "R2-P1-2": "PARTIAL",
+    "R2-P1-3": "PARTIAL",
+    "R2-P1-4": "PASS",
+    "R2-P1-5": "PARTIAL",
+    "R2-P2-1": "PARTIAL"
+  },
+  "round_1_exit_status": {
+    "P0": "PASS",
+    "P1-1": "PARTIAL",
+    "P1-2": "PASS",
+    "P1-3": "PASS",
+    "P1-4": "PARTIAL",
+    "P1-5": "PASS",
+    "P1-6": "PARTIAL",
+    "P2-1": "PARTIAL",
+    "P2-2": "PASS"
+  }
+}

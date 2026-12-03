@@ -1,0 +1,140 @@
+{
+  "runtime fresh": [
+    {
+      "added_columns": [],
+      "added_indexes": []
+    },
+    [
+      12,
+      0
+    ],
+    {
+      "added_columns": [],
+      "added_indexes": []
+    },
+    [
+      12,
+      0
+    ]
+  ],
+  "runtime legacy": [
+    {
+      "added_columns": [
+        "invoices.counterparty_id",
+        "documents.counterparty_id",
+        "documents.doc_category",
+        "documents.review_status",
+        "documents.uploaded_by",
+        "documents.linked_voucher_no",
+        "documents.client_note",
+        "documents.review_note",
+        "documents.reviewed_by",
+        "documents.reviewed_at"
+      ],
+      "added_indexes": [
+        "idx_documents_ledger_status",
+        "idx_documents_ledger_cp",
+        "idx_bank_stmt_acct_match",
+        "idx_invoices_ledger_no",
+        "idx_invoices_ledger_type",
+        "idx_aux_ledger_type_name",
+        "idx_closing_ledger_period",
+        "idx_bank_acct_ledger_active",
+        "idx_portal_msg_ticket_id",
+        "idx_ob_ledger_year_code_month",
+        "idx_fixed_assets_ledger_code",
+        "idx_fixed_assets_ledger_status"
+      ]
+    },
+    [
+      12,
+      9
+    ],
+    {
+      "added_columns": [],
+      "added_indexes": []
+    },
+    [
+      12,
+      9
+    ]
+  ],
+  "revision fresh": [
+    {
+      "revision": "0003_perf_indexes",
+      "added_columns": [],
+      "created_indexes": []
+    },
+    [
+      12,
+      0
+    ],
+    {
+      "revision": "0003_perf_indexes",
+      "added_columns": [],
+      "created_indexes": []
+    },
+    [
+      12,
+      0
+    ]
+  ],
+  "revision legacy": [
+    {
+      "revision": "0003_perf_indexes",
+      "added_columns": [],
+      "created_indexes": [
+        "idx_documents_ledger_status",
+        "idx_documents_ledger_cp",
+        "idx_bank_stmt_acct_match",
+        "idx_invoices_ledger_no",
+        "idx_invoices_ledger_type",
+        "idx_aux_ledger_type_name",
+        "idx_closing_ledger_period",
+        "idx_bank_acct_ledger_active",
+        "idx_portal_msg_ticket_id",
+        "idx_ob_ledger_year_code_month",
+        "idx_fixed_assets_ledger_code",
+        "idx_fixed_assets_ledger_status"
+      ]
+    },
+    [
+      12,
+      9
+    ],
+    {
+      "revision": "0003_perf_indexes",
+      "added_columns": [],
+      "created_indexes": []
+    },
+    [
+      12,
+      9
+    ]
+  ],
+  "transaction_probe": {
+    "UPDATE": [
+      20,
+      0.481,
+      0.719,
+      1.304,
+      1.45
+    ],
+    "COMMIT": [
+      10,
+      0.151,
+      2.139,
+      3.39,
+      3.703
+    ],
+    "ROLLBACK_driver": [
+      31,
+      0.137,
+      0.198,
+      0.238,
+      0.252
+    ],
+    "final_label": "durable"
+  },
+  "driver_rollback_note": "Pool also calls rollback on return"
+}

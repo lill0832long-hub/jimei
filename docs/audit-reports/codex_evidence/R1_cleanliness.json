@@ -1,0 +1,26 @@
+﻿{
+    "head":  "651c56429b75b25d800f172e721f0b9a3bb4a15c",
+    "status_exit":  0,
+    "before_status":  [
+                          " M .claude/settings.local.json",
+                          " M memory/daily/daily-log.md",
+                          "?? AGENTS.md"
+                      ],
+    "after_status":  [
+                         " M .claude/settings.local.json",
+                         " M memory/daily/daily-log.md",
+                         "?? AGENTS.md"
+                     ],
+    "status_same":  true,
+    "status_warnings":  [
+                            "warning: could not open directory \u0027.gstack/\u0027: Permission denied"
+                        ],
+    "before_bytes":  7692288,
+    "after_bytes":  7692288,
+    "before_sha256":  "0F7F80558F435A654F436EBFD62045E8BBB59ADAB2A6CE52D6A22C44D28101F5",
+    "after_sha256":  "0F7F80558F435A654F436EBFD62045E8BBB59ADAB2A6CE52D6A22C44D28101F5",
+    "last_write_time_utc":  "2026-11-30T06:09:52.4420097Z",
+    "remaining_sqlite_or_scripts":  [
+
+                                    ]
+}

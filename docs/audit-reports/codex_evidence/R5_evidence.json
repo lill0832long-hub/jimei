@@ -1,0 +1,683 @@
+{
+  "audit": "Nivo V2.1 Codex Round 5",
+  "date": "2026-12-02",
+  "time_zone": "Asia/Shanghai",
+  "verdict": "BLOCK",
+  "blocking_counts": {
+    "P0": 0,
+    "P1": 0,
+    "P2": 1
+  },
+  "blocking_item": {
+    "id": "R4-N3",
+    "file_line": "app/services/storage_service.py:89-94",
+    "cause": "Private ET.XMLParser.parser attribute is absent in CPython _elementtree.XMLParser.",
+    "compiled_runtime_tested": false,
+    "compiled_runtime_source": "Local CPython 3.11.15 source, Modules/_elementtree.c:4159-4176 and :4334-4383",
+    "python_fallback_source": "Local Python 3.11.9 Lib/xml/etree/ElementTree.py:1542 and :2095-2098",
+    "live_http_interface_probe": {
+      "portal_login_http": 200,
+      "cases": {
+        "unknown_workbook_encoding": {
+          "http": 500,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 5.2,
+          "parser_attribute_error": true
+        },
+        "utf16le_workbook_doctype": {
+          "http": 500,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 5.33,
+          "parser_attribute_error": true
+        },
+        "openpyxl_workbook": {
+          "http": 500,
+          "expected_http": 200,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            1,
+            1
+          ],
+          "elapsed_ms": 5.14,
+          "parser_attribute_error": true
+        }
+      },
+      "final_documents_files": [
+        1,
+        1
+      ],
+      "non_xlsx_control_http": 200
+    },
+    "live_http_interface_probe_is_simulated": true
+  },
+  "additional_nonblocking_findings": [
+    {
+      "file_line": "app/models/base.py:41",
+      "url_timeout_seconds": 25,
+      "sync_actual_ms": 25000,
+      "orm_actual_ms": 15000,
+      "legacy_constant_at_head": true,
+      "consequence": "Async SQLite lock wait does not follow the URL timeout."
+    }
+  ],
+  "runtime": {
+    "interpreter": "F:\\tools\\Python311\\python.exe",
+    "version": "3.11.9",
+    "arguments": [
+      "-B",
+      "-W",
+      "default"
+    ],
+    "inherited_warnings": "default",
+    "pythonpath": [
+      "audit-work/snapshot",
+      "E:\\ClaudeCode\\my-project\\.pip-packages"
+    ],
+    "http_transport": "real TCP HTTP via ephemeral 127.0.0.1 ports, Uvicorn and NiceGUI lifespan",
+    "requests_to_existing_port_8090": 0,
+    "pure_python_elementtree": true
+  },
+  "R4_N1": {
+    "status": "closed",
+    "triples": [
+      "revenue",
+      "expense",
+      "net_profit"
+    ],
+    "cases": {
+      "rooted_4_levels": {
+        "trial": [
+          60.0,
+          0,
+          60.0
+        ],
+        "briefing": [
+          60.0,
+          0.0,
+          60.0
+        ],
+        "income_statement": [
+          60.0,
+          0.0,
+          60.0
+        ],
+        "income_statement_ytd": {
+          "total_revenue_ytd": 60.0,
+          "total_expense_ytd": 0.0,
+          "net_profit_ytd": 60.0
+        },
+        "expected_revenue_item_occurrences_each": 1,
+        "elapsed_ms": 103.36
+      },
+      "rootless_cycle": {
+        "trial": [
+          60.0,
+          0,
+          60.0
+        ],
+        "briefing": [
+          60.0,
+          0.0,
+          60.0
+        ],
+        "income_statement": [
+          60.0,
+          0.0,
+          60.0
+        ],
+        "income_statement_ytd": {
+          "total_revenue_ytd": 60.0,
+          "total_expense_ytd": 0.0,
+          "net_profit_ytd": 60.0
+        },
+        "expected_revenue_item_occurrences_each": 1,
+        "elapsed_ms": 24.28
+      },
+      "missing_parent": {
+        "trial": [
+          60.0,
+          0,
+          60.0
+        ],
+        "briefing": [
+          60.0,
+          0.0,
+          60.0
+        ],
+        "income_statement": [
+          60.0,
+          0.0,
+          60.0
+        ],
+        "income_statement_ytd": {
+          "total_revenue_ytd": 60.0,
+          "total_expense_ytd": 0.0,
+          "net_profit_ytd": 60.0
+        },
+        "expected_revenue_item_occurrences_each": 1,
+        "elapsed_ms": 25.24
+      },
+      "inactive_parent": {
+        "trial": [
+          60.0,
+          0,
+          60.0
+        ],
+        "briefing": [
+          60.0,
+          0.0,
+          60.0
+        ],
+        "income_statement": [
+          60.0,
+          0.0,
+          60.0
+        ],
+        "income_statement_ytd": {
+          "total_revenue_ytd": 60.0,
+          "total_expense_ytd": 0.0,
+          "net_profit_ytd": 60.0
+        },
+        "expected_revenue_item_occurrences_each": 1,
+        "elapsed_ms": 24.15
+      },
+      "cross_group_expense": {
+        "trial": [
+          0,
+          30.0,
+          -30.0
+        ],
+        "briefing": [
+          0.0,
+          30.0,
+          -30.0
+        ],
+        "income_statement": [
+          0.0,
+          30.0,
+          -30.0
+        ],
+        "income_statement_ytd": {
+          "total_revenue_ytd": 0.0,
+          "total_expense_ytd": 30.0,
+          "net_profit_ytd": -30.0
+        },
+        "expected_revenue_item_occurrences_each": null,
+        "elapsed_ms": 24.32
+      },
+      "cross_group_expense_cycle": {
+        "trial": [
+          0,
+          30.0,
+          -30.0
+        ],
+        "briefing": [
+          0.0,
+          30.0,
+          -30.0
+        ],
+        "income_statement": [
+          0.0,
+          30.0,
+          -30.0
+        ],
+        "income_statement_ytd": {
+          "total_revenue_ytd": 0.0,
+          "total_expense_ytd": 30.0,
+          "net_profit_ytd": -30.0
+        },
+        "expected_revenue_item_occurrences_each": null,
+        "elapsed_ms": 25.2
+      },
+      "four_level_expense": {
+        "trial": [
+          0,
+          16.0,
+          -16.0
+        ],
+        "briefing": [
+          0.0,
+          16.0,
+          -16.0
+        ],
+        "income_statement": [
+          0.0,
+          16.0,
+          -16.0
+        ],
+        "income_statement_ytd": {
+          "total_revenue_ytd": 0.0,
+          "total_expense_ytd": 16.0,
+          "net_profit_ytd": -16.0
+        },
+        "expected_revenue_item_occurrences_each": null,
+        "elapsed_ms": 23.38
+      },
+      "four_level_expense_cycle": {
+        "trial": [
+          0,
+          16.0,
+          -16.0
+        ],
+        "briefing": [
+          0.0,
+          16.0,
+          -16.0
+        ],
+        "income_statement": [
+          0.0,
+          16.0,
+          -16.0
+        ],
+        "income_statement_ytd": {
+          "total_revenue_ytd": 0.0,
+          "total_expense_ytd": 16.0,
+          "net_profit_ytd": -16.0
+        },
+        "expected_revenue_item_occurrences_each": null,
+        "elapsed_ms": 22.76
+      }
+    }
+  },
+  "R4_N2": {
+    "status": "original bootstrap fault closed",
+    "query_url": {
+      "same_declared_path": true,
+      "query_removed": true,
+      "matches_intended_file": true,
+      "expected_file_created": true,
+      "file_count": 1,
+      "parsed_timeout_seconds": 25.0,
+      "orm_resolved_timeout_seconds": 25.0,
+      "sync_busy_timeout_ms": 25000,
+      "orm_busy_timeout_ms": 15000,
+      "direct_auth_admin": true,
+      "startup_seconds": 3.839,
+      "http_login": 200,
+      "listen_port": 60804
+    },
+    "nivo_db_path_only": {
+      "same_declared_path": true,
+      "query_removed": true,
+      "matches_intended_file": true,
+      "expected_file_created": true,
+      "file_count": 1,
+      "parsed_timeout_seconds": 30.0,
+      "orm_resolved_timeout_seconds": 30.0,
+      "sync_busy_timeout_ms": 30000,
+      "orm_busy_timeout_ms": 15000,
+      "direct_auth_admin": true,
+      "startup_seconds": 4.027,
+      "http_login": 200,
+      "listen_port": 63776
+    },
+    "password_missing": {
+      "failed_fast": true,
+      "exception": "RuntimeError",
+      "elapsed_seconds": 1.676,
+      "exception_mentions_required_password": true,
+      "http_listener_started": false
+    },
+    "normal_http_graceful_shutdown": true
+  },
+  "R4_N3": {
+    "status": "blocked on XMLParser compatibility",
+    "requested_runtime_http": {
+      "portal_login_http": 200,
+      "cases": {
+        "unknown_workbook_encoding": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 14.92,
+          "parser_attribute_error": false
+        },
+        "utf16le_workbook_doctype": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 8.27,
+          "parser_attribute_error": false
+        },
+        "utf16be_second_sheet_entity_decl": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 8.42,
+          "parser_attribute_error": false
+        },
+        "utf8_chartsheet_doctype": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 5.45,
+          "parser_attribute_error": false
+        },
+        "unknown_second_sheet_encoding": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 7.08,
+          "parser_attribute_error": false
+        },
+        "empty_required_xml": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 5.97,
+          "parser_attribute_error": false
+        },
+        "malformed_workbook": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 5.35,
+          "parser_attribute_error": false
+        },
+        "malformed_second_worksheet": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 6.82,
+          "parser_attribute_error": false
+        },
+        "no_sheet_part": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 5.42,
+          "parser_attribute_error": false
+        },
+        "no_sheet_declaration": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 5.94,
+          "parser_attribute_error": false
+        },
+        "ordinary_zip": {
+          "http": 400,
+          "expected_http": 400,
+          "rows_delta": 0,
+          "files_delta": 0,
+          "expected_delta": [
+            0,
+            0
+          ],
+          "elapsed_ms": 5.8,
+          "parser_attribute_error": false
+        },
+        "legal_utf16_workbook": {
+          "http": 200,
+          "expected_http": 200,
+          "rows_delta": 1,
+          "files_delta": 1,
+          "expected_delta": [
+            1,
+            1
+          ],
+          "elapsed_ms": 17.75,
+          "parser_attribute_error": false
+        },
+        "benign_first_valid_second": {
+          "http": 200,
+          "expected_http": 200,
+          "rows_delta": 1,
+          "files_delta": 1,
+          "expected_delta": [
+            1,
+            1
+          ],
+          "elapsed_ms": 12.89,
+          "parser_attribute_error": false
+        },
+        "chartsheet_only": {
+          "http": 200,
+          "expected_http": 200,
+          "rows_delta": 1,
+          "files_delta": 1,
+          "expected_delta": [
+            1,
+            1
+          ],
+          "elapsed_ms": 14.7,
+          "parser_attribute_error": false
+        },
+        "openpyxl_workbook": {
+          "http": 200,
+          "expected_http": 200,
+          "rows_delta": 1,
+          "files_delta": 1,
+          "expected_delta": [
+            1,
+            1
+          ],
+          "elapsed_ms": 15.28,
+          "parser_attribute_error": false
+        }
+      },
+      "final_documents_files": [
+        4,
+        4
+      ]
+    }
+  },
+  "round_1": {
+    "P0": "closed",
+    "P1-1": "closed",
+    "P1-2": "closed",
+    "P1-3": "closed",
+    "P1-4": "closed",
+    "P1-5": "closed",
+    "P1-6": "closed for original scope",
+    "P2-1": "blocked on XLSX compatibility",
+    "P2-2": "closed for query plan scope, C20/C40 latency not rebenchmarked"
+  },
+  "regression": {
+    "unittest": {
+      "passed": 117,
+      "ran": 117,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 166.501,
+      "modules": {
+        "tests.test_accounting_audit_fixes": 6,
+        "tests.test_chart_analysis": 11,
+        "tests.test_codex_r2_remediation": 23,
+        "tests.test_cross_form_burnin": 12,
+        "tests.test_customer_backend": 10,
+        "tests.test_finance_summaries": 5,
+        "tests.test_form_logic_and_merges": 7,
+        "tests.test_invoice_service": 11,
+        "tests.test_portal_phase2": 11,
+        "tests.test_production_hardening": 5,
+        "tests.test_security_p0_fixes": 11,
+        "tests.test_user_registration": 5
+      },
+      "targeted_tests_passed": [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+        "09",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22",
+        "23"
+      ]
+    },
+    "json_file": {
+      "passed": 5,
+      "ran": 5,
+      "exit_code": 0
+    },
+    "resource_warnings": 0,
+    "warning_counts_by_capture": {
+      "suite-final.out": 0,
+      "suite-final.err": 0,
+      "suite.out": 0,
+      "suite.err": 0,
+      "query.out": 0,
+      "query.err": 0,
+      "path.out": 0,
+      "path.err": 0,
+      "missing.out": 0,
+      "missing.err": 0,
+      "parser-contract.out": 0,
+      "parser-contract.err": 0,
+      "json.out": 0,
+      "json.err": 0,
+      "children.out": 0,
+      "children.err": 0
+    },
+    "subprocess_stdout_stderr_recheck": {
+      "ran": 3,
+      "ok": true,
+      "captured_children": [
+        {
+          "exit_code": 0,
+          "resource_warnings": 0
+        },
+        {
+          "exit_code": 1,
+          "resource_warnings": 0
+        },
+        {
+          "exit_code": 0,
+          "resource_warnings": 0
+        },
+        {
+          "exit_code": 0,
+          "resource_warnings": 0
+        }
+      ]
+    },
+    "first_synthetic_fixture_run": {
+      "passed": 116,
+      "ran": 117,
+      "failure_count": 1,
+      "seconds": 172.364,
+      "cause": "Synthetic closing voucher alone moved bank balance by 100; corrected synthetic fixture and reran unmodified tests."
+    }
+  },
+  "source_integrity": {
+    "source_repo": "E:\\ClaudeCode\\my-project",
+    "head_before": "651c56429b75b25d800f172e721f0b9a3bb4a15c",
+    "head_after": "651c56429b75b25d800f172e721f0b9a3bb4a15c",
+    "git_status_cmd": "git --no-optional-locks status --short",
+    "git_status_before_lines": 39,
+    "git_status_after_lines": 39,
+    "git_status_same": true,
+    "git_status_before_sha256": "d87c1791c9916ba0ae48380119c52bddb83bd9e9e83e92883af0231e0e322d88",
+    "git_status_after_sha256": "d87c1791c9916ba0ae48380119c52bddb83bd9e9e83e92883af0231e0e322d88",
+    "inaccessible_gstack_before": true,
+    "inaccessible_gstack_after": true,
+    "snapshot_count": 226,
+    "snapshot_initial_hash_mismatch": 0,
+    "source_files_changed": 0,
+    "db_file": "finance_v2.db",
+    "db_shared_read_only": true,
+    "db_before": {
+      "bytes": 7692288,
+      "sha256": "0f7f80558f435a654f436ebfd62045e8bbb59adab2a6ce52d6a22c44d28101f5",
+      "bytes_after_read": 7692288
+    },
+    "db_after": {
+      "bytes": 7692288,
+      "sha256": "0f7f80558f435a654f436ebfd62045e8bbb59adab2a6ce52d6a22c44d28101f5",
+      "bytes_after_read": 7692288
+    },
+    "db_same": true
+  },
+  "reviewed_file_sha256": {
+    "app/repository/report_repository.py": "d613bc839a6e96f521eacf2f6887bc1a146a60d24982f6a01efafa69771f6d0c",
+    "database/connection.py": "d4499a3cc2d6400a319a747cff4f859693eb86882214b3969d07d7f3f82fe058",
+    "app/models/base.py": "d37cf81eca1887bb2013af00b76a3723431bd37c4163295d3278efda03eab6ee",
+    "app/services/storage_service.py": "262119cb6c92e73dc5514d62f57b22123d2e68eba6fe4eeb4c01d4bd78cbda5a",
+    "tests/test_codex_r2_remediation.py": "9f20f46f25e4ea5ab3685975309ff1c3d69e29d101f2fa04369d50e962fbf2cc"
+  },
+  "delivery": {
+    "temporary_snapshot_and_probes_removed_after_report_generation": true,
+    "obsidian_checkpoint_written": false,
+    "agentchatbus_written": false,
+    "external_write_constraint": "Workspace-only write permission."
+  }
+}

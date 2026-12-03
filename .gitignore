@@ -89,3 +89,5 @@ test_*.py
 # ── 其他 ──
 ReadTemp/
 karpathy_2026/
+.gstack/
+.kilo/

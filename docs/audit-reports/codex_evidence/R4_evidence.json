@@ -1,0 +1,510 @@
+{
+  "审计": "Nivo V2.1 Codex Round 4",
+  "日期": "2026-12-02",
+  "时区": "Asia/Shanghai",
+  "结论": "VERDICT: BLOCK",
+  "阻断项计数": {
+    "P0": 0,
+    "P1": 2,
+    "P2": 1
+  },
+  "范围": {
+    "运行环境": {
+      "python": "3.11.9",
+      "sqlite": "3.45.1",
+      "nicegui": "3.13.0",
+      "openpyxl": "3.1.5",
+      "python_flags": [
+        "-B",
+        "-W",
+        "default"
+      ]
+    },
+    "方法": "复制当前工作树并逐文件核对 SHA-256。独立合成 SQLite 夹具，真实 NiceGUI ASGI 路由、同一 NiceGUI Client 和独立生产配置子进程。",
+    "历史编号来源": "用户提供的历史范围及 tests/test_codex_r2_remediation.py test_01–test_09",
+    "环境观察": "NiceGUI ASGI 记录进程池不可用警告，页面和 API 实测完成。"
+  },
+  "全量回归": {
+    "unittest": {
+      "exit_code": 0,
+      "ran": 114,
+      "passed": 114,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 183.328,
+      "modules": {
+        "tests.test_accounting_audit_fixes": 6,
+        "tests.test_chart_analysis": 11,
+        "tests.test_codex_r2_remediation": 20,
+        "tests.test_cross_form_burnin": 12,
+        "tests.test_customer_backend": 10,
+        "tests.test_finance_summaries": 5,
+        "tests.test_form_logic_and_merges": 7,
+        "tests.test_invoice_service": 11,
+        "tests.test_portal_phase2": 11,
+        "tests.test_production_hardening": 5,
+        "tests.test_security_p0_fixes": 11,
+        "tests.test_user_registration": 5
+      }
+    },
+    "json_file": {
+      "exit_code": 0,
+      "ran": 5,
+      "passed": 5
+    },
+    "ResourceWarning": 0,
+    "专项回归": {
+      "test_01–test_09": "通过",
+      "test_10–test_15": "通过",
+      "test_16–test_20": "通过"
+    },
+    "合成夹具修正": "两个预运行各出现一个预置数据断言失败。补齐营业收入科目分类及营业外收入 ¥5,000 后完整重跑。"
+  },
+  "Round_3_独立实测": {
+    "R3-F1": {
+      "判定": "关闭",
+      "角色": {
+        "tenant_admin": {
+          "entry_http": 200,
+          "entry_page": "dashboard",
+          "entry_wizard_content": false,
+          "entry_notice": null,
+          "navigation_notice": "无权访问",
+          "guard_allowed": false
+        },
+        "viewer": {
+          "entry_http": 200,
+          "entry_page": "dashboard",
+          "entry_wizard_content": false,
+          "entry_notice": null,
+          "navigation_notice": "无权访问",
+          "guard_allowed": false
+        },
+        "admin": {
+          "entry_http": 200,
+          "entry_page": "setup_wizard",
+          "entry_wizard_content": true,
+          "entry_notice": null,
+          "navigation_notice": null,
+          "guard_allowed": true
+        }
+      },
+      "前后增量": {
+        "账套": 0,
+        "公共科目": 0,
+        "期初余额": 0
+      }
+    },
+    "R3-F2": {
+      "判定": "关闭",
+      "同一NiceGUI_Client": true,
+      "步骤": [
+        {
+          "step": "/",
+          "selected_ledger_id": null,
+          "matches": {
+            "voucher": 0,
+            "ledger": 0,
+            "amount": 0
+          },
+          "notice": "未绑定账套"
+        },
+        {
+          "step": "journal",
+          "selected_ledger_id": null,
+          "matches": {
+            "voucher": 0,
+            "ledger": 0,
+            "amount": 0
+          },
+          "notice": "未绑定账套"
+        },
+        {
+          "step": "reports_center",
+          "selected_ledger_id": null,
+          "matches": {
+            "voucher": 0,
+            "ledger": 0,
+            "amount": 0
+          },
+          "notice": "未绑定账套"
+        },
+        {
+          "step": "dashboard",
+          "selected_ledger_id": null,
+          "matches": {
+            "voucher": 0,
+            "ledger": 0,
+            "amount": 0
+          },
+          "notice": "未绑定账套"
+        },
+        {
+          "step": "settings",
+          "selected_ledger_id": null,
+          "matches": {
+            "voucher": 0,
+            "ledger": 0,
+            "amount": 0
+          },
+          "notice": "无权访问"
+        },
+        {
+          "step": "setup_wizard",
+          "selected_ledger_id": null,
+          "matches": {
+            "voucher": 0,
+            "ledger": 0,
+            "amount": 0
+          },
+          "notice": "无权访问"
+        },
+        {
+          "step": "general_ledger",
+          "selected_ledger_id": null,
+          "matches": {
+            "voucher": 0,
+            "ledger": 0,
+            "amount": 0
+          },
+          "notice": "未绑定账套"
+        },
+        {
+          "step": "refresh_main",
+          "selected_ledger_id": null,
+          "matches": {
+            "voucher": 0,
+            "ledger": 0,
+            "amount": 0
+          },
+          "notice": "未绑定账套"
+        }
+      ]
+    },
+    "R3-F3": {
+      "判定": "指定费用用例通过，收入环未关闭",
+      "费用与净利润": {
+        "cross": {
+          "trial_balance": [
+            30,
+            -30
+          ],
+          "owner_brief": [
+            30,
+            -30
+          ],
+          "income_statement": [
+            30,
+            -30
+          ],
+          "statement_lines": {
+            "销售费用": 30,
+            "管理费用": 0
+          },
+          "selected_depths": {}
+        },
+        "deep": {
+          "trial_balance": [
+            16,
+            -16
+          ],
+          "owner_brief": [
+            16,
+            -16
+          ],
+          "income_statement": [
+            16,
+            -16
+          ],
+          "statement_lines": {
+            "销售费用": 16,
+            "管理费用": 0
+          },
+          "selected_depths": {
+            "560201": 3,
+            "56020101": 4
+          }
+        },
+        "cycle": {
+          "trial_balance": [
+            16,
+            -16
+          ],
+          "owner_brief": [
+            16,
+            -16
+          ],
+          "income_statement": [
+            16,
+            -16
+          ],
+          "statement_lines": {
+            "销售费用": 16,
+            "管理费用": 0
+          },
+          "selected_depths": {
+            "560201": 3,
+            "56020101": 4
+          }
+        },
+        "cycle_seconds": 0.1301
+      },
+      "收入与净利润": {
+        "before_cycle": {
+          "trial_balance": [
+            60,
+            60
+          ],
+          "owner_brief": [
+            60,
+            60
+          ],
+          "income_statement": [
+            60,
+            60
+          ]
+        },
+        "after_cycle": {
+          "trial_balance": [
+            60,
+            60
+          ],
+          "owner_brief": [
+            60,
+            60
+          ],
+          "income_statement": [
+            0,
+            0
+          ]
+        },
+        "cycle_seconds": 0.0331
+      }
+    },
+    "R3-F4": {
+      "判定": "单变量用例通过，URL 参数未关闭",
+      "SQLite_路径验证": [
+        {
+          "configured_paths_same": true,
+          "orm_url_path_same": true,
+          "absolute": true,
+          "basename": "production_positive.db"
+        },
+        {
+          "configured_paths_same": true,
+          "orm_url_path_same": true,
+          "absolute": true,
+          "basename": "priority.db"
+        },
+        {
+          "configured_paths_same": true,
+          "orm_url_path_same": true,
+          "absolute": true,
+          "basename": "finance_v2.db"
+        }
+      ],
+      "启动子进程": [
+        {
+          "mode": "strong",
+          "api_http": 200,
+          "service_authenticated": true,
+          "seconds": 2.8842,
+          "temporary_file_created": true,
+          "database_url_environment_present": false
+        },
+        {
+          "mode": "missing",
+          "exception": "RuntimeError",
+          "seconds": 1.0245,
+          "startup_rejected": true
+        },
+        {
+          "mode": "short",
+          "exception": "RuntimeError",
+          "seconds": 0.9715,
+          "startup_rejected": true
+        }
+      ],
+      "退出码": [
+        0,
+        19,
+        19
+      ],
+      "URL_查询参数": {
+        "mode": "url_options",
+        "api_http": 401,
+        "service_authenticated": false,
+        "declared_paths_equal": true,
+        "sync_effective_paths_equal": false,
+        "orm_effective_file_created": true,
+        "sync_path_keeps_query": true
+      }
+    },
+    "R3-F5": {
+      "判定": "指定样本通过，严格 XML 校验未关闭",
+      "真实文档上传": {
+        "empty_parts": {
+          "status": 400,
+          "rows_added": 0,
+          "files_added": 0
+        },
+        "malformed_workbook": {
+          "status": 400,
+          "rows_added": 0,
+          "files_added": 0
+        },
+        "inert_dtd_declaration": {
+          "status": 400,
+          "rows_added": 0,
+          "files_added": 0
+        },
+        "missing_sheet": {
+          "status": 400,
+          "rows_added": 0,
+          "files_added": 0
+        },
+        "malformed_sheet": {
+          "status": 400,
+          "rows_added": 0,
+          "files_added": 0
+        },
+        "plain_zip": {
+          "status": 400,
+          "rows_added": 0,
+          "files_added": 0
+        },
+        "openpyxl": {
+          "status": 200,
+          "rows_added": 1,
+          "files_added": 1
+        }
+      },
+      "编码边界": {
+        "valid_utf16_no_dtd": {
+          "status": 200,
+          "rows_added": 1,
+          "files_added": 1
+        },
+        "unsupported_xml_encoding": {
+          "status": 404,
+          "rows_added": 0,
+          "files_added": 0
+        }
+      }
+    }
+  },
+  "Round_1_闭环": {
+    "P0": "原范围关闭",
+    "P1-1": "原场景通过，R4-N1 阻断完整签认",
+    "P1-2": "关闭",
+    "P1-3": "关闭",
+    "P1-4": "关闭",
+    "P1-5": "关闭",
+    "P1-6": "原场景通过，R4-N2 阻断完整签认",
+    "P2-1": "基础控制通过，R4-N3 阻断完整签认",
+    "P2-2": "关闭，8 条目标查询通过 EXPLAIN QUERY PLAN 断言"
+  },
+  "阻断项": [
+    {
+      "id": "R4-N1",
+      "severity": "P1",
+      "related": "R3-F3",
+      "path": "app/repository/report_repository.py:902",
+      "依据": "实测营业收入环导致利润表收入和净利润由各 60 降至各 0，其余两表保持各 60。"
+    },
+    {
+      "id": "R4-N2",
+      "severity": "P1",
+      "related": "R3-F4",
+      "path": [
+        "database/connection.py:17",
+        "app/models/base.py:14"
+      ],
+      "依据": "实测带合法 timeout 参数的 SQLite URL 同步引导失败，异步端单独建库，API 401，直接认证失败。"
+    },
+    {
+      "id": "R4-N3",
+      "severity": "P2",
+      "related": "R3-F5",
+      "path": [
+        "app/services/storage_service.py:77",
+        "app/services/storage_service.py:123",
+        "app/api_portal.py:162"
+      ],
+      "依据": "未知编码实测 404；有效无 DTD 的 UTF-16 实测 200。静态审查发现跨编码 DTD 禁令未在解析层实现，且只解析排序后的首个工作表候选。"
+    }
+  ],
+  "流式_413": {
+    "实测": {
+      "documents_declared": {
+        "status": 413,
+        "bytes_read": 0,
+        "bytes_available": 12583061,
+        "content_length": true,
+        "nosniff": true,
+        "sameorigin": true
+      },
+      "documents_streamed": {
+        "status": 413,
+        "bytes_read": 10748032,
+        "bytes_available": 12583061,
+        "content_length": false,
+        "nosniff": true,
+        "sameorigin": true
+      },
+      "ticket_declared": {
+        "status": 413,
+        "bytes_read": 0,
+        "bytes_available": 12583061,
+        "content_length": true,
+        "nosniff": true,
+        "sameorigin": true
+      },
+      "ticket_streamed": {
+        "status": 413,
+        "bytes_read": 10748032,
+        "bytes_available": 12583061,
+        "content_length": false,
+        "nosniff": true,
+        "sameorigin": true
+      },
+      "annotation_streamed": {
+        "status": 413,
+        "bytes_read": 262152,
+        "bytes_available": 1048586,
+        "content_length": false,
+        "nosniff": true,
+        "sameorigin": true
+      }
+    },
+    "落库和文件增量": 0
+  },
+  "源仓库只读": {
+    "path": "E:\\ClaudeCode\\my-project",
+    "head_before": "651c56429b75b25d800f172e721f0b9a3bb4a15c",
+    "head_after": "651c56429b75b25d800f172e721f0b9a3bb4a15c",
+    "git_status_before_lines": 39,
+    "git_status_after_lines": 39,
+    "git_status_exact_match": true,
+    "git_warning": "两次对 .gstack/ 显示 Permission denied。",
+    "tracked_copied": 224,
+    "untracked_copied": 2,
+    "source_hashes_rechecked": 226,
+    "source_hashes_changed": 0,
+    "snapshot_manifest_sha256": "eaf50656cfcf00828082799271c61e5b5fd098d627c83fb8b8ee89106c249fc2",
+    "finance_v2.db": {
+      "bytes_before": 7692288,
+      "bytes_after": 7692288,
+      "sha256_before": "0f7f80558f435a654f436ebfd62045e8bbb59adab2a6ce52d6a22c44d28101f5",
+      "sha256_after": "0f7f80558f435a654f436ebfd62045e8bbb59adab2a6ce52d6a22c44d28101f5",
+      "boundary": "共享只读字节指纹，源库从未作为 SQLite 数据库打开。"
+    },
+    "live_service_requests": 0
+  },
+  "交付": {
+    "临时快照库脚本日志已清理": true,
+    "Obsidian检查点": "外部 Vault 写入超出沙箱范围",
+    "AgentChatBus": "读取需要审批，本次未取得原文"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "landing": [
+    200,
+    true
+  ],
+  "stylesheet": [
+    200,
+    true
+  ],
+  "login": 200,
+  "identity": [
+    200,
+    "admin"
+  ],
+  "session landing": [
+    200,
+    true
+  ]
+}

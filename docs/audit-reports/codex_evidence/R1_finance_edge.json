@@ -1,0 +1,27 @@
+{
+  "expense_parent_control": {
+    "account_codes_present": [
+      "5602"
+    ],
+    "trial_balance_cost": 100.0,
+    "income_statement_cost": 200.0,
+    "income_statement_profit": -200.0,
+    "briefing_cost": 100.0,
+    "briefing_profit": -100.0
+  },
+  "nonfinite": {
+    "nan": [
+      "null",
+      "null"
+    ],
+    "inf": [
+      "real",
+      "real"
+    ]
+  },
+  "rollback_control": [
+    10,
+    10,
+    "committed-9"
+  ]
+}
