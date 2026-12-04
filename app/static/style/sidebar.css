@@ -144,6 +144,7 @@
     min-width: var(--sidebar-width);
     height: 100%;
     max-height: calc(100vh - var(--header-h));
+    max-height: calc(100dvh - var(--header-h));
     background: var(--gradient-sidebar);
     padding: 0;
     gap: 0;

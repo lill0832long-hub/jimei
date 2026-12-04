@@ -791,6 +791,7 @@
 }
 .dashboard-table-card .q-table__middle {
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
 }
 .dashboard-echart {
@@ -832,6 +833,7 @@
 .chart-tabs .q-tabs__content {
     flex-wrap: nowrap;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
 }
 .chart-tabs .q-tab {

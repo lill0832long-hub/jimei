@@ -19,12 +19,31 @@
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
+    touch-action: none;
+    overscroll-behavior: contain;
+    -webkit-tap-highlight-color: transparent;
     transition: opacity 0.24s var(--anim-smooth), visibility 0.24s var(--anim-smooth);
 }
 .drawer-overlay.active {
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
+}
+
+/* iOS WebKit 抽屉展开时精准阻断底层内容区滚动穿透（不锁死 body fixed，保证弹窗/输入框聚焦正常） */
+body.drawer-open {
+    overscroll-behavior: none;
+}
+body.drawer-open .main-row .main-content-area {
+    overflow: hidden;
+    overscroll-behavior: none;
+}
+
+/* iOS 软键盘弹出时平滑让位底部固定导航栏，避免悬浮遮挡输入框与发送操作 */
+body.ios-keyboard-open .bottom-nav {
+    transform: translate3d(0, 110%, 0);
+    opacity: 0;
+    pointer-events: none;
 }
 
 /* 手机端固定底部核心快捷导航栏（去除 backdrop-filter 减轻低端 GPU 合成负担） */
@@ -37,6 +56,8 @@
     z-index: 1200;
     min-height: var(--bottom-nav-h);
     padding: 4px 6px 4px 6px;
+    padding-left: calc(6px + env(safe-area-inset-left));
+    padding-right: calc(6px + env(safe-area-inset-right));
     padding-bottom: calc(4px + env(safe-area-inset-bottom));
     background: rgba(255, 255, 255, 0.98);
     border-top: 1px solid var(--header-border);
@@ -45,6 +66,8 @@
     box-sizing: border-box;
     align-items: stretch;
     justify-content: space-around;
+    overscroll-behavior: contain;
+    transition: transform 0.18s var(--anim-smooth), opacity 0.18s ease;
 }
 
 .bottom-nav-item {
@@ -296,6 +319,8 @@
         background: #FFFFFF !important;
         box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06) !important;
         padding: 0 12px;
+        padding-left: calc(12px + env(safe-area-inset-left));
+        padding-right: calc(12px + env(safe-area-inset-right));
     }
     body .header-grid {
         display: flex;
@@ -353,6 +378,7 @@
     }
     body .main-row .main-content-area {
         padding: 10px 14px 24px 14px;
+        padding-bottom: calc(24px + env(safe-area-inset-bottom));
     }
     /* 触控友好菜单与标签热区 ≥44px */
     body .sidebar-nav .sidebar-group-header {
@@ -390,8 +416,10 @@
         min-height: var(--touch-target-min);
     }
     /* 总分类账等固定列宽表在平板/手机释放自适应列宽与内部横滑，避免日期/摘要挤压及金额截断 */
+    body .q-table__middle,
     body .gl-fixed-table .q-table__middle {
         overflow-x: auto;
+        overscroll-behavior-x: contain;
         -webkit-overflow-scrolling: touch;
     }
     body .gl-fixed-table table.q-table {
@@ -484,8 +512,17 @@
         pointer-events: none;
         box-shadow: none;
         border-right: 1px solid var(--sidebar-divider);
+        padding-top: env(safe-area-inset-top);
+        padding-left: env(safe-area-inset-left);
         padding-bottom: env(safe-area-inset-bottom);
+        overscroll-behavior: contain;
+        overscroll-behavior-x: contain;
         transition: transform 0.28s var(--anim-smooth), box-shadow 0.28s ease, visibility 0s linear 0.28s;
+    }
+    body .sidebar-nav.drawer-sidebar .sidebar-scroll-body {
+        padding-bottom: calc(16px + env(safe-area-inset-bottom));
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
     }
     body .main-row .sidebar-nav.drawer-sidebar.open {
         transform: translate3d(0, 0, 0);
@@ -522,6 +559,8 @@
         min-height: var(--header-h-mobile);
         max-height: var(--header-h-mobile);
         padding: 0 8px;
+        padding-left: calc(8px + env(safe-area-inset-left));
+        padding-right: calc(8px + env(safe-area-inset-right));
     }
     body .header-bar::before {
         width: 180px;
@@ -561,8 +600,8 @@
         height: calc(100dvh - var(--header-h-mobile));
     }
     body .main-row .main-content-area {
-        padding: 8px 10px 78px 10px;
-        padding-bottom: calc(var(--bottom-nav-h) + 22px + env(safe-area-inset-bottom));
+        padding: 8px 10px 84px 10px;
+        padding-bottom: calc(var(--bottom-nav-h) + 28px + env(safe-area-inset-bottom));
     }
     body .bottom-nav {
         display: flex;
@@ -600,6 +639,52 @@
     }
     body .header-right {
         gap: 0;
+    }
+}
+
+/* ===== 6.5 iOS Safari / WebKit 防输入框自动放大（≥16px）与触控手势隔离 ===== */
+@media (max-width: 767px), (hover: none) and (pointer: coarse), (pointer: coarse) {
+    body input,
+    body textarea,
+    body select,
+    body .q-field__native,
+    body .q-field__native > span,
+    body .q-field__input,
+    body .header-select .q-field__native,
+    body .header-select .q-field__native > span,
+    body .header-year-select .q-field__native,
+    body .header-year-select .q-field__native > span,
+    body .header-month-select .q-field__native,
+    body .header-month-select .q-field__native > span,
+    body .header-search-input .q-field__native {
+        font-size: 16px !important;
+    }
+    body .header-year-select,
+    body .mobile-year-select {
+        width: 72px;
+    }
+    body .header-month-select,
+    body .mobile-month-select {
+        width: 48px;
+    }
+    body .tab-bar-row,
+    body .q-table__middle,
+    body .mobile-context-bar {
+        overscroll-behavior-x: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+    body a,
+    body button,
+    body .q-btn,
+    body .q-tab,
+    body .q-item,
+    body .tab-item,
+    body .bottom-nav-item,
+    body .sidebar-group-header,
+    body .sidebar-menu-item,
+    body .header-user-box,
+    body .search-result-card {
+        -webkit-tap-highlight-color: transparent;
     }
 }
 

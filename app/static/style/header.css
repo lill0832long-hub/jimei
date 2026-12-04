@@ -226,7 +226,7 @@
 .header-select .q-field__native,
 .header-select .q-field__native > span {
     font-family: var(--font-stack) !important;
-    font-size: 13.5px !important;
+    font-size: 13.5px;
     font-weight: 600 !important;
     letter-spacing: 0.03em;
     color: #1E293B !important;
@@ -291,7 +291,7 @@
     color: #121721 !important;
     font-family: var(--font-mono) !important;
     font-variant-numeric: tabular-nums !important;
-    font-size: 13.5px !important;
+    font-size: 13.5px;
     letter-spacing: 0.01em;
 }
 .header-period-label {
@@ -470,7 +470,7 @@
     background: transparent !important;
 }
 .header-search-input .q-field__native {
-    font-size: 12.5px !important;
+    font-size: 12.5px;
     padding: 0 !important;
     height: 32px !important;
     line-height: 32px !important;

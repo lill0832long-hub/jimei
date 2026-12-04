@@ -61,8 +61,8 @@ _PORTAL_CSS = """
     --p-accent: #C8102E;
     --p-accent-soft: #FDF2F4;
   }
-  .portal-shell { max-width: 980px; margin: 0 auto; width: 100%; padding: 12px 14px 92px; box-sizing: border-box; }
-  .portal-topbar { background: #FFFFFF; border-bottom: 1px solid var(--p-border); position: sticky; top: 0; z-index: 40; }
+  .portal-shell { max-width: 980px; margin: 0 auto; width: 100%; padding: 12px 14px calc(92px + env(safe-area-inset-bottom, 0px)); box-sizing: border-box; }
+  .portal-topbar { background: #FFFFFF; border-bottom: 1px solid var(--p-border); position: sticky; top: 0; z-index: 40; padding-top: env(safe-area-inset-top, 0px); }
   .portal-topbar-inner { max-width: 980px; margin: 0 auto; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; flex-wrap: wrap; box-sizing: border-box; }
   .portal-brand-dot { width: 28px; height: 28px; border-radius: 7px; background: var(--p-accent); color: #FFF; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; letter-spacing: .5px; flex-shrink: 0; }
   .portal-kpi-grid { display: flex; flex-wrap: wrap; justify-content: space-between; width: 100%; box-sizing: border-box; }
@@ -83,27 +83,32 @@ _PORTAL_CSS = """
   .portal-kpi-num { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 19px; font-weight: 700; color: var(--p-ink); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .portal-card { background: var(--p-card); border: 1px solid var(--p-border); border-radius: 10px; max-width: 100%; min-width: 0; box-sizing: border-box; contain: layout style; }
   .portal-card .q-table__container { max-width: 100%; }
-  .portal-card .q-table__middle { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .portal-desktop-tabs .q-tabs__content { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .portal-desktop-tabs .q-tab { flex-shrink: 0; white-space: nowrap; min-height: 44px; touch-action: manipulation; }
+  .portal-card .q-table__middle { overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  .portal-desktop-tabs .q-tabs__content { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  .portal-desktop-tabs .q-tab { flex-shrink: 0; white-space: nowrap; min-height: 44px; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   .portal-msg-client { background: var(--p-accent-soft); border: 1px solid #F5C2CB; border-radius: 10px; padding: 10px 12px; max-width: 85%; margin-left: auto; word-break: break-word; }
   .portal-msg-staff { background: #F8FAFC; border: 1px solid var(--p-border); border-radius: 10px; padding: 10px 12px; max-width: 85%; margin-right: auto; word-break: break-word; }
   .portal-bottom-nav { display: none; }
   @media (max-width: 1199px) {
     .portal-shell .q-btn,
-    .portal-topbar .q-btn { min-height: 44px; min-width: 44px; padding-left: 12px; padding-right: 12px; touch-action: manipulation; }
+    .portal-topbar .q-btn { min-height: 44px; min-width: 44px; padding-left: 12px; padding-right: 12px; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  }
+  @media (max-width: 767px), (hover: none) and (pointer: coarse), (pointer: coarse) {
+    input, textarea, select, .q-field__native, .q-field__input { font-size: 16px !important; }
   }
   @media (max-width: 767px) {
-    .portal-shell { padding: 10px 10px 96px; }
+    .portal-shell { padding: 10px 10px calc(92px + env(safe-area-inset-bottom, 0px)); }
     .portal-desktop-tabs { display: none !important; }
     .portal-bottom-nav {
       display: flex !important; position: fixed; bottom: 0; left: 0; right: 0;
       background: #FFF; border-top: 1px solid var(--p-border); z-index: 50;
       justify-content: space-around; align-items: center;
       padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
-      min-height: 58px; box-shadow: 0 -2px 12px rgba(15, 23, 42, 0.06);
+      min-height: calc(58px + env(safe-area-inset-bottom, 0px));
+      box-sizing: border-box;
+      box-shadow: 0 -2px 12px rgba(15, 23, 42, 0.06);
     }
-    .portal-bottom-nav .q-btn { min-height: 44px; min-width: 64px; flex: 1; touch-action: manipulation; }
+    .portal-bottom-nav .q-btn { min-height: 44px; min-width: 64px; flex: 1; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
     .portal-msg-client, .portal-msg-staff { max-width: 94%; }
   }
 </style>
@@ -111,6 +116,7 @@ _PORTAL_CSS = """
 
 _PORTAL_FULLPAGE_CSS = """
 <style>
+  html, body { min-height: 100vh; min-height: 100dvh; }
   body { background: var(--p-bg, #F3F5F8) !important; color: var(--p-ink, #0F172A); font-family: 'Inter', 'Noto Sans CJK SC', system-ui, -apple-system, BlinkMacSystemFont, sans-serif; }
 </style>
 """
@@ -141,7 +147,11 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
     ui.add_head_html(_PORTAL_CSS)
     if not embedded_preview:
         ui.colors(primary="#C8102E", secondary="#475569", accent="#C8102E", positive="#0F766E", negative="#C8102E")
-        ui.add_head_html('<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">')
+        ui.add_head_html(
+            '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">'
+            '<meta name="apple-mobile-web-app-capable" content="yes">'
+            '<meta name="apple-mobile-web-app-status-bar-style" content="default">'
+        )
         ui.add_head_html(_PORTAL_FULLPAGE_CSS)
 
     ledger_id = puser.get("ledger_id") if isinstance(puser, dict) else None

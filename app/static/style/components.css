@@ -156,6 +156,11 @@
 }
 
 /* 总分类账等分页明细表锁定固定列宽，首尾页列宽绝对一致不抖动 */
+.gl-fixed-table .q-table__middle,
+.q-table__middle {
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+}
 .gl-fixed-table table.q-table {
     table-layout: fixed !important;
     width: 100% !important;

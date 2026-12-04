@@ -43,12 +43,42 @@
     var _lastDragEndAt = 0;
     var _defaultOrder = null;
     var _lastViewportMode = null;
+    var _lastViewportWidth = 0;
     var _lastDrawerOpenAt = 0;
     var _clientNavSeq = 0;
     var _inflightClientNavSeq = 0;
     var _inflightClientNavAt = 0;
     var _pendingNavSeqBeforeDrawer = 0;
     var _resizeTimer = null;
+    var _orientSettleTimer = null;
+
+    // 兼容 WebKit 文本节点事件目标，安全向上查找匹配选择器的最近祖先元素
+    function _closest(target, selector) {
+        if (!target) return null;
+        var el = target.nodeType === 1 ? target : target.parentElement;
+        return el && typeof el.closest === 'function' ? el.closest(selector) : null;
+    }
+
+    // 判断当前焦点是否位于可编辑表单控件内（用于区分 iOS 软键盘弹出与真实窗口缩放）
+    function _isTextInputFocused() {
+        var el = document.activeElement;
+        if (!el || !el.tagName) return false;
+        var tag = el.tagName.toUpperCase();
+        return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+    }
+
+    // 同步 iOS Safari visualViewport 软键盘弹出状态，防止底部导航栏悬浮遮挡输入框
+    function _syncVisualViewport() {
+        if (!document.body) return;
+        var vv = window.visualViewport;
+        if (!vv) {
+            document.body.classList.remove('ios-keyboard-open');
+            return;
+        }
+        var layoutH = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+        var kbOpen = _isDrawerMode() && _isTextInputFocused() && layoutH > 0 && vv.height < layoutH * 0.82;
+        document.body.classList.toggle('ios-keyboard-open', kbOpen);
+    }
 
     // 标记前端触发的新一轮 SPA 导航序号，用于防抽屉竞态误关
     function _markClientNavStart() {
@@ -383,7 +413,7 @@
             _scheduleFlyoutHide(170);
         });
         _flyoutEl.addEventListener('click', function(e) {
-            var itemBtn = e.target.closest('.sidebar-flyout-item');
+            var itemBtn = _closest(e.target, '.sidebar-flyout-item');
             if (!itemBtn) return;
             var pageKey = itemBtn.getAttribute('data-page');
             _hideFlyout(true);
@@ -922,25 +952,25 @@
                     e.stopPropagation();
                     return;
                 }
-                var drawerCloseBtn = e.target.closest('#sidebarDrawerCloseBtn');
+                var drawerCloseBtn = _closest(e.target, '#sidebarDrawerCloseBtn');
                 if (drawerCloseBtn) {
                     e.preventDefault();
                     window.sidebarCtrl.closeDrawer();
                     return;
                 }
-                var collapseBtn = e.target.closest('#sidebarCollapseBtn');
+                var collapseBtn = _closest(e.target, '#sidebarCollapseBtn');
                 if (collapseBtn) {
                     e.preventDefault();
                     window.sidebarCtrl.toggleCollapse();
                     return;
                 }
-                var resetBtn = e.target.closest('#sidebarResetOrderBtn');
+                var resetBtn = _closest(e.target, '#sidebarResetOrderBtn');
                 if (resetBtn) {
                     e.preventDefault();
                     window.sidebarCtrl.resetOrder();
                     return;
                 }
-                var hdr = e.target.closest('.sidebar-group-header');
+                var hdr = _closest(e.target, '.sidebar-group-header');
                 if (hdr) {
                     e.preventDefault();
                     if (!_isDrawerMode() && sidebar.classList.contains('sidebar-collapsed')) {
@@ -950,7 +980,7 @@
                     }
                     return;
                 }
-                var menuBtn = e.target.closest('.sidebar-menu-item');
+                var menuBtn = _closest(e.target, '.sidebar-menu-item');
                 if (menuBtn && _isDrawerMode()) {
                     // 抽屉模式下点击菜单项立即归零开启时间戳并同步收起抽屉（不阻塞 NiceGUI 按钮事件）
                     var targetPg = menuBtn.getAttribute('data-page');
@@ -963,7 +993,7 @@
             // 键盘可访问性（Enter/Space 切换手风琴）
             sidebar.addEventListener('keydown', function(e) {
                 if (e.key !== 'Enter' && e.key !== ' ') return;
-                var hdr = e.target.closest('.sidebar-group-header');
+                var hdr = _closest(e.target, '.sidebar-group-header');
                 if (!hdr) return;
                 e.preventDefault();
                 if (sidebar.classList.contains('sidebar-collapsed')) {
@@ -977,19 +1007,19 @@
             if (!_isCoarsePointer()) {
                 sidebar.addEventListener('mouseover', function(e) {
                     if (_isDrawerMode()) return;
-                    var hdr = e.target.closest('.sidebar-group-header');
+                    var hdr = _closest(e.target, '.sidebar-group-header');
                     if (hdr && sidebar.contains(hdr)) {
                         _openFlyoutForHeader(hdr);
                         return;
                     }
                     if (sidebar.classList.contains('sidebar-collapsed')) {
-                        var utilBtn = e.target.closest('.sidebar-utility-item');
+                        var utilBtn = _closest(e.target, '.sidebar-utility-item');
                         if (utilBtn) {
                             _hideFlyout(false);
                             _showTooltip(utilBtn, utilBtn.getAttribute('data-label'));
                             return;
                         }
-                        var colBtn = e.target.closest('#sidebarCollapseBtn');
+                        var colBtn = _closest(e.target, '#sidebarCollapseBtn');
                         if (colBtn) {
                             _hideFlyout(false);
                             _showTooltip(colBtn, '展开菜单');
@@ -1000,14 +1030,14 @@
 
                 sidebar.addEventListener('mouseout', function(e) {
                     if (_isDrawerMode()) return;
-                    var fromHdr = e.target.closest('.sidebar-group-header');
+                    var fromHdr = _closest(e.target, '.sidebar-group-header');
                     if (fromHdr) {
                         var toEl = e.relatedTarget;
                         if (!toEl || (!fromHdr.contains(toEl) && !(_flyoutEl && _flyoutEl.contains(toEl)))) {
                             _scheduleFlyoutHide(180);
                         }
                     }
-                    var fromUtil = e.target.closest('.sidebar-utility-item, #sidebarCollapseBtn');
+                    var fromUtil = _closest(e.target, '.sidebar-utility-item, #sidebarCollapseBtn');
                     if (fromUtil && (!e.relatedTarget || !fromUtil.contains(e.relatedTarget))) {
                         _hideTooltip();
                     }
@@ -1042,7 +1072,7 @@
         if (!_flyoutEl || !_flyoutEl.classList.contains('is-open')) return;
         var sidebar = _getSidebar();
         if (_flyoutEl.contains(e.target)) return;
-        if (sidebar && sidebar.contains(e.target) && e.target.closest('.sidebar-group-header')) return;
+        if (sidebar && sidebar.contains(e.target) && _closest(e.target, '.sidebar-group-header')) return;
         _hideFlyout(false);
     }, { passive: true });
 
@@ -1147,6 +1177,9 @@
             } else {
                 _pendingNavSeqBeforeDrawer = 0;
             }
+            if (document.documentElement && document.documentElement.style) {
+                document.documentElement.style.overflow = 'hidden';
+            }
             if (document.body) {
                 document.body.classList.add('drawer-open');
                 document.body.style.overflow = 'hidden';
@@ -1177,6 +1210,9 @@
             }
             if (drawer) {
                 drawer.classList.remove('open', 'is-drawer-open');
+            }
+            if (document.documentElement && document.documentElement.style) {
+                document.documentElement.style.overflow = '';
             }
             if (document.body) {
                 document.body.classList.remove('drawer-open');
@@ -1451,14 +1487,14 @@
 
     // ── 纯前端 0ms 即时委托：汉堡按钮开关抽屉 & 底部导航点击即时收起抽屉（杜绝高负载 WebSocket 延迟） ──
     document.addEventListener('click', function(e) {
-        var ham = e.target && e.target.closest ? e.target.closest('.hamburger-btn') : null;
+        var ham = _closest(e.target, '.hamburger-btn');
         if (ham) {
             e.preventDefault();
             e.stopPropagation();
             window.sidebarCtrl.toggleDrawer();
             return;
         }
-        var navBtn = e.target && e.target.closest ? e.target.closest('#bottomNav .bottom-nav-item') : null;
+        var navBtn = _closest(e.target, '#bottomNav .bottom-nav-item');
         if (navBtn) {
             var pg = navBtn.getAttribute('data-page');
             if (pg) _syncBottomNavActive(pg);
@@ -1535,21 +1571,46 @@
 
         if (!window.__nivoViewportEventsBound) {
             window.__nivoViewportEventsBound = true;
+            _lastViewportWidth = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
             window.addEventListener('load', function() {
                 _bindDrawerOverlay();
                 _initSidebar(false);
                 _syncResponsiveLayout(false);
+                _syncVisualViewport();
             });
             window.addEventListener('orientationchange', function() {
                 _syncResponsiveLayout(true);
+                _syncVisualViewport();
+                // 兼容 iOS Safari 旋转瞬间 innerWidth 延迟 1–2 帧更新的特性，180ms 后二次校准
+                if (_orientSettleTimer) clearTimeout(_orientSettleTimer);
+                _orientSettleTimer = setTimeout(function() {
+                    _orientSettleTimer = null;
+                    _lastViewportWidth = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+                    _syncResponsiveLayout(true);
+                    _syncVisualViewport();
+                }, 180);
             });
             window.addEventListener('resize', function() {
                 _hideFlyout(false);
+                _syncVisualViewport();
+                var curW = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+                // iOS 软键盘仅触发视口高度变化（宽度未变且输入框聚焦）时跳过整页重排，避免输入闪烁
+                if (curW === _lastViewportWidth && _isTextInputFocused()) {
+                    return;
+                }
+                _lastViewportWidth = curW;
                 if (_resizeTimer) clearTimeout(_resizeTimer);
                 _resizeTimer = setTimeout(function() {
                     _resizeTimer = null;
                     _syncResponsiveLayout(false);
                 }, 95);
+            });
+            if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+                window.visualViewport.addEventListener('resize', _syncVisualViewport);
+            }
+            document.addEventListener('focusin', _syncVisualViewport);
+            document.addEventListener('focusout', function() {
+                setTimeout(_syncVisualViewport, 60);
             });
         }
     });

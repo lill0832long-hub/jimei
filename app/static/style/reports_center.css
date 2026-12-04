@@ -32,6 +32,7 @@
     box-shadow: var(--shadow-sm);
     max-width: 100%;
     overflow: hidden;
+    overscroll-behavior-x: contain;
 }
 
 .reports-tabs.q-tabs--scrollable.q-tabs__arrows--outside {
@@ -42,6 +43,7 @@
 .reports-tabs .q-tabs__content {
     flex-wrap: nowrap;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
     padding-right: 8px;
     box-sizing: border-box;
@@ -103,6 +105,7 @@
 
 .reports-tab-panels .q-table__middle {
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
 }
 

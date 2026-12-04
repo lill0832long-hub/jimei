@@ -1,11 +1,36 @@
-"""报表导出 — 资产负债表与利润表 Excel/PDF 导出功能（商用合规字体 + 防公式注入）"""
+"""报表导出 — 资产负债表与利润表 Excel/PDF 导出功能（商用合规字体 + 防公式注入 + WebKit 下载兼容）"""
 import os
+import tempfile
 from datetime import datetime
+
+from nicegui import ui
 
 from app.components.state import state
 from app.components.ui_helpers import refresh_main, show_toast
 from app.services import ReportService
 from app.utils.pdf import build_pdf
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_PDF_MIME = "application/pdf"
+
+
+def _resolve_report_export_path(default_fname: str, filepath=None) -> tuple[str, str]:
+    """解析报表导出路径，未指定目标路径时写入系统临时目录避免污染代码仓库。"""
+    if filepath:
+        fpath = filepath
+        os.makedirs(os.path.dirname(os.path.abspath(fpath)), exist_ok=True)
+        return fpath, os.path.basename(fpath)
+    export_dir = os.path.join(tempfile.gettempdir(), "nivo_exports")
+    os.makedirs(export_dir, exist_ok=True)
+    return os.path.join(export_dir, default_fname), default_fname
+
+
+def _trigger_report_download(fpath: str, fname: str, media_type: str = "") -> None:
+    """触发浏览器单次同源文件下载（兼容 WebKit/iOS Safari），离线单测无客户端时静默跳过。"""
+    try:
+        ui.download(fpath, filename=fname, media_type=media_type)
+    except RuntimeError:
+        pass
 
 
 def _sanitize_excel_cell(value):
@@ -74,19 +99,12 @@ def _build_pdf(filepath, title, data, headers, row_fn):
 
 
 def _export_balance_sheet(filepath=None):
-    """导出资产负债表为 Excel（.xlsx），支持外部测试传入目标文件路径。"""
+    """导出资产负债表为 Excel（.xlsx），支持外部测试传入目标文件路径与浏览器自动下载。"""
     try:
         lid = state.selected_ledger_id
-        if filepath:
-            fpath = filepath
-            os.makedirs(os.path.dirname(os.path.abspath(fpath)), exist_ok=True)
-            fname = os.path.basename(fpath)
-        else:
-            export_dir = os.path.join(os.path.dirname(__file__), "exports")
-            os.makedirs(export_dir, exist_ok=True)
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            fname = f"资产负债表_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
-            fpath = os.path.join(export_dir, fname)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_fname = f"资产负债表_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
+        fpath, fname = _resolve_report_export_path(default_fname, filepath=filepath)
 
         report = ReportService.get_balance_sheet(lid, state.selected_year, state.selected_month)
         if not report:
@@ -136,8 +154,11 @@ def _export_balance_sheet(filepath=None):
         for col, width in zip("ABCDEF", [14, 24, 16, 16, 16, 12]):
             ws.column_dimensions[col].width = width
         wb.save(fpath)
+        if filepath is None:
+            _trigger_report_download(fpath, fname, media_type=_XLSX_MIME)
+        else:
+            refresh_main()
         show_toast(f"✅ 资产负债表已导出 → {fname}", "success")
-        refresh_main()
         return fpath
     except Exception as e:
         show_toast(f"❌ Excel导出失败: {e}", "error")
@@ -145,19 +166,12 @@ def _export_balance_sheet(filepath=None):
 
 
 def _export_balance_sheet_pdf(filepath=None):
-    """导出资产负债表为 PDF（使用内置商用合规开源中文字体）。"""
+    """导出资产负债表为 PDF（使用内置商用合规开源中文字体并支持浏览器自动下载）。"""
     try:
         lid = state.selected_ledger_id
-        if filepath:
-            fpath = filepath
-            os.makedirs(os.path.dirname(os.path.abspath(fpath)), exist_ok=True)
-            fname = os.path.basename(fpath)
-        else:
-            export_dir = os.path.join(os.path.dirname(__file__), "exports")
-            os.makedirs(export_dir, exist_ok=True)
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            fname = f"资产负债表_{state.selected_year}{state.selected_month:02d}_{ts}.pdf"
-            fpath = os.path.join(export_dir, fname)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_fname = f"资产负债表_{state.selected_year}{state.selected_month:02d}_{ts}.pdf"
+        fpath, fname = _resolve_report_export_path(default_fname, filepath=filepath)
 
         report = ReportService.get_balance_sheet(lid, state.selected_year, state.selected_month)
         if not report:
@@ -187,8 +201,11 @@ def _export_balance_sheet_pdf(filepath=None):
             ["科目代码", "科目名称", "期初余额", "期末余额", "变动金额", "变动比例"],
             _row_formatter,
         )
+        if filepath is None:
+            _trigger_report_download(fpath, fname, media_type=_PDF_MIME)
+        else:
+            refresh_main()
         show_toast(f"✅ 资产负债表PDF已导出 → {fname}", "success")
-        refresh_main()
         return fpath
     except Exception as e:
         show_toast(f"❌ PDF导出失败: {e}", "error")
@@ -196,19 +213,12 @@ def _export_balance_sheet_pdf(filepath=None):
 
 
 def _export_income_statement(filepath=None):
-    """导出利润表为 Excel（.xlsx），完整导出本年累计、本月金额及去年同期同比。"""
+    """导出利润表为 Excel（.xlsx），完整导出本年累计、本月金额及去年同期同比并触发浏览器下载。"""
     try:
         lid = state.selected_ledger_id
-        if filepath:
-            fpath = filepath
-            os.makedirs(os.path.dirname(os.path.abspath(fpath)), exist_ok=True)
-            fname = os.path.basename(fpath)
-        else:
-            export_dir = os.path.join(os.path.dirname(__file__), "exports")
-            os.makedirs(export_dir, exist_ok=True)
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            fname = f"利润表_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
-            fpath = os.path.join(export_dir, fname)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        default_fname = f"利润表_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
+        fpath, fname = _resolve_report_export_path(default_fname, filepath=filepath)
 
         report = ReportService.get_income_statement(lid, state.selected_year, state.selected_month)
         if not report:
@@ -282,8 +292,11 @@ def _export_income_statement(filepath=None):
         for col, width in zip("ABCDEFG", [12, 26, 12, 16, 16, 16, 12]):
             ws.column_dimensions[col].width = width
         wb.save(fpath)
+        if filepath is None:
+            _trigger_report_download(fpath, fname, media_type=_XLSX_MIME)
+        else:
+            refresh_main()
         show_toast(f"✅ 利润表已导出 → {fname}", "success")
-        refresh_main()
         return fpath
     except Exception as e:
         show_toast(f"❌ Excel导出失败: {e}", "error")

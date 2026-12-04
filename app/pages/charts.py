@@ -189,9 +189,9 @@ def _inject_chart_css():
     }
     .chart-kpi-sub { font-size: 12px; color: var(--c-text-secondary); }
 
-    /* Tab 样式（窄屏横向平滑滚动，不折行错位） */
-    .chart-tabs .q-tabs__content { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-    .chart-tabs .q-tab { font-weight: 600; font-size: 14px; color: var(--c-text-secondary); flex-shrink: 0; white-space: nowrap; min-height: 44px; }
+    /* Tab 样式（窄屏横向平滑滚动，不折行错位，隔离 iOS 侧滑返回） */
+    .chart-tabs .q-tabs__content { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+    .chart-tabs .q-tab { font-weight: 600; font-size: 14px; color: var(--c-text-secondary); flex-shrink: 0; white-space: nowrap; min-height: 44px; -webkit-tap-highlight-color: transparent; }
     .chart-tabs .q-tab:not(.q-tab--active) .q-tab__label { color: #5B6678; }
     .chart-tab-panels { background: transparent !important; }
     .chart-tab-panel {

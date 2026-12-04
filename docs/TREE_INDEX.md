@@ -2,14 +2,14 @@
 title: Nivo V2.1 仓库全景树图索引
 version: V2.1 (Pre-Launch Final 6-Item Cleanup & Mobile/Perf Sign-Off)
 repo: E:\ClaudeCode\my-project
-updated: 2026-12-04 23:45
+updated: 2026-12-05 00:47
 tags: [nivo, tree-index, architecture, catalog]
 ---
 
 # Nivo V2.1 仓库全景树图索引（Tree & Architecture Index）
 
 > **统一仓库路径**：`E:\ClaudeCode\my-project`（远端 `origin`: `git@github.com:lill0832long-hub/jimei.git`）  
-> **同步快照**：共收录 **266 个**仓库文件 · **86,278 行**源码/文档 · **12.40 MB**（自动生成于 `2026-12-04 23:45`，可执行 `python scripts/generate_tree_index.py` 一键刷新）  
+> **同步快照**：共收录 **266 个**仓库文件 · **86,506 行**源码/文档 · **12.41 MB**（自动生成于 `2026-12-05 00:47`，可执行 `python scripts/generate_tree_index.py` 一键刷新）  
 > **质量基线**：Codex Round 6 + 移动端/平板深度适配与全链路性能优化 + 上线前 6 项深度清理终检（0 P0 / 0 P1 · 前后端字体物理隔离零外链 · 56 标准 REST API + 2 页面入口零僵尸路由 · 后端/页面/壳层 100% 中文 docstring · SQLite `23/23` 复合索引全就绪）
 
 ---
@@ -77,15 +77,15 @@ flowchart LR
 | `(root)` | 9 | 1,715 | 68.4 KB | 根目录核心入口、配置与总览文档 |
 | `.claude` | 2 | 28 | 582 B | Claude Code 项目级配置 |
 | `.vscode` | 1 | 3 | 54 B | VS Code 工作区配置 |
-| `app` | 170 | 43,783 | 10.82 MB | 核心应用层（FastAPI / NiceGUI / 安全 / 路由 / MVC 分层） |
+| `app` | 170 | 44,011 | 10.83 MB | 核心应用层（FastAPI / NiceGUI / 安全 / 路由 / MVC 分层） |
 | `database` | 21 | 6,986 | 313.6 KB | 底层 SQLite WAL 连接管理、核心账务查询与报表计算引擎 |
 | `deploy` | 3 | 119 | 5.0 KB | 生产环境部署模板（Nginx / Caddy 反向代理与环境变量样例） |
-| `docs` | 26 | 23,591 | 770.0 KB | 设计方案、架构文档、树图索引与 Codex R1–R6 全量审计压测归档 |
+| `docs` | 26 | 23,591 | 770.1 KB | 设计方案、架构文档、树图索引与 Codex R1–R6 全量审计压测归档 |
 | `memory` | 7 | 444 | 21.8 KB | 项目演进与协作记忆记录 |
 | `migrations` | 4 | 285 | 12.6 KB | Alembic 数据库 Schema 与索引迁移脚本 |
 | `scripts` | 2 | 638 | 29.4 KB | 运维与工程自动化脚本（数据库迁移、树图索引生成） |
 | `tests` | 21 | 8,686 | 400.0 KB | 自动化单元、集成、安全、UI 与 Codex 回归测试套件 |
-| **合计** | **266** | **86,278** | **12.40 MB** | **Nivo V2.1 统一仓库本体（不含运行态 DB、依赖包与敏感配置）** |
+| **合计** | **266** | **86,506** | **12.41 MB** | **Nivo V2.1 统一仓库本体（不含运行态 DB、依赖包与敏感配置）** |
 
 ### 2.2 核心二级子目录明细
 
@@ -94,10 +94,10 @@ flowchart LR
 | `app/assets/` | 2 | 121 | 8.63 MB | 后端专用非公开静态资产（仅服务端本地读取，不经 HTTP /static 暴露） |
 | `app/components/` | 4 | 2,234 | 106.8 KB | 共享 UI 组件、主题状态管理与表格/弹窗渲染辅助 |
 | `app/models/` | 34 | 1,353 | 56.1 KB | SQLAlchemy ORM 数据模型与数据库 Schema 自动升级定义 |
-| `app/pages/` | 41 | 13,308 | 695.6 KB | NiceGUI 业务页面模块（总账、凭证、报表、往来、门户、设置等） |
+| `app/pages/` | 41 | 13,335 | 697.3 KB | NiceGUI 业务页面模块（总账、凭证、报表、往来、门户、设置等） |
 | `app/repository/` | 21 | 9,684 | 423.4 KB | 数据访问仓储层（封装 SQL / ORM 查询、账套隔离缓存与事务操作） |
 | `app/services/` | 25 | 5,993 | 264.0 KB | 领域业务服务层（凭证过账、发票、报表、认证、AI、存储等） |
-| `app/static/` | 31 | 7,990 | 572.4 KB | 静态前端资源（模块化 CSS 样式表、ES5 交互脚本、纯矢量 SVG、8 份本地前端字体） |
+| `app/static/` | 31 | 8,191 | 580.4 KB | 静态前端资源（模块化 CSS 样式表、ES5 交互脚本、纯矢量 SVG、8 份本地前端字体） |
 | `app/utils/` | 4 | 191 | 7.4 KB | 通用工具模块（安全 JSON 读写、PDF 导出、会计期间工具） |
 | `docs/audit-reports/` | 23 | 20,779 | 651.5 KB | Nivo V2.1 漏洞审计、功能测试与全链路压测报告归档 |
 | `docs/design/` | 1 | 170 | 11.4 KB | 后端架构蓝图与系统设计文档 |
@@ -174,7 +174,7 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   │   ├── bank_reconciliation.py  # [369L] 定义: render_bank_reconciliation
 │   │   ├── budget.py  # [147L] 预算管理 P2-4
 │   │   ├── cash_flow.py  # [169L] 现金流量表 P2-5
-│   │   ├── cash_flow_statement.py  # [516L] 定义: _resolve_cash_flow_export_path, _build_cash_flow_export_items, _trigger_browser_download, _export_cash_flow_excel…
+│   │   ├── cash_flow_statement.py  # [520L] 定义: _resolve_cash_flow_export_path, _build_cash_flow_export_items, _trigger_browser_download, _export_cash_flow_excel…
 │   │   ├── cashier.py  # [84L] 出纳管理
 │   │   ├── charts.py  # [927L] 图表分析 — 三Tab + KPI + 响应式ECharts（升级版）
 │   │   ├── close_period.py  # [178L] 期末结转
@@ -194,11 +194,11 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   │   ├── journal_list.py  # [127L] 凭证列表
 │   │   ├── multi_currency.py  # [162L] 多币种支持 P2-6
 │   │   ├── payroll.py  # [185L] 工资统计表。
-│   │   ├── portal.py  # [768L] Nivo V2.1 统一入口下的客户自助工作台（与会计入口 / 一期合并 · 移动 H5 + 桌面响应式 · 瑞士私行精工美学）
+│   │   ├── portal.py  # [778L] Nivo V2.1 统一入口下的客户自助工作台（与会计入口 / 一期合并 · 移动 H5 + 桌面响应式 · 瑞士私行精工美学）
 │   │   ├── reports.py  # [113L] 报表 — 科目余额表
 │   │   ├── reports_balance_sheet.py  # [199L] 报表 — 资产负债表
 │   │   ├── reports_center.py  # [99L] 报表中心 — 统一财务三大报表 + 试算平衡（Excel 风格多标签页）
-│   │   ├── reports_export.py  # [290L] 报表导出 — 资产负债表与利润表 Excel/PDF 导出功能（商用合规字体 + 防公式注入）
+│   │   ├── reports_export.py  # [303L] 报表导出 — 资产负债表与利润表 Excel/PDF 导出功能（商用合规字体 + 防公式注入 + WebKit 下载兼容）
 │   │   ├── reports_income_statement.py  # [142L] 报表 — 利润表
 │   │   ├── scheduled_vouchers.py  # [228L] 定时自动凭证 P2-7
 │   │   ├── settings.py  # [467L] 系统设置 — 合并账套与期初 / 科目管理 / 公司与权限 / 审计日志 / 关于系统
@@ -277,19 +277,19 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   │   │   ├── nav-voucher.svg  # [1L] 矢量 SVG 图标
 │   │   │   └── nav-work.svg  # [1L] 矢量 SVG 图标
 │   │   ├── style/  # 模块化 CSS（Tokens / 侧边栏 / 仪表盘 / 凭证 / 报表等）（12 文件）
-│   │   │   ├── base.css  # [548L] 模块化样式表
-│   │   │   ├── components.css  # [196L] 模块化样式表
-│   │   │   ├── dashboard.css  # [942L] 模块化样式表
+│   │   │   ├── base.css  # [554L] 模块化样式表
+│   │   │   ├── components.css  # [201L] 模块化样式表
+│   │   │   ├── dashboard.css  # [944L] 模块化样式表
 │   │   │   ├── header.css  # [556L] 模块化样式表
 │   │   │   ├── index.css  # [15L] 模块化样式表
-│   │   │   ├── journal.css  # [604L] 模块化样式表
-│   │   │   ├── login.css  # [660L] 模块化样式表
-│   │   │   ├── reports.css  # [611L] 模块化样式表
-│   │   │   ├── reports_center.css  # [158L] 模块化样式表
-│   │   │   ├── responsive.css  # [646L] 模块化样式表
-│   │   │   ├── sidebar.css  # [1044L] 模块化样式表
+│   │   │   ├── journal.css  # [621L] 模块化样式表
+│   │   │   ├── login.css  # [677L] 模块化样式表
+│   │   │   ├── reports.css  # [615L] 模块化样式表
+│   │   │   ├── reports_center.css  # [161L] 模块化样式表
+│   │   │   ├── responsive.css  # [731L] 模块化样式表
+│   │   │   ├── sidebar.css  # [1045L] 模块化样式表
 │   │   │   └── tokens.css  # [162L] 模块化样式表
-│   │   └── script.js  # [1556L]
+│   │   └── script.js  # [1617L]
 │   ├── utils/  # 通用工具模块（安全 JSON 读写、PDF 导出、会计期间工具）（4 文件）
 │   │   ├── __init__.py  # [3L] 公共工具包
 │   │   ├── json_file.py  # [37L] JSON 文件读写工具

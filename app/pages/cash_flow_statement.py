@@ -85,10 +85,14 @@ def _build_cash_flow_export_items(data, method: str = "direct") -> list[dict]:
     return items
 
 
-def _trigger_browser_download(fpath: str, fname: str) -> None:
-    """触发浏览器单次安全文件下载，在无活跃前端会话的离线测试环境下静默跳过。"""
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_PDF_MIME = "application/pdf"
+
+
+def _trigger_browser_download(fpath: str, fname: str, media_type: str = "") -> None:
+    """触发浏览器单次安全文件下载（兼容 WebKit/iOS Safari），无活跃前端会话时静默跳过。"""
     try:
-        ui.download(fpath, filename=fname)
+        ui.download(fpath, filename=fname, media_type=media_type)
     except RuntimeError:
         pass
 
@@ -150,7 +154,7 @@ def _export_cash_flow_excel(method="direct", filepath=None):
         ws.column_dimensions["B"].width = 18
         ws.column_dimensions["C"].width = 18
         wb.save(fpath)
-        _trigger_browser_download(fpath, fname)
+        _trigger_browser_download(fpath, fname, media_type=_XLSX_MIME)
         show_toast(f"✅ 现金流量表已导出 → {fname}", "success")
         return fpath
     except Exception as e:
@@ -196,7 +200,7 @@ def _export_cash_flow_pdf(method="direct", filepath=None):
             ["项目", "金额", "备注"],
             _fmt_pdf_row,
         )
-        _trigger_browser_download(fpath, fname)
+        _trigger_browser_download(fpath, fname, media_type=_PDF_MIME)
         show_toast(f"✅ 现金流量表PDF已导出 → {fname}", "success")
         return fpath
     except Exception as e:

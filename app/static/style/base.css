@@ -10,7 +10,7 @@ html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     -webkit-text-size-adjust: 100%;
-    -webkit-tap-highlight-color: rgba(200, 16, 46, 0.12);
+    -webkit-tap-highlight-color: transparent;
     text-rendering: optimizeLegibility;
     scroll-behavior: smooth;
     max-width: 100%;
@@ -32,16 +32,18 @@ body {
     font-size: inherit;
     line-height: inherit;
     min-height: 100vh;
+    min-height: 100dvh;
     max-width: 100%;
     overflow-x: hidden;
     overflow-x: clip;
 }
 
-/* 消除触控设备 300ms 双击缩放延迟 */
+/* 消除触控设备 300ms 双击缩放延迟与 iOS 点击灰块闪烁 */
 a, button, input, select, textarea,
 .q-btn, .q-tab, .q-item, .tab-item,
 .bottom-nav-item, .sidebar-group-header, .sidebar-menu-item {
     touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
 }
 
 /* ===== Quasar 组件字体统一 ===== */
@@ -122,7 +124,7 @@ a, button, input, select, textarea,
     line-height: 1.4 !important;
     color: var(--c-text-primary);
 }
-body, p, .q-table td, .q-btn, .q-field__native, .q-item__label {
+body, p, .q-table td, .q-btn, .q-item__label {
     font-size: 14px !important;
     line-height: 1.6 !important;
 }
@@ -235,8 +237,9 @@ body, p, .q-table td, .q-btn, .q-field__native, .q-item__label {
 .q-field__control {
     border-radius: var(--radius-sm) !important;
 }
-.q-field__native {
-    font-size: 14px !important;
+.q-field__native,
+.q-field__input {
+    font-size: 14px;
 }
 .q-field__control:focus-within {
     box-shadow: 0 0 0 2px var(--c-primary-light) !important;
@@ -394,6 +397,7 @@ body, p, .q-table td, .q-btn, .q-field__native, .q-item__label {
     box-sizing: border-box !important;
     overflow-y: auto;
     overflow-x: hidden;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
     align-items: stretch !important;
 }
@@ -404,6 +408,7 @@ body, p, .q-table td, .q-btn, .q-field__native, .q-item__label {
     max-height: calc(100dvh - var(--header-h));
     overflow-y: auto;
     overflow-x: hidden;
+    overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
 }
 
@@ -414,6 +419,7 @@ body, p, .q-table td, .q-btn, .q-field__native, .q-item__label {
     flex-wrap: nowrap !important;
     overflow-x: auto !important;
     overflow-y: hidden !important;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: thin;
     background: #EAEFF5 !important;

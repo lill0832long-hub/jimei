@@ -79,6 +79,7 @@
     width: 100%;
     max-width: 100%;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
     contain: layout style;
 }
@@ -89,6 +90,7 @@
 .report-card .q-table__middle,
 .mobile-scroll-table .q-table__middle {
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
 }
 .tb-table--wide {
@@ -396,6 +398,7 @@
     max-height: 420px;
     overflow-y: auto;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
 }
 
@@ -567,6 +570,7 @@
     }
     .gl-fixed-table .q-table__middle {
         overflow-x: auto;
+        overscroll-behavior-x: contain;
         -webkit-overflow-scrolling: touch;
     }
     .gl-fixed-table table.q-table {
