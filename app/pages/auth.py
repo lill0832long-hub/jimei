@@ -13,8 +13,7 @@ def do_logout():
     ui.run_javascript(
         "document.cookie='sess=;path=/;max-age=0';"
         "fetch('/api/v1/auth/logout',{method:'POST',credentials:'same-origin'})"
-        ".catch(function(){})"
-        ".finally(function(){window.location.href='/';});"
+        ".then(function(){window.location.href='/';},function(){window.location.href='/';});"
     )
 
 
@@ -91,6 +90,7 @@ def render_login(invite_code: str = ""):
                         password.props(remove="title")
 
                     def _try_login():
+                        """校验登录表单并执行账号密码身份验证。"""
                         _clear_errors()
                         u = username.value if username.value is not None else ""
                         u = u.strip()
@@ -118,15 +118,19 @@ def render_login(invite_code: str = ""):
                         (function () {
                             // 1. 恢复记住的用户名
                             try {
-                                const saved = localStorage.getItem('remembered_username');
+                                var saved = localStorage.getItem('remembered_username');
                                 if (saved) {
-                                    setTimeout(() => {
-                                        const input = document.querySelector('.login-input input');
+                                    setTimeout(function () {
+                                        var input = document.querySelector('.login-input input');
                                         if (input) {
-                                            const setter = Object.getOwnPropertyDescriptor(
+                                            var desc = Object.getOwnPropertyDescriptor(
                                                 window.HTMLInputElement.prototype, 'value'
-                                            ).set;
-                                            setter.call(input, saved);
+                                            );
+                                            if (desc && desc.set) {
+                                                desc.set.call(input, saved);
+                                            } else {
+                                                input.value = saved;
+                                            }
                                             input.dispatchEvent(new Event('input', { bubbles: true }));
                                         }
                                     }, 260);
@@ -134,11 +138,11 @@ def render_login(invite_code: str = ""):
                             } catch (e) {}
 
                             // 2. 顶部金融终端时钟
-                            const clockEl = document.getElementById('loginClock');
+                            var clockEl = document.getElementById('loginClock');
                             if (clockEl) {
-                                const updateClock = () => {
-                                    const d = new Date();
-                                    const pad = n => String(n).padStart(2, '0');
+                                var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+                                var updateClock = function () {
+                                    var d = new Date();
                                     clockEl.textContent =
                                         d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
                                         ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
@@ -148,77 +152,90 @@ def render_login(invite_code: str = ""):
                                 window.__loginClockTimer = setInterval(updateClock, 1000);
                             }
 
-                            // 3. 登录卡片光标径向光斑 + 边框局部提亮 + 3D 微倾斜 (<= 2.8deg) + 平滑复原
-                            const card = document.getElementById('loginGlassCard');
+                            // 3. 登录卡片光标径向光斑 + 边框局部提亮 + 3D 微倾斜 (<= 2.8deg) + 平滑复原（仅桌面鼠标触发，避免触控抖动）
+                            var card = document.getElementById('loginGlassCard');
                             if (!card || card.__glassBound) return;
                             card.__glassBound = true;
 
-                            const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-                            const MAX_TILT = 2.8;
-                            let hovering = false;
-                            let inputFocused = false;
-                            let targetRx = 0, targetRy = 0;
-                            let curRx = 0, curRy = 0;
+                            var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                            var isCoarse = window.matchMedia && (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(hover: none)').matches);
+                            if (reduced || isCoarse || (window.innerWidth || 0) <= 1199) return;
 
-                            card.addEventListener('focusin', () => {
+                            var MAX_TILT = 2.8;
+                            var hovering = false;
+                            var inputFocused = false;
+                            var targetRx = 0, targetRy = 0;
+                            var curRx = 0, curRy = 0;
+                            var rafId = 0;
+
+                            function ensureTick() {
+                                if (!rafId) rafId = requestAnimationFrame(tick);
+                            }
+
+                            card.addEventListener('focusin', function () {
                                 inputFocused = true;
                                 targetRx = 0;
                                 targetRy = 0;
+                                ensureTick();
                             });
-                            card.addEventListener('focusout', () => {
-                                setTimeout(() => {
+                            card.addEventListener('focusout', function () {
+                                setTimeout(function () {
                                     inputFocused = card.contains(document.activeElement) &&
                                         (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA');
                                 }, 0);
                             });
 
-                            card.addEventListener('pointerenter', () => {
+                            card.addEventListener('pointerenter', function (e) {
+                                if (e.pointerType === 'touch') return;
                                 hovering = true;
                                 card.classList.add('is-hovering');
+                                ensureTick();
                             });
 
-                            card.addEventListener('pointermove', (e) => {
-                                const r = card.getBoundingClientRect();
-                                const x = e.clientX - r.left;
-                                const y = e.clientY - r.top;
+                            card.addEventListener('pointermove', function (e) {
+                                if (e.pointerType === 'touch') return;
+                                var r = card.getBoundingClientRect();
+                                var x = e.clientX - r.left;
+                                var y = e.clientY - r.top;
                                 card.style.setProperty('--mx', x.toFixed(1) + 'px');
                                 card.style.setProperty('--my', y.toFixed(1) + 'px');
 
                                 if (!reduced && !inputFocused) {
-                                    const nx = Math.max(-1, Math.min(1, (x / r.width - 0.5) * 2));
-                                    const ny = Math.max(-1, Math.min(1, (y / r.height - 0.5) * 2));
+                                    var nx = Math.max(-1, Math.min(1, (x / r.width - 0.5) * 2));
+                                    var ny = Math.max(-1, Math.min(1, (y / r.height - 0.5) * 2));
                                     targetRy = nx * MAX_TILT;
                                     targetRx = -ny * MAX_TILT;
+                                    ensureTick();
                                 }
                             });
 
-                            card.addEventListener('pointerleave', () => {
+                            card.addEventListener('pointerleave', function () {
                                 hovering = false;
                                 targetRx = 0;
                                 targetRy = 0;
                                 card.classList.remove('is-hovering');
+                                ensureTick();
                             });
 
                             function tick() {
+                                rafId = 0;
                                 if (!document.body.contains(card)) return;
-                                if (!reduced) {
-                                    const ease = hovering && !inputFocused ? 0.14 : 0.09;
-                                    curRx += (targetRx - curRx) * ease;
-                                    curRy += (targetRy - curRy) * ease;
-                                    if (!hovering && Math.abs(curRx) < 0.015 && Math.abs(curRy) < 0.015) {
-                                        if (curRx !== 0 || curRy !== 0) {
-                                            curRx = 0;
-                                            curRy = 0;
-                                            card.style.transform = '';
-                                        }
-                                    } else {
-                                        card.style.transform =
-                                            'perspective(1100px) rotateX(' + curRx.toFixed(3) + 'deg) rotateY(' + curRy.toFixed(3) + 'deg) translateZ(0)';
-                                    }
+                                var ease = hovering && !inputFocused ? 0.14 : 0.09;
+                                curRx += (targetRx - curRx) * ease;
+                                curRy += (targetRy - curRy) * ease;
+                                var settled = Math.abs(targetRx - curRx) < 0.015 && Math.abs(targetRy - curRy) < 0.015;
+                                if (!hovering && Math.abs(curRx) < 0.015 && Math.abs(curRy) < 0.015) {
+                                    curRx = 0;
+                                    curRy = 0;
+                                    card.style.transform = '';
+                                    return;
                                 }
-                                requestAnimationFrame(tick);
+                                card.style.transform =
+                                    'perspective(1100px) rotateX(' + curRx.toFixed(3) + 'deg) rotateY(' + curRy.toFixed(3) + 'deg) translateZ(0)';
+                                if (hovering || !settled) {
+                                    rafId = requestAnimationFrame(tick);
+                                }
                             }
-                            requestAnimationFrame(tick);
                         })();
                     """)
 
@@ -228,8 +245,8 @@ def render_login(invite_code: str = ""):
                         "注册新账号 / 邀请码激活 →",
                         color=None,
                         on_click=lambda: _show_unified_register_dialog(init_invite=invite_code),
-                    ).props("flat dense no-caps").classes("login-hint-text text-xs").style("color:#FCA5A5; padding:0;")
-                    ui.label("会计 · 企业 · 客户统一入口").classes("login-hint-copy text-xs").style("color:#94A3B8;")
+                    ).props("flat dense no-caps").classes("login-hint-text text-xs").style("color:#C8102E; font-weight:600; padding:4px 6px;")
+                    ui.label("会计 · 企业 · 客户统一入口").classes("login-hint-copy text-xs").style("color:#64748B;")
 
     # 若通过 /?invite=INV-XXXX-XXXX 邀请链接进入，自动弹出统一注册弹窗并定位至「客户邀请码注册」
     if invite_code:
@@ -295,7 +312,7 @@ def do_login(username, password, login_btn, remember, username_input):
             "method:'POST',credentials:'same-origin',"
             "headers:{'Content-Type':'application/json'},"
             "body:JSON.stringify({token:tok})"
-            "}).finally(function(){window.location.href='/';});"
+            "}).then(function(){window.location.href='/';},function(){window.location.href='/';});"
             "}catch(e){console.error(e);window.location.href='/';}"
         )
     else:
@@ -318,6 +335,7 @@ def _show_unified_register_dialog(init_invite: str = ""):
     default_tab = "invite" if init_invite else "saas"
 
     def _finish_login_cookie(user: dict, ledger_id=None, ok_msg: str = "注册成功，正在进入系统…"):
+        """注册成功后写入会话状态与安全认证 Cookie 并跳转系统主页。"""
         state.current_user = user
         if ledger_id is not None:
             state.selected_ledger_id = ledger_id
@@ -332,11 +350,12 @@ def _show_unified_register_dialog(init_invite: str = ""):
             "method:'POST',credentials:'same-origin',"
             "headers:{'Content-Type':'application/json'},"
             "body:JSON.stringify({token:tok})"
-            "}).finally(function(){window.location.href='/';});"
+            "}).then(function(){window.location.href='/';},function(){window.location.href='/';});"
             "}catch(e){console.error(e);window.location.href='/';}"
         )
 
     def _send_sms_helper(phone_val: str, purpose: str):
+        """调用短信服务发送注册验证码并提示发送结果。"""
         try:
             req = getattr(getattr(context, "client", None), "request", None)
             res = SmsService.send_code(phone_val or "", purpose, client_ip=get_client_ip(req))
@@ -349,12 +368,12 @@ def _show_unified_register_dialog(init_invite: str = ""):
             show_toast(str(exc), "error")
 
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[560px] max-w-full"):
+    with dlg, ui.card().classes("w-[560px] max-w-[95vw] max-h-[92vh] overflow-y-auto"):
         with ui.card_section().classes("pb-1"):
             ui.label(f"{APP_TITLE} 统一账号注册").classes("text-lg font-bold")
             ui.label("企业自主开账套、客户邀请码激活与客户自助申请均在此同一入口完成，注册后按角色自动进入专属工作台。").classes("text-xs text-grey-6")
 
-        with ui.tabs(value=default_tab).classes("w-full border-b px-3").style("border-color:#E2E8F0") as reg_tabs:
+        with ui.tabs(value=default_tab).props("inline-label outside-arrows mobile-arrows align=left").classes("w-full border-b px-3").style("border-color:#E2E8F0") as reg_tabs:
             ui.tab("saas", label="新企业开账套", icon="domain_add").props("no-caps")
             ui.tab("invite", label="客户邀请码注册", icon="vpn_key").props("no-caps")
             ui.tab("apply", label="申请客户账号", icon="how_to_reg").props("no-caps")
@@ -363,22 +382,23 @@ def _show_unified_register_dialog(init_invite: str = ""):
             # ── 1. 新企业开账套（SaaS 多租户独立隔离账套） ──
             with ui.tab_panel("saas").classes("gap-2.5"):
                 comp_inp = ui.input("企业名称 *", placeholder="例如：星海智能科技有限公司").props("outlined dense").classes("w-full")
-                with ui.row().classes("w-full gap-2 items-center"):
-                    phone_inp = ui.input("手机号（11位）*", placeholder="用于接收短信验证码").props("outlined dense").classes("flex-1")
+                with ui.row().classes("w-full gap-2 items-center flex-wrap"):
+                    phone_inp = ui.input("手机号（11位）*", placeholder="用于接收短信验证码").props("outlined dense").classes("flex-1 min-w-[160px]")
                     ui.button("获取验证码", color="primary", on_click=lambda: _send_sms_helper(phone_inp.value, "saas_register")).props("dense outline no-caps")
-                with ui.row().classes("w-full gap-2"):
-                    sms_inp = ui.input("短信验证码（6位）*", placeholder="6 位数字").props("outlined dense").classes("w-40")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    sms_inp = ui.input("短信验证码（6位）*", placeholder="6 位数字").props("outlined dense").classes("w-40 flex-1 min-w-[130px]")
                     std_sel = ui.select(
                         options={"small_business": "小企业会计准则", "enterprise": "企业会计准则"},
                         value="small_business",
                         label="默认会计准则",
-                    ).props("outlined dense").classes("flex-1")
+                    ).props("outlined dense").classes("flex-1 min-w-[160px]")
                 user_inp = ui.input("管理员账号 *", placeholder="3-40 位字母、数字或下划线").props("outlined dense").classes("w-full")
-                with ui.row().classes("w-full gap-2"):
-                    pwd_inp = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
-                    pwd2_inp = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    pwd_inp = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1 min-w-[160px]")
+                    pwd2_inp = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1 min-w-[160px]")
 
                 def _do_saas():
+                    """提交企业自助开通注册表单并创建初始账套与管理员账号。"""
                     if _os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER", "true").strip().lower() not in ("1", "true", "yes"):
                         show_toast("当前实例已关闭公开企业自助注册，请联系系统管理员开通账号", "error")
                         return
@@ -412,6 +432,7 @@ def _show_unified_register_dialog(init_invite: str = ""):
                 inv_code = ui.input("专属邀请码 *", value=init_invite, placeholder="例如：INV-A1B2-C3D4").props("outlined dense").classes("w-full")
 
                 def _check_inv(_e=None):
+                    """实时校验邀请码有效性并在界面展示对应账套与角色信息。"""
                     c = (inv_code.value or "").strip()
                     if not c:
                         inv_info.text = ""
@@ -428,17 +449,18 @@ def _show_unified_register_dialog(init_invite: str = ""):
                     _check_inv()
                 inv_code.on("blur", _check_inv)
 
-                with ui.row().classes("w-full gap-2 items-center"):
-                    inv_phone = ui.input("手机号（11位）*").props("outlined dense").classes("flex-1")
+                with ui.row().classes("w-full gap-2 items-center flex-wrap"):
+                    inv_phone = ui.input("手机号（11位）*").props("outlined dense").classes("flex-1 min-w-[160px]")
                     ui.button("获取验证码", color="primary", on_click=lambda: _send_sms_helper(inv_phone.value, "portal_invite")).props("dense outline no-caps")
-                with ui.row().classes("w-full gap-2"):
-                    inv_sms = ui.input("短信验证码（6位）*").props("outlined dense").classes("w-40")
-                    inv_user = ui.input("设置登录账号 *", placeholder="3-40 位字母或数字").props("outlined dense").classes("flex-1")
-                with ui.row().classes("w-full gap-2"):
-                    inv_pwd = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
-                    inv_pwd2 = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    inv_sms = ui.input("短信验证码（6位）*").props("outlined dense").classes("w-40 flex-1 min-w-[130px]")
+                    inv_user = ui.input("设置登录账号 *", placeholder="3-40 位字母或数字").props("outlined dense").classes("flex-1 min-w-[160px]")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    inv_pwd = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1 min-w-[160px]")
+                    inv_pwd2 = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1 min-w-[160px]")
 
                 def _do_invite():
+                    """提交受邀成员注册表单并完成账号激活登录。"""
                     if (inv_pwd.value or "") != (inv_pwd2.value or ""):
                         show_toast("两次输入的密码不一致", "warning")
                         return
@@ -462,18 +484,19 @@ def _show_unified_register_dialog(init_invite: str = ""):
             with ui.tab_panel("apply").classes("gap-2.5"):
                 ui.label("没有邀请码？填写企业信息提交申请，专属会计审批通过并绑定往来后，即可在当前登录页直接登录。").classes("text-xs text-grey-6")
                 ap_comp = ui.input("企业名称 *").props("outlined dense").classes("w-full")
-                with ui.row().classes("w-full gap-2"):
-                    ap_tax = ui.input("纳税人识别号（税号）").props("outlined dense").classes("flex-1")
-                    ap_contact = ui.input("联系人姓名").props("outlined dense").classes("w-36")
-                with ui.row().classes("w-full gap-2 items-center"):
-                    ap_phone = ui.input("手机号（11位）*").props("outlined dense").classes("flex-1")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    ap_tax = ui.input("纳税人识别号（税号）").props("outlined dense").classes("flex-1 min-w-[160px]")
+                    ap_contact = ui.input("联系人姓名").props("outlined dense").classes("w-36 flex-1 min-w-[130px]")
+                with ui.row().classes("w-full gap-2 items-center flex-wrap"):
+                    ap_phone = ui.input("手机号（11位）*").props("outlined dense").classes("flex-1 min-w-[160px]")
                     ui.button("获取验证码", color="primary", on_click=lambda: _send_sms_helper(ap_phone.value, "portal_apply")).props("dense outline no-caps")
-                with ui.row().classes("w-full gap-2"):
-                    ap_sms = ui.input("短信验证码（6位）*").props("outlined dense").classes("w-40")
-                    ap_user = ui.input("期望登录账号 *", placeholder="3-40 位字母或数字").props("outlined dense").classes("flex-1")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    ap_sms = ui.input("短信验证码（6位）*").props("outlined dense").classes("w-40 flex-1 min-w-[130px]")
+                    ap_user = ui.input("期望登录账号 *", placeholder="3-40 位字母或数字").props("outlined dense").classes("flex-1 min-w-[160px]")
                 ap_pwd = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
 
                 def _do_apply():
+                    """提交客户门户自助开通申请单等待会计审核。"""
                     try:
                         RegistrationService.submit_portal_application(
                             company_name=(ap_comp.value or "").strip(),
@@ -493,8 +516,3 @@ def _show_unified_register_dialog(init_invite: str = ""):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")
                     ui.button("提交开通申请", color="primary", on_click=_do_apply).props("no-caps")
     dlg.open()
-
-
-def _show_saas_register_dialog():
-    """向后兼容别名：打开统一注册弹窗并定位至新企业开账套。"""
-    _show_unified_register_dialog(init_invite="")

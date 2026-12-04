@@ -1,9 +1,7 @@
 """凭证详情"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import refresh_main, show_toast
-from app.components.ui_components import StatusBadge
-from app.services import VoucherService, AccountService
+from app.services import VoucherService
 from app.pages.journal_actions import (
     do_submit_review, do_approve_voucher, do_post_voucher, do_direct_post_voucher,
     show_reverse_dialog, show_reject_dialog, do_delete_voucher,
@@ -11,6 +9,7 @@ from app.pages.journal_actions import (
 
 
 def render_voucher_detail(voucher_no):
+    """渲染指定凭证的详情卡片、分录明细与按角色控制的流转操作栏。"""
     detail = VoucherService.get_detail(state.selected_ledger_id, voucher_no)
     if not detail or not isinstance(detail, dict):
         return
@@ -38,7 +37,7 @@ def render_voucher_detail(voucher_no):
     with ui.card().classes("w-full"):
         # ── 流程进度条 ──
         with ui.card_section().classes("py-1.5 px-3 border-b").style("border-color:var(--c-border-light)"):
-            with ui.row().classes("items-center justify-center gap-0"):
+            with ui.row().classes("items-center justify-center gap-0 flex-wrap vc-flow-bar"):
                 for i, (skey, slabel, sicon) in enumerate(flow_steps):
                     is_active = status == skey
                     is_passed = i < cur_rank
@@ -56,11 +55,11 @@ def render_voucher_detail(voucher_no):
 
         # ── 头部信息 ──
         with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light);background:var(--c-bg-hover)"):
-            with ui.row().classes("items-center justify-between"):
-                with ui.row().classes("items-center gap-2"):
+            with ui.row().classes("items-center justify-between flex-wrap gap-2"):
+                with ui.row().classes("items-center gap-2 flex-wrap"):
                     ui.label(voucher_no).classes("font-bold text-base").style("color:var(--c-text-primary)")
                     ui.badge(status_labels.get(status, status), color=status_colors.get(status, "grey"))
-                with ui.row().classes("gap-4 text-xs").style("color:var(--c-text-muted)"):
+                with ui.row().classes("gap-3 flex-wrap text-xs").style("color:var(--c-text-muted)"):
                     ui.label(f"📅 {detail.get('date', '')}")
                     ui.label(f"📝 {detail.get('description', '')}")
 
@@ -117,8 +116,8 @@ def render_voucher_detail(voucher_no):
                 ui.label("暂无操作记录").classes("text-xs").style("color:var(--c-text-muted)")
 
         # ── 操作按钮（按状态显示）──
-        with ui.card_section().classes("py-1 px-3"):
-            with ui.row().classes("justify-end gap-1"):
+        with ui.card_section().classes("py-1.5 px-3"):
+            with ui.row().classes("justify-end gap-2 flex-wrap vc-detail-actions"):
                 if status in ("draft", "rejected"):
                     if role in ("admin", "accountant"):
                         ui.button("编辑", icon="edit", on_click=lambda: _show_edit_dialog(detail)).props("flat dense")
@@ -154,5 +153,6 @@ def render_voucher_detail_page():
 
 def _show_edit_dialog(detail):
     # deferred to avoid circular import: journal_form_v2 -> ui_helpers -> journal_detail
+    """延迟导入并打开凭证编辑弹窗以避免模块循环依赖。"""
     from app.pages.journal_form_v2 import show_edit_voucher_dialog
     show_edit_voucher_dialog(detail)

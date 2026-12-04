@@ -11,10 +11,12 @@ from app.services import LedgerService, PayrollService
 
 
 def _yuan(value):
+    """将薪资整型分金额格式化为人民币元文本。"""
     return f"¥{int(value or 0) / 100:,.2f}"
 
 
 def render_payroll():
+    """渲染薪酬管理主页面，展示员工名册与月度薪资汇总。"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -28,14 +30,14 @@ def render_payroll():
     start_default = min(periods) if periods else f"{date.today().year}01"
     end_default = max(periods) if periods else current_period
 
-    with ui.card().classes("w-full"):
+    with ui.card().classes("w-full report-card"):
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
-            with ui.row().classes("w-full items-center justify-between"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                 SectionHeader("工资统计表", icon="payments")
-                ui.button("员工与工资录入", icon="person_add", on_click=lambda: _show_entry_dialog(ledger_id)).props("dense color=primary")
+                ui.button("员工与工资录入", icon="person_add", on_click=lambda: _show_entry_dialog(ledger_id)).props("dense no-caps color=primary")
 
         with ui.card_section().classes("py-2 px-4"):
-            with ui.row().classes("items-center gap-2"):
+            with ui.row().classes("items-center gap-2 flex-wrap"):
                 start_period = ui.input("开始期间", value=start_default).props("outlined dense mask=######").classes("w-36")
                 end_period = ui.input("结束期间", value=end_default).props("outlined dense mask=######").classes("w-36")
                 ui.button("查询", icon="search", on_click=lambda: _refresh_summary(
@@ -62,6 +64,7 @@ def render_payroll():
 
 
 def _summary_rows(ledger_id, start_period, end_period):
+    """查询并格式化指定起止期间的部门薪资汇总行数据。"""
     return [{
         **row,
         "gross_salary": _yuan(row["gross_salary"]),
@@ -74,6 +77,7 @@ def _summary_rows(ledger_id, start_period, end_period):
 
 
 def _refresh_summary(ledger_id, start_period, end_period, table):
+    """按所选期间刷新薪资统计汇总表格并提示更新完成。"""
     try:
         table.rows = _summary_rows(ledger_id, start_period, end_period)
         table.update()
@@ -83,16 +87,17 @@ def _refresh_summary(ledger_id, start_period, end_period, table):
 
 
 def _show_entry_dialog(ledger_id):
+    """弹出员工月度薪资录入与实发试算对话框。"""
     employees = PayrollService.get_employees(ledger_id)
     options = {
         employee["id"]: f"{employee['employee_no']} {employee['name']} · {employee.get('department') or '未分配部门'}"
         for employee in employees
     }
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[600px] max-w-full"):
+    with dialog, ui.card().classes("w-[600px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("员工与工资录入").classes("text-lg font-bold")
-        with ui.tabs().classes("w-full") as tabs:
+        with ui.tabs().props("inline-label outside-arrows mobile-arrows align=left").classes("w-full") as tabs:
             ui.tab("月度工资")
             ui.tab("新增员工")
         with ui.tab_panels(tabs, value="月度工资"):
@@ -102,6 +107,7 @@ def _show_entry_dialog(ledger_id):
                 preview_lbl = ui.label("预计实发：¥0.00  |  公司人力成本：¥0.00").classes("text-xs font-mono my-1").style("color:var(--c-primary)")
 
                 def _update_preview(_e=None):
+                    """根据应发工资、个人扣除与个税实时更新实发与用工成本预览。"""
                     g = float(gross.value or 0)
                     d_val = float(deductions.value or 0)
                     emp_val = float(employer.value or 0)
@@ -142,11 +148,13 @@ def _show_entry_dialog(ledger_id):
 
 
 def _to_cents(value):
+    """使用四舍五入高精度将元金额转换为整型分。"""
     amount = Decimal(str(value or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return int(amount * 100)
 
 
 def _save_record(dialog, ledger_id, employee_id, period, gross, deductions, employer, tax):
+    """校验员工与金额字段后保存月度薪资发放记录。"""
     try:
         if not employee_id:
             raise ValueError("请选择员工")
@@ -167,6 +175,7 @@ def _save_record(dialog, ledger_id, employee_id, period, gross, deductions, empl
 
 
 def _save_employee(dialog, ledger_id, employee_no, employee_name, department):
+    """校验并创建新的员工档案记录。"""
     try:
         PayrollService.create_employee(ledger_id, employee_no, employee_name, department)
         ui.notify("员工已创建", type="positive")

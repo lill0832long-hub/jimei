@@ -1,4 +1,4 @@
-"""Database module: ai domain"""
+"""底层数据库模块：智能做账规则与只读查询域。"""
 
 from .connection import get_conn, transaction, DB_PATH, clear_query_cache
 

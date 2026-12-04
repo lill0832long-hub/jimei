@@ -37,12 +37,13 @@ def render_reports_center():
         active_tab = "balance_sheet"
 
     # 顶部工具栏
-    with ui.row().classes("items-center gap-3 w-full reports-toolbar"):
-        ui.icon("assessment", size="28px").classes("text-primary")
-        ui.label("财务报表中心").classes("text-h6 text-weight-bold")
-        ui.space()
+    with ui.row().classes("items-center justify-between gap-2 w-full reports-toolbar"):
         with ui.row().classes("items-center gap-2"):
+            ui.icon("assessment", size="28px").classes("text-primary")
+            ui.label("财务报表中心").classes("text-h6 text-weight-bold")
+        with ui.row().classes("items-center gap-2 flex-wrap"):
             def _on_period_change():
+                """切换报表中心公共会计期间并刷新当前报表页签。"""
                 state.selected_year = int(year_sel.value)
                 state.selected_month = int(month_sel.value)
                 state._dashboard_cache = None
@@ -52,27 +53,32 @@ def render_reports_center():
                 {str(y): str(y) + "年" for y in range(2020, 2031)},
                 value=str(state.selected_year), label="年度",
                 on_change=lambda e: _on_period_change()
-            ).props("outlined dense").style("min-width: 132px;")
+            ).props("outlined dense").style("min-width: 112px;")
             month_sel = ui.select(
                 {str(m): str(m) + "月" for m in range(1, 13)},
                 value=str(state.selected_month), label="月份",
                 on_change=lambda e: _on_period_change()
-            ).props("outlined dense").style("min-width: 100px;")
+            ).props("outlined dense").style("min-width: 92px;")
             ui.button("刷新", icon="refresh", color="primary",
                       on_click=lambda: refresh_main()).props("dense no-caps")
 
-    # 4 合 1 财报标签页
+    # 4 合 1 财报标签页（按需单面板懒渲染，避免首屏同时跑完 4 大报表 SQL 与 DOM）
+    from app.pages.hubs import bind_lazy_tab_panels
+
     with ui.tabs(
         value=active_tab,
-        on_change=lambda e: state._hub_tabs.__setitem__("reports_center", e.value),
-    ).classes("w-full reports-tabs") as tabs:
+    ).props("inline-label outside-arrows mobile-arrows align=left").classes("w-full reports-tabs") as tabs:
         for key, label, icon, _ in _REPORT_TABS:
             ui.tab(key, label=label, icon=icon).props("no-caps")
 
-    with ui.tab_panels(tabs, value=active_tab).classes("w-full reports-tab-panels"):
-        for key, _, _, _ in _REPORT_TABS:
-            with ui.tab_panel(key).classes("reports-tab-panel"):
-                _render_report_content(key)
+    bind_lazy_tab_panels(
+        tabs,
+        active_tab,
+        {key: (lambda k=key: _render_report_content(k)) for key, _, _, _ in _REPORT_TABS},
+        panels_classes="w-full reports-tab-panels",
+        panel_classes="reports-tab-panel",
+        on_switch=lambda key: state._hub_tabs.__setitem__("reports_center", key),
+    )
 
 
 def _render_report_content(report):

@@ -20,7 +20,7 @@ OUT_FILE = REPO_ROOT / "docs" / "TREE_INDEX.md"
 # 仅纳入 Nivo V2.1 仓库本体文件，排除运行态/依赖/外挂目录与敏感配置
 EXCLUDE_DIRS = {
     ".git", ".pip-packages", "__pycache__", "node_modules", ".pytest_cache",
-    ".kilo", ".gstack", "karpathy_2026", "data", "logs", "backups", ".venv",
+    ".kilo", ".gstack", "karpathy_2026", "data", "logs", "backups", "exports", ".venv",
 }
 EXCLUDE_FILES = {
     ".env", ".nivo_secret", "finance_v2.db", "finance_v2.db-shm", "finance_v2.db-wal",
@@ -30,14 +30,17 @@ EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".log", ".tmp", ".bak", ".db", ".db-shm", ".
 
 DIR_DESCRIPTIONS = {
     "app": "核心应用层（FastAPI / NiceGUI / 安全 / 路由 / MVC 分层）",
+    "app/assets": "后端专用非公开静态资产（仅服务端本地读取，不经 HTTP /static 暴露）",
+    "app/assets/fonts": "后端 PDF 报表专用开源中文字体（霞鹜新晰黑 Plus，ReportLab 子集嵌入）",
+    "app/assets/fonts/licenses": "后端 PDF 字体上游开源授权协议全文（IPA Font License v1.0）",
     "app/components": "共享 UI 组件、主题状态管理与表格/弹窗渲染辅助",
     "app/models": "SQLAlchemy ORM 数据模型与数据库 Schema 自动升级定义",
     "app/pages": "NiceGUI 业务页面模块（总账、凭证、报表、往来、门户、设置等）",
-    "app/repository": "数据访问仓储层（封装 SQL / ORM 查询与事务操作）",
+    "app/repository": "数据访问仓储层（封装 SQL / ORM 查询、账套隔离缓存与事务操作）",
     "app/services": "领域业务服务层（凭证过账、发票、报表、认证、AI、存储等）",
-    "app/static": "静态前端资源（模块化 CSS 样式表、交互脚本、SVG 图标、本地开源字体）",
-    "app/static/fonts": "本地自托管免费可商用字体与样式表（Inter / JetBrains Mono / 霞鹜新晰黑 Plus）",
-    "app/static/fonts/licenses": "随仓保留的上游开源字体正式授权协议全文（SIL OFL 1.1 / IPA Font License v1.0）",
+    "app/static": "静态前端资源（模块化 CSS 样式表、ES5 交互脚本、纯矢量 SVG、8 份本地前端字体）",
+    "app/static/fonts": "前端自托管免费可商用字体与样式表（仅保留 8 份在用 Inter / JetBrains Mono latin WOFF2）",
+    "app/static/fonts/licenses": "前端自托管字体上游开源授权协议全文（SIL OFL 1.1）",
     "app/static/icons": "自定义矢量 SVG 导航与品牌图标",
     "app/static/style": "模块化 CSS（Tokens / 侧边栏 / 仪表盘 / 凭证 / 报表等）",
     "app/utils": "通用工具模块（安全 JSON 读写、PDF 导出、会计期间工具）",
@@ -69,7 +72,7 @@ FILE_HINTS = {
     "MEMORY.md": "项目级核心记忆入口",
     ".gitignore": "Git 忽略规则（隔离敏感配置、数据库、缓存与外部脚本）",
     "app/security.py": "安全核心（CSP、CSRF、HMAC 令牌、速率限制、角色鉴权）",
-    "app/routes.py": "核心页面路由注册与鉴权拦截分发",
+    "app/routes.py": "全局请求体流式限流（413）、安全响应头、API 审计日志中间件与 REST v1 路由总注册",
     "app/api_v1.py": "核心财务 REST API v1 端点",
     "app/api_portal.py": "客户门户 REST API 与文件安全上传/下载端点",
     "app/api_registration.py": "自助注册、短信验证码与账号激活 API",
@@ -193,6 +196,7 @@ def build_ascii_tree(files: list[Path]) -> str:
     lines = ["Nivo-V2.1 (E:\\ClaudeCode\\my-project)/"]
 
     def walk(node: dict, prefix: str, rel_parts: list[str]):
+        """递归遍历目录树字典并格式化输出带缩进枝干与注释的行列表。"""
         # 目录排在文件之前，按名称排序
         entries = sorted(node.items(), key=lambda kv: (not isinstance(kv[1], dict), kv[0].lower()))
         for idx, (name, val) in enumerate(entries):
@@ -214,6 +218,7 @@ def build_ascii_tree(files: list[Path]) -> str:
                 lines.append(f"{prefix}{branch}{name}{note}")
 
     def _iter_leaves(d: dict):
+        """递归迭代目录节点下的全部叶子文件，用于统计子目录文件总数。"""
         for v in d.values():
             if isinstance(v, dict):
                 yield from _iter_leaves(v)
@@ -311,7 +316,7 @@ def generate() -> str:
 
     md = f"""---
 title: Nivo V2.1 仓库全景树图索引
-version: V2.1 (Pre-Launch R3 Three-Party Engineering Sign-Off)
+version: V2.1 (Pre-Launch Final 6-Item Cleanup & Mobile/Perf Sign-Off)
 repo: E:\\ClaudeCode\\my-project
 updated: {now_str}
 tags: [nivo, tree-index, architecture, catalog]
@@ -321,7 +326,7 @@ tags: [nivo, tree-index, architecture, catalog]
 
 > **统一仓库路径**：`E:\\ClaudeCode\\my-project`（远端 `origin`: `git@github.com:lill0832long-hub/jimei.git`）  
 > **同步快照**：共收录 **{len(files)} 个**仓库文件 · **{total_lines:,} 行**源码/文档 · **{fmt_size(total_bytes)}**（自动生成于 `{now_str}`，可执行 `python scripts/generate_tree_index.py` 一键刷新）  
-> **质量基线**：Codex Round 6 + 上线前 6 项三方联合终审（Antigravity + Codex R3 + OpenCode R3）工程侧一致签认 `PASS / PASS WITH NOTES`（0 P0 / 0 P1 · `162/162` 回归全绿 · 全站自托管开源字体零外链 · SQLite `23/23` 复合索引全就绪）
+> **质量基线**：Codex Round 6 + 移动端/平板深度适配与全链路性能优化 + 上线前 6 项深度清理终检（0 P0 / 0 P1 · 前后端字体物理隔离零外链 · 56 标准 REST API + 2 页面入口零僵尸路由 · 后端/页面/壳层 100% 中文 docstring · SQLite `23/23` 复合索引全就绪）
 
 ---
 
@@ -341,7 +346,8 @@ flowchart TD
 
     APP --> PAGES["页面层 app/pages/ ({pages_cnt} 页面)"]
     APP --> COMP["组件层 app/components/ ({comp_cnt} 模块)"]
-    APP --> STATIC["静态资源 app/static/ (CSS/JS/SVG/自托管字体)"]
+    APP --> STATIC["前端静态资源 app/static/ (CSS/ES5 JS/SVG/8 份 WOFF2)"]
+    APP --> ASSETS["后端专用资产 app/assets/ (PDF 专用 CJK 字体，不经 /static 暴露)"]
     APP --> API["API 与安全层: routes · api_v1 · api_portal · api_registration · security"]
     APP --> SVC["业务服务层 app/services/ ({svc_cnt} 服务)"]
     APP --> REPO["仓储层 app/repository/ ({repo_cnt} 仓储)"]
@@ -410,7 +416,7 @@ flowchart LR
 ### 4.1 入口、路由与安全防护层
 - [`app.py`](../app.py) — 应用主入口（NiceGUI + FastAPI 集成、全局安全响应头、定时备份与生命周期）
 - [`app/security.py`](../app/security.py) — 统一安全内核（Bcrypt 口令哈希、HMAC 会话令牌、CSRF 校验、登录限流、SVG/XML 跨解析器上传净化、RBAC 权限校验）
-- [`app/routes.py`](../app/routes.py) — 前端页面路由表与未登录重定向守卫
+- [`app/routes.py`](../app/routes.py) — 全局流式请求体限流（413）、安全响应头注入、`/api/*` 访问日志中间件与 REST API v1 路由总注册
 - [`app/api_v1.py`](../app/api_v1.py) — 核心账务 REST API（仪表盘、凭证、科目、报表、往来、预算、固定资产、审计）
 - [`app/api_portal.py`](../app/api_portal.py) — 客户自助门户 API（对账单、工单、安全附件上传下载、多租户隔离）
 - [`app/api_registration.py`](../app/api_registration.py) — 用户注册、短信验证码与审批流 API

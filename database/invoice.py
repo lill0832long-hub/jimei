@@ -1,4 +1,4 @@
-"""Database module: invoice domain"""
+"""底层数据库模块：进销项发票管理与认证状态域。"""
 
 from .connection import get_conn, transaction, DB_PATH
 

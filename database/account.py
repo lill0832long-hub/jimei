@@ -1,4 +1,4 @@
-"""Database module: account domain"""
+"""底层数据库模块：会计科目与银行账户管理域。"""
 
 from .connection import get_conn, release_conn, transaction, DB_PATH, clear_query_cache
 from .period import get_opening_balance
@@ -110,6 +110,7 @@ def get_account_balances(ledger_id, year, month) -> list[dict]:
     return results
 
 def get_accounts(category=None):
+    """查询所有已启用的会计科目，可按科目大类筛选并按编码升序返回。"""
     conn = get_conn()
     try:
         if category:
@@ -121,6 +122,7 @@ def get_accounts(category=None):
     return [dict(r) for r in rows]
 
 def add_account(code, name, category, sub_category=None, parent_code=None):
+    """新增单条会计科目记录（编码已存在时忽略）并刷新查询缓存。"""
     conn = get_conn()
     try:
         conn.execute(

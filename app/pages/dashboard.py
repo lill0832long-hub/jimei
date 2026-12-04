@@ -1,35 +1,93 @@
 """仪表盘"""
-import os, sys, shutil
+import os, sys, shutil, time
 from datetime import datetime
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main, drill_down_to_voucher
-from app.components.ui_components import KpiCard, HeroKpiCard, TickerKpiStrip, EmptyState, SectionHeader, StatusBadge, MetricRow
-from app.services import LedgerService, ReportService, VoucherService, AuthService
+from app.components.ui_components import HeroKpiCard, TickerKpiStrip, EmptyState, SectionHeader, MetricRow
+from app.services import LedgerService, ReportService, VoucherService
 from app.services.backup import _backup_status, _AUTO_BACKUP_DIR, _AUTO_BACKUP_INTERVAL_HOURS
 from app.utils.period import generate_periods
 from database.connection import DB_PATH
 
-# 外部 API（已关闭）
-_EXTERNAL_APIS_OK = False
 _AUTO_BACKUP_ENABLED = True
+_HEALTH_CACHE = {"ts": 0.0, "ver": None, "data": None}
+_DB_INTEGRITY_CACHE = {"ts": 0.0, "ok": True}
+_HEALTH_TTL_SECONDS = 60.0
+_DB_INTEGRITY_TTL_SECONDS = 300.0
+_DASHBOARD_SNAPSHOT_TTL_SECONDS = 20.0
 
-def _check_database_integrity():
-    """检查数据库完整性"""
+
+def _get_backend_ledger_version(ledger_id):
+    """获取后端指定账套缓存写代数（兼容未导出时回退），任意后端写入后自动失效仪表盘快照。"""
+    try:
+        from app.repository import _cache as repo_cache
+        ver_fn = getattr(repo_cache, "get_ledger_cache_version", None)
+        if callable(ver_fn):
+            return ver_fn(ledger_id)
+        sig_fn = getattr(repo_cache, "_current_db_signature", None)
+        if callable(sig_fn):
+            return sig_fn()
+    except Exception:
+        return None
+    return None
+
+
+def _get_backend_global_version():
+    """获取后端全局缓存写代数，确保健康遥测计数在写入或外部修改后自动失效刷新。"""
+    try:
+        from app.repository import _cache as repo_cache
+        ver_fn = getattr(repo_cache, "get_global_cache_version", None)
+        if callable(ver_fn):
+            return ver_fn()
+        sig_fn = getattr(repo_cache, "_current_db_signature", None)
+        if callable(sig_fn):
+            return sig_fn()
+    except Exception:
+        return None
+    return None
+
+
+def _invalidate_health_cache():
+    """清空仪表盘系统健康遥测与完整性检查缓存。"""
+    _HEALTH_CACHE["ts"] = 0.0
+    _HEALTH_CACHE["ver"] = None
+    _HEALTH_CACHE["data"] = None
+    _DB_INTEGRITY_CACHE["ts"] = 0.0
+
+
+def _check_database_integrity(force: bool = False):
+    """检查数据库完整性（采用快速校验并缓存结果，避免每次进仪表盘全库扫描）"""
     import sqlite3
+    now = time.monotonic()
+    if not force and _DB_INTEGRITY_CACHE["ts"] > 0 and (now - _DB_INTEGRITY_CACHE["ts"]) < _DB_INTEGRITY_TTL_SECONDS:
+        return _DB_INTEGRITY_CACHE["ok"]
     try:
         _conn = sqlite3.connect(DB_PATH, timeout=10)
         try:
-            res = _conn.execute("PRAGMA integrity_check").fetchone()
-            return bool(res and res[0] == "ok")
+            res = _conn.execute("PRAGMA quick_check(1)").fetchone()
+            ok = bool(res and res[0] == "ok")
         finally:
             _conn.close()
     except Exception:
-        return False
+        ok = False
+    _DB_INTEGRITY_CACHE["ts"] = now
+    _DB_INTEGRITY_CACHE["ok"] = ok
+    return ok
 
-def _get_system_health():
-    """获取系统健康状态"""
-    import shutil
+
+def _get_system_health(force: bool = False):
+    """获取系统健康状态（带 60 秒模块级缓存并联动后端全局写代数，写入后自动失效）"""
+    now = time.monotonic()
+    global_ver = _get_backend_global_version()
+    if (
+        not force
+        and global_ver is not None
+        and _HEALTH_CACHE["data"] is not None
+        and _HEALTH_CACHE["ver"] == global_ver
+        and (now - _HEALTH_CACHE["ts"]) < _HEALTH_TTL_SECONDS
+    ):
+        return _HEALTH_CACHE["data"]
 
     db_path = DB_PATH
     db_size = os.path.getsize(db_path) if os.path.exists(db_path) else 0
@@ -40,7 +98,7 @@ def _get_system_health():
     disk_total_gb = round(disk.total / (1024**3), 2)
     disk_usage_pct = round((disk.used / disk.total) * 100, 1)
 
-    # 数据库统计（通过服务层获取）
+    # 数据库统计（通过服务层获取，剔除仪表盘未展示的全量用户查询）
     try:
         _all_ledgers = LedgerService.get_all()
         ledger_count = len(_all_ledgers) if _all_ledgers else 0
@@ -53,8 +111,7 @@ def _get_system_health():
                         voucher_count += VoucherService.count(_lg_id) or 0
                     except Exception:
                         pass
-        _all_users = AuthService.get_all()
-        user_count = len(_all_users) if _all_users else 0
+        user_count = -1
         entry_count = -1  # 无系统级分录统计服务
     except Exception:
         voucher_count = entry_count = user_count = ledger_count = -1
@@ -65,9 +122,9 @@ def _get_system_health():
     if os.path.exists(backup_dir):
         backup_files = sorted([f for f in os.listdir(backup_dir) if f.endswith('.json')], reverse=True)
 
-    db_healthy = _check_database_integrity()
+    db_healthy = _check_database_integrity(force=force)
 
-    return {
+    result = {
         "status": "healthy" if db_healthy else "error",
         "timestamp": datetime.now().isoformat(),
         "database": {
@@ -98,8 +155,14 @@ def _get_system_health():
             "db_path": db_path,
         }
     }
+    if global_ver is not None and _get_backend_global_version() == global_ver:
+        _HEALTH_CACHE["ts"] = now
+        _HEALTH_CACHE["ver"] = global_ver
+        _HEALTH_CACHE["data"] = result
+    return result
 
 def render_dashboard():
+    """渲染财务经营概览仪表盘，包含核心 KPI、收支趋势图与快捷操作。"""
     _user = state.current_user if isinstance(state.current_user, dict) else None
     if _user and _user.get("role") != "admin":
         if _user.get("ledger_id") is not None:
@@ -127,9 +190,31 @@ def render_dashboard():
             action_label="前往设置"
         )
         return
-    cache_key = (lid, state.selected_year, state.selected_month)
-    if state._dashboard_cache is not None and state._dashboard_cache_key == cache_key:
-        bs, inc, recent_vouchers = state._dashboard_cache
+    ledger_ver = _get_backend_ledger_version(lid)
+    cache_key = (lid, state.selected_year, state.selected_month, ledger_ver)
+    periods = generate_periods(state.selected_year, state.selected_month, 12)
+    prev_month = state.selected_month - 1
+    prev_year = state.selected_year
+    if prev_month < 1:
+        prev_month = 12
+        prev_year -= 1
+
+    now_mono = time.monotonic()
+    cached = state._dashboard_cache
+    if (
+        ledger_ver is not None
+        and isinstance(cached, dict)
+        and state._dashboard_cache_key == cache_key
+        and (now_mono - float(cached.get("ts", 0.0))) < _DASHBOARD_SNAPSHOT_TTL_SECONDS
+    ):
+        bs = cached.get("bs")
+        inc = cached.get("inc")
+        recent_vouchers = cached.get("recent_vouchers")
+        series = cached.get("series")
+        kpi = cached.get("kpi")
+        inc_prev = cached.get("inc_prev")
+        bs_prev = cached.get("bs_prev")
+        structure = cached.get("structure")
     else:
         try:
             bs = ReportService.get_balance_sheet(lid, state.selected_year, state.selected_month)
@@ -143,17 +228,55 @@ def render_dashboard():
             recent_vouchers = VoucherService.get_all(lid, state.selected_year, state.selected_month, limit=8)
         except Exception:
             recent_vouchers = []
-        state._dashboard_cache = (bs, inc, recent_vouchers)
-        state._dashboard_cache_key = cache_key
-    # 确保 bs/inc 永远不是 None（避免后续 .get() 崩溃）
-    if bs is None:
-        bs = {}
-    if inc is None:
-        inc = {}
-    if recent_vouchers is None:
-        recent_vouchers = []
+        try:
+            series = ReportService.get_chart_series(lid, periods)
+        except Exception:
+            series = {"revenue": [], "expense": [], "profit": [], "cash_flow": []}
+        try:
+            kpi = ReportService.get_dashboard_kpi(lid, state.selected_year, state.selected_month)
+        except Exception:
+            kpi = {}
+        try:
+            inc_prev = ReportService.get_income_statement(lid, prev_year, prev_month)
+        except Exception:
+            inc_prev = {}
+        try:
+            bs_prev = ReportService.get_balance_sheet(lid, prev_year, prev_month)
+        except Exception:
+            bs_prev = {}
+        try:
+            structure = ReportService.get_income_structure(lid, state.selected_year, state.selected_month)
+        except Exception:
+            structure = {}
+        # 仅在后端写代数有效且查询期间未变更时回填缓存，防止并发旧读回填脏快照
+        if ledger_ver is not None and _get_backend_ledger_version(lid) == ledger_ver:
+            state._dashboard_cache = {
+                "ts": now_mono,
+                "bs": bs,
+                "inc": inc,
+                "recent_vouchers": recent_vouchers,
+                "series": series,
+                "kpi": kpi,
+                "inc_prev": inc_prev,
+                "bs_prev": bs_prev,
+                "structure": structure,
+            }
+            state._dashboard_cache_key = cache_key
+        else:
+            state._dashboard_cache = None
+            state._dashboard_cache_key = None
 
-    # ── 预拉取核心健康遥测 + 近12月趋势（供主卡 Sparkline 与下方趋势图共用，零重复查询）──
+    # 确保快照对象永远不是 None（避免后续 .get() 崩溃）
+    bs = bs or {}
+    inc = inc or {}
+    recent_vouchers = recent_vouchers or []
+    series = series or {"revenue": [], "expense": [], "profit": [], "cash_flow": []}
+    kpi = kpi or {}
+    inc_prev = inc_prev or {}
+    bs_prev = bs_prev or {}
+    structure = structure or {}
+
+    # ── 预拉取核心健康遥测（带 60s 缓存，回切仪表盘零重复查库）──
     try:
         _health = _get_system_health()
     except Exception:
@@ -167,22 +290,17 @@ def render_dashboard():
     _overall = "healthy" if (_db_ok and _bk_ok and not _dk_warn) else "warning"
     _total_vouchers = _db.get("vouchers", 0) if _db.get("vouchers", -1) >= 0 else len(recent_vouchers)
 
-    periods = generate_periods(state.selected_year, state.selected_month, 12)
-    try:
-        series = ReportService.get_chart_series(lid, periods)
-    except Exception:
-        series = {"revenue": [], "expense": [], "profit": [], "cash_flow": []}
-
     # 智能折叠新手引导：已有凭证时默认折叠为 34px 终端遥测状态带；空账套或手动开启时展开
     _show_guide = state.show_onboarding if state.show_onboarding is not None else (_total_vouchers == 0)
 
     def _toggle_onboarding():
+        """切换仪表盘新手引导横幅的展开或折叠状态。"""
         state.show_onboarding = not _show_guide
         refresh_main()
 
     # ── Zone 0：34px 极简金融终端遥测条（替代冗余的 140px 新手引导 + 重复期间条）──
     with ui.element("div").classes("terminal-telemetry-strip"):
-        with ui.row(wrap=False).classes("items-center gap-3 min-w-0"):
+        with ui.row().classes("telemetry-info-row"):
             dot_cls = "telemetry-dot" + ("" if _overall == "healthy" else " telemetry-dot--warn")
             with ui.element("span").classes(dot_cls):
                 pass
@@ -195,7 +313,7 @@ def render_dashboard():
             ui.label(f"账库 {_db.get('size_mb', 0):.1f} MB").classes("telemetry-item")
             ui.element("span").classes("telemetry-sep")
             ui.label("自动备份 正常" if _bk_ok else "备份 待检").classes("telemetry-item")
-        with ui.row(wrap=False).classes("items-center gap-2 shrink-0"):
+        with ui.row().classes("telemetry-actions-row"):
             ui.button("收起引导" if _show_guide else "使用引导", color=None, on_click=_toggle_onboarding) \
                 .props("flat dense no-caps size=xs").classes("telemetry-btn")
             ui.button("刷新", icon="refresh", color=None, on_click=_refresh_dashboard) \
@@ -223,11 +341,6 @@ def render_dashboard():
                             ui.label(st_desc).classes("text-xs").style("color:var(--c-text-secondary)")
 
     # ── KPI 指标区：主次金字塔布局（4 大核心主卡 + 6 项紧凑金融行情条）──
-    try:
-        kpi = ReportService.get_dashboard_kpi(lid, state.selected_year, state.selected_month)
-    except Exception:
-        kpi = {}
-
     def _calc_trend(cur_val, prev_val):
         """计算环比趋势百分比，无法计算时返回 None"""
         try:
@@ -240,20 +353,6 @@ def render_dashboard():
             return f"{arrow} {abs(pct):.1f}%"
         except (TypeError, ValueError, ZeroDivisionError):
             return None
-
-    prev_month = state.selected_month - 1
-    prev_year = state.selected_year
-    if prev_month < 1:
-        prev_month = 12
-        prev_year -= 1
-    try:
-        inc_prev = ReportService.get_income_statement(lid, prev_year, prev_month)
-    except Exception:
-        inc_prev = {}
-    try:
-        bs_prev = ReportService.get_balance_sheet(lid, prev_year, prev_month)
-    except Exception:
-        bs_prev = {}
 
     total_assets = float(bs.get("total_assets", 0) or 0)
     total_liab = float(bs.get("total_liab", 0) or 0)
@@ -355,7 +454,7 @@ def render_dashboard():
     # ── 第二行：最近凭证 + 快捷操作 ──
     with ui.element("div").classes("panel-split-2-1 mt-1"):
         # 左侧：最近凭证（占 2/3 宽度）
-        with ui.card():
+        with ui.card().classes("dashboard-table-card"):
             with ui.card_section().classes("py-2.5 px-4 pb-1"):
                 SectionHeader("最近凭证", icon="receipt_long", action=lambda: navigate("journal"), action_icon="查看全部")
             if recent_vouchers:
@@ -410,6 +509,7 @@ def render_dashboard():
                     expense_list = series.get("expense", [])
                     if any(value != 0 for value in income_list + expense_list):
                         trend_option = {
+                            "animation": False,
                             "backgroundColor": "transparent",
                             "tooltip": {"trigger": "axis", "backgroundColor": "rgba(255,255,255,0.97)", "borderColor": "#D8DFE9", "textStyle": {"color": "#121721"}},
                             "legend": {"data": ["收入", "费用"], "bottom": 0, "textStyle": {"color": "#525E70", "fontSize": 12}},
@@ -425,13 +525,13 @@ def render_dashboard():
                                 "axisLabel": {"fontSize": 11, "color": "#5B6678", "formatter": "¥{value}"},
                             },
                             "series": [
-                                {"name": "收入", "type": "line", "smooth": True, "data": income_list,
-                                 "itemStyle": {"color": "#C8102E"}, "areaStyle": {"opacity": 0.10}},
-                                {"name": "费用", "type": "line", "smooth": True, "data": expense_list,
-                                 "itemStyle": {"color": "#64748B"}, "areaStyle": {"opacity": 0.09}},
+                                {"name": "收入", "type": "line", "smooth": True, "showSymbol": False, "data": income_list,
+                                 "itemStyle": {"color": "#C8102E"}, "areaStyle": {"color": "rgba(200,16,46,0.08)"}},
+                                {"name": "费用", "type": "line", "smooth": True, "showSymbol": False, "data": expense_list,
+                                 "itemStyle": {"color": "#64748B"}, "areaStyle": {"color": "rgba(100,116,139,0.07)"}},
                             ],
                         }
-                        ui.echart(trend_option).classes("h-64 w-full")
+                        ui.echart(trend_option).classes("h-64 w-full dashboard-echart")
                     else:
                         EmptyState(icon="bar_chart", message="暂无趋势数据")
                 except Exception as exc:
@@ -443,27 +543,25 @@ def render_dashboard():
                 SectionHeader("费用占比分析", icon="pie_chart")
             with ui.card_section().classes("py-3 px-4 flex-1 flex items-center justify-center").style("width: 100%; box-sizing: border-box;"):
                 try:
-                    structure = ReportService.get_income_structure(
-                        lid, state.selected_year, state.selected_month
-                    )
                     expense_rows = structure.get("expense", [])
                     if expense_rows:
                         pie_option = {
+                            "animation": False,
                             "backgroundColor": "transparent",
                             "color": ["#C8102E", "#334155", "#64748B", "#94A3B8", "#0F766E", "#B45309"],
                             "tooltip": {"trigger": "item", "formatter": "{b}: ¥{c} ({d}%)", "backgroundColor": "rgba(255,255,255,0.97)", "borderColor": "#D8DFE9", "textStyle": {"color": "#121721"}},
-                            "legend": {"orient": "vertical", "right": "4%", "top": "middle", "textStyle": {"color": "#525E70", "fontSize": 12}},
+                            "legend": {"orient": "horizontal", "bottom": 0, "left": "center", "type": "scroll", "textStyle": {"color": "#525E70", "fontSize": 12}},
                             "series": [{
                                 "name": "费用占比",
                                 "type": "pie",
-                                "radius": ["42%", "70%"],
-                                "center": ["38%", "50%"],
+                                "radius": ["36%", "62%"],
+                                "center": ["50%", "44%"],
                                 "itemStyle": {"borderRadius": 5, "borderColor": "#FFFFFF", "borderWidth": 2},
                                 "label": {"show": False},
                                 "data": [{"name": row["name"], "value": row["value"]} for row in expense_rows],
                             }],
                         }
-                        ui.echart(pie_option).classes("h-64 w-full")
+                        ui.echart(pie_option).classes("h-64 w-full dashboard-echart")
                     else:
                         EmptyState(icon="pie_chart", message="本月暂无费用发生额")
                 except Exception as exc:
@@ -520,5 +618,6 @@ def _refresh_dashboard():
     """清除缓存并重新渲染仪表盘"""
     state._dashboard_cache = None
     state._dashboard_cache_key = None
+    _invalidate_health_cache()
     refresh_main()
     show_toast("仪表盘已刷新", "success")

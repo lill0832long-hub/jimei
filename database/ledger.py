@@ -1,4 +1,4 @@
-"""Database module: ledger domain"""
+"""底层数据库模块：账套管理与期初余额维护域。"""
 
 import os
 from datetime import datetime

@@ -11,24 +11,36 @@
 
 .login-page {
     position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     inset: 0;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    padding: 56px 20px 28px;
+    justify-content: flex-start;
+    padding: 60px 20px 28px;
     background:
         radial-gradient(ellipse 68% 50% at 50% -10%, rgba(255, 255, 255, 0.96), transparent 68%),
         radial-gradient(ellipse 46% 40% at 86% 84%, rgba(200, 16, 46, 0.05), transparent 65%),
         radial-gradient(ellipse 44% 38% at 14% 72%, rgba(148, 163, 184, 0.14), transparent 66%),
         linear-gradient(160deg, #F6F8FB 0%, #EEF1F6 52%, #E6EBF2 100%);
     z-index: 9999;
-    overflow: hidden;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    box-sizing: border-box;
     font-family: var(--font-stack);
 }
 
 /* 精密建筑坐标微网格 */
 .login-bg-grid {
-    position: absolute;
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     inset: 0;
     pointer-events: none;
     background-image:
@@ -50,6 +62,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+    box-sizing: border-box;
     background: rgba(255, 255, 255, 0.86);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
@@ -71,6 +85,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    min-width: 0;
 }
 
 .login-status-dot {
@@ -80,6 +95,7 @@
     background: #C8102E;
     box-shadow: 0 0 0 3px rgba(200, 16, 46, 0.16);
     animation: loginPulse 2.6s ease-in-out infinite;
+    flex-shrink: 0;
 }
 
 @keyframes loginPulse {
@@ -93,6 +109,9 @@
     font-weight: 700;
     letter-spacing: 0.1em;
     color: #121721;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .login-topbar-tag {
@@ -118,7 +137,9 @@
 /* ── 瓷白磨砂玻璃登录卡 ── */
 .login-card {
     width: 432px;
-    max-width: 92vw;
+    max-width: 94vw;
+    margin: auto 0;
+    flex-shrink: 0;
     position: relative;
     z-index: 2;
     border-radius: 20px;
@@ -133,8 +154,10 @@
         0 4px 14px rgba(15, 23, 42, 0.05),
         inset 0 1px 0 #FFFFFF;
     transform-style: preserve-3d;
+    transition: box-shadow 0.18s ease;
+}
+.login-card.is-hovering {
     will-change: transform;
-    transition: box-shadow 0.3s ease;
 }
 
 .login-card:hover {
@@ -148,6 +171,10 @@
 .login-beam,
 .login-beam-glow {
     position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
@@ -199,6 +226,10 @@
 
 .login-border-glow {
     position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     inset: 0;
     border-radius: inherit;
     padding: 1.5px;
@@ -220,6 +251,10 @@
 
 .login-spotlight {
     position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
@@ -501,6 +536,10 @@
 .login-page .login-submit-btn.q-btn::after {
     content: "";
     position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
     inset: 0;
     background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.22) 50%, transparent 75%);
     transform: translateX(-120%);
@@ -545,6 +584,42 @@
     letter-spacing: 0.03em;
 }
 
+/* 移动端与平板关闭实时模糊、循环流光与滤镜，消除低算力 GPU 重绘 */
+@media (max-width: 1199px), (hover: none) {
+    .login-topbar,
+    .login-card {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: #FFFFFF;
+    }
+    .login-card {
+        transform-style: flat;
+        will-change: auto;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+        contain: layout style;
+    }
+    .login-page .login-submit-btn.q-btn {
+        touch-action: manipulation;
+    }
+    .login-beam,
+    .login-beam-glow,
+    .login-border-glow,
+    .login-spotlight {
+        display: none;
+        animation: none;
+        filter: none;
+    }
+    .login-status-dot {
+        animation: none;
+    }
+    .login-logo-img {
+        filter: none;
+    }
+    .login-page .login-submit-btn.q-btn::after {
+        display: none;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .login-beam,
     .login-beam-glow,
@@ -553,9 +628,33 @@
     }
 }
 
+@media (max-width: 768px) {
+    .login-page { padding: 56px 14px 24px; }
+    .login-topbar { padding: 0 14px; }
+    .login-topbar-clock { min-width: auto; font-size: 10.5px; }
+    .login-kbd-hint { display: none; }
+}
+
 @media (max-width: 560px) {
+    .login-page { padding: 52px 12px 20px; }
     .login-topbar-tag { display: none; }
-    .login-header { padding: 24px 20px 16px; }
-    .login-body { padding: 18px 20px 20px; }
-    .login-footer { padding: 12px 20px 16px; flex-direction: column; gap: 4px; }
+    .login-topbar-clock { display: none; }
+    .login-card { width: 100%; max-width: 94vw; border-radius: 16px; }
+    .login-header { padding: 20px 18px 14px; }
+    .login-body { padding: 16px 18px 18px; }
+    .login-footer { padding: 12px 18px 14px; flex-direction: column; gap: 6px; text-align: center; }
+    .login-footer .login-hint-text { min-height: 40px; }
+}
+
+/* 矮屏横屏适配（如平板横屏 1024×768 扣地址栏后 ~580dp 可视高度） */
+@media (max-height: 680px) {
+    .login-page { padding: 50px 16px 16px; }
+    .login-header { padding: 16px 24px 12px; }
+    .login-logo-tile { width: 44px; height: 44px; padding: 7px; margin: 0 auto 8px; border-radius: 12px; }
+    .login-title { font-size: 19px; }
+    .login-subtitle { margin-top: 3px; font-size: 12px; }
+    .login-meta-strip { margin-top: 8px; gap: 6px; }
+    .login-body { padding: 14px 24px 14px; }
+    .login-options-row { margin-top: 10px; margin-bottom: 12px; }
+    .login-footer { padding: 10px 24px 12px; }
 }

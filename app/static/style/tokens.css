@@ -5,9 +5,9 @@
    ============================================================ */
 
 :root {
-    /* ── 本地自托管免费可商用字体架构（Inter/JetBrains Mono: SIL OFL 1.1；霞鹜新晰黑 Plus: IPA Font License v1.0） ── */
-    --font-stack:      "Inter", "LXGW Neo XiHei Plus", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-display:    "Inter", "LXGW Neo XiHei Plus", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    /* ── 本地自托管免费可商用字体架构（Inter/JetBrains Mono: SIL OFL 1.1；中文直用零内存开销开源/系统无衬线字体） ── */
+    --font-stack:      "Inter", "Noto Sans CJK SC", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display:    "Inter", "Noto Sans CJK SC", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
     --font-mono:       "JetBrains Mono", ui-monospace, monospace;
 
     /* ── 全局色板（瑞士正红 / 深松石绿 / 沉稳琥珀 / 精钢银灰） ── */
@@ -106,7 +106,14 @@
     --header-text-muted:     #8894A5;
     --header-accent:         #C8102E;
     --header-h:              60px;
+    --header-h-mobile:       56px;
     --header-padding-x:      20px;
+
+    /* ── 移动端与平板壳层尺寸令牌 ── */
+    --sidebar-width-tablet:  192px;
+    --drawer-width:          280px;
+    --bottom-nav-h:          58px;
+    --touch-target-min:      44px;
 
     /* ── 渐变色（漆面正红 / 拉丝铂银 / 冷白建筑光雾） ── */
     --gradient-primary:  linear-gradient(135deg, #D21232 0%, #A90B24 100%);

@@ -1,4 +1,4 @@
-"""Database module: classification domain"""
+"""底层数据库模块：银行流水解析与交易智能分类域。"""
 
 from .connection import get_conn, transaction, DB_PATH
 
@@ -138,6 +138,7 @@ def parse_bank_csv(file_content, encoding="utf-8"):
         "balance": ["余额", "账户余额", "balance", "当前余额"],
     }
     def find_col(row, candidates):
+        """按候选表头关键字列表在 CSV 行字段中模糊匹配对应列名。"""
         for c in candidates:
             for key in row.keys():
                 if c in key.strip():

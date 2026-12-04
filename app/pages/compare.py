@@ -1,12 +1,13 @@
 """对比分析"""
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
+from app.components.ui_components import SectionHeader
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, refresh_main
+from app.components.ui_helpers import refresh_main
 from app.utils.period import generate_periods
 from app.services import LedgerService, ReportService
 
 def render_compare():
+    """渲染多期间财务对比分析页面，支持期间选择与指标对比展示。"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -19,7 +20,7 @@ def render_compare():
     with ui.card().classes("w-full"):
         SectionHeader("多期间对比分析", icon="compare_arrows")
         with ui.card_section().classes("py-2 px-3"):
-            with ui.row().classes("items-center gap-2"):
+            with ui.row().classes("items-center gap-2 flex-wrap"):
                 ui.label("基准年：").classes("text-sm")
                 ui.select(list(range(2024,2031)), value=state.selected_year,
                     on_change=lambda e: [setattr(state,'selected_year',e.value), refresh_main()]

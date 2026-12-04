@@ -9,17 +9,23 @@
 6. 数据中心 (import_export): 批量导入 | 数据导出
 （报表中心在 reports_center.py 中 4 合 1，系统设置在 settings.py 中 5 合 1）
 """
+import logging
+
 from nicegui import ui
 
 from app.components.state import state
 from app.components.ui_helpers import ensure_user_ledger_id
 
+logger = logging.getLogger(__name__)
+
 
 def _ensure_ledger():
+    """获取或自动初始化当前用户可用的账套 ID。"""
     return ensure_user_ledger_id()
 
 
 def _get_hub_tab(hub_key: str, default_tab: str, valid_tabs: set) -> str:
+    """读取指定二级模块中心当前有效激活的子页签键值。"""
     hub_tabs = getattr(state, "_hub_tabs", None)
     if hub_tabs is None:
         state._hub_tabs = {}
@@ -29,16 +35,135 @@ def _get_hub_tab(hub_key: str, default_tab: str, valid_tabs: set) -> str:
 
 
 def _set_hub_tab(hub_key: str, tab_key: str):
+    """记录指定二级模块中心切换后的子页签键值。"""
     if getattr(state, "_hub_tabs", None) is None:
         state._hub_tabs = {}
     state._hub_tabs[hub_key] = tab_key
 
 
-def _render_hub_shell(hub_key: str, title: str, icon: str, tabs_spec: list):
-    """通用多 Tab 合并工作台外壳（瑞士私行统一视觉）
+def bind_lazy_tab_panels(
+    tabs_widget,
+    active_key: str,
+    render_map: dict,
+    *,
+    panels_classes: str = "w-full reports-tab-panels",
+    panel_classes: str = "reports-tab-panel",
+    on_switch=None,
+    resize_charts: bool = False,
+    keep_alive_keys=None,
+):
+    """按需懒渲染单活动 Tab 面板，支持保留指定草稿面板（keep_alive_keys）与异常后同页签可重试。"""
+    panel_refs = {}
+    state_holder = {"key": None}
+    keep_alive = set(keep_alive_keys or ())
+    mounted_keys = set()
+
+    def _schedule_chart_resize():
+        """在启用图表重排时异步通知前端重新测算可见 ECharts 画布尺寸。"""
+        if resize_charts:
+            ui.run_javascript(
+                "if(window.nivoResponsive&&window.nivoResponsive.scheduleChartResize)"
+                "{window.nivoResponsive.scheduleChartResize(80);}"
+                "else{setTimeout(function(){window.dispatchEvent(new Event('resize'));},80);}"
+            )
+
+    def _retry_mount_key(target_key: str):
+        """在目标页签此前挂载失败后执行显式重试并按需触发图表重排。"""
+        if not target_key or target_key not in panel_refs:
+            return
+        if callable(on_switch):
+            on_switch(target_key)
+        _mount(target_key)
+        if state_holder["key"] == target_key:
+            _schedule_chart_resize()
+
+    def _mount(target_key: str):
+        """挂载目标页签内容；保留 keep_alive 面板实例，失败时在面板内降级渲染可重试态而不向外抛出 500。"""
+        if target_key not in panel_refs or state_holder["key"] == target_key:
+            return
+        for key, panel in panel_refs.items():
+            if key != target_key and key not in keep_alive:
+                panel.clear()
+                mounted_keys.discard(key)
+        if target_key in keep_alive and target_key in mounted_keys:
+            state_holder["key"] = target_key
+            return
+        target_panel = panel_refs[target_key]
+        target_panel.clear()
+        state_holder["key"] = None
+        try:
+            with target_panel:
+                render_map[target_key]()
+        except Exception:
+            logger.exception("懒渲染页签 %s 挂载失败", target_key)
+            state_holder["key"] = None
+            mounted_keys.discard(target_key)
+            target_panel.clear()
+            with target_panel:
+                with ui.card().classes("w-full"):
+                    with ui.card_section().classes("py-6 text-center"):
+                        ui.icon("error_outline", size="32px").classes("text-negative")
+                        ui.label("页面内容加载失败，请点击重试或稍后联系管理员。").classes("text-sm text-negative mt-2")
+                        ui.button(
+                            "点击重试",
+                            icon="refresh",
+                            color="primary",
+                            on_click=lambda _e=None, k=target_key: _retry_mount_key(k),
+                        ).props("dense outline no-caps").classes("mt-3")
+            return
+        state_holder["key"] = target_key
+        mounted_keys.add(target_key)
+
+    def _handle_change(e):
+        """响应页签切换事件，持久化当前子页签并按需触发图表重排。"""
+        new_key = getattr(e.value, "name", e.value)
+        if not new_key or new_key not in panel_refs:
+            return
+        if callable(on_switch):
+            on_switch(new_key)
+        if new_key == state_holder["key"]:
+            return
+        _mount(new_key)
+        if state_holder["key"] == new_key:
+            _schedule_chart_resize()
+
+    def _handle_retry_click(_e=None):
+        """在当前页签上次渲染异常未落位时，响应同页签重复点击立即重试挂载。"""
+        if state_holder["key"] is not None:
+            return
+        raw_val = getattr(tabs_widget, "value", None)
+        cur_key = getattr(raw_val, "name", raw_val)
+        _retry_mount_key(cur_key)
+
+    tabs_widget.on_value_change(_handle_change)
+    if hasattr(tabs_widget, "on"):
+        tabs_widget.on("click", _handle_retry_click, args=[])
+    panels_el = ui.tab_panels(tabs_widget, value=active_key).classes(panels_classes)
+    if keep_alive:
+        panels_el.props("keep-alive")
+    with panels_el:
+        for key in render_map:
+            panel = ui.tab_panel(key)
+            if panel_classes:
+                panel.classes(panel_classes)
+            panel_refs[key] = panel
+    _mount(active_key)
+    return panel_refs
+
+
+def _render_hub_shell(
+    hub_key: str,
+    title: str,
+    icon: str,
+    tabs_spec: list,
+    *,
+    keep_alive_keys=None,
+):
+    """通用多 Tab 合并工作台外壳（瑞士私行统一视觉 · 按需单面板懒渲染）
 
     Args:
         tabs_spec: list of (tab_key, tab_label, tab_icon, render_fn)
+        keep_alive_keys: 切换页签时保留 DOM 与草稿输入的页签 key 集合
     """
     lid = _ensure_ledger()
     if not lid:
@@ -58,19 +183,25 @@ def _render_hub_shell(hub_key: str, title: str, icon: str, tabs_spec: list):
 
     with ui.tabs(
         value=active_key,
-        on_change=lambda e: _set_hub_tab(hub_key, e.value),
-    ).classes("w-full reports-tabs") as tabs:
+    ).props("inline-label outside-arrows mobile-arrows align=left").classes("w-full reports-tabs") as tabs:
         for tkey, tlabel, ticon, _ in tabs_spec:
             ui.tab(tkey, label=tlabel, icon=ticon).props("no-caps")
 
-    with ui.tab_panels(tabs, value=active_key).classes("w-full reports-tab-panels"):
-        for tkey, _, _, render_fn in tabs_spec:
-            with ui.tab_panel(tkey).classes("reports-tab-panel"):
-                render_fn()
+    render_map = {tkey: render_fn for tkey, _, _, render_fn in tabs_spec}
+    bind_lazy_tab_panels(
+        tabs,
+        active_key,
+        render_map,
+        panels_classes="w-full reports-tab-panels",
+        panel_classes="reports-tab-panel",
+        on_switch=lambda key: _set_hub_tab(hub_key, key),
+        resize_charts=(hub_key == "charts"),
+        keep_alive_keys=keep_alive_keys,
+    )
 
 
 def render_voucher_hub():
-    """凭证中心 = 凭证列表 + 凭证录入 + 模板与定时任务"""
+    """凭证中心 = 凭证列表 + 凭证录入 + 模板与定时任务（切换页签保留录入表单未保存草稿）"""
     from app.pages.journal_list import render_journal
     from app.pages.journal_form import render_journal_form
     from app.pages.scheduled_vouchers import render_scheduled_vouchers
@@ -84,6 +215,7 @@ def render_voucher_hub():
             ("entry", "凭证录入", "post_add", render_journal_form),
             ("templates", "模板与定时", "schedule_send", render_scheduled_vouchers),
         ],
+        keep_alive_keys={"entry"},
     )
 
 

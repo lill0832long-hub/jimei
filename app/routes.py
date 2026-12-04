@@ -123,6 +123,7 @@ class _BodySizeLimitMiddleware:
         response_started = False
 
         async def _bounded_receive():
+            """流式统计已接收的请求体字节数，一旦超出上限立即抛出载荷过大异常。"""
             nonlocal bytes_seen
             message = await receive()
             if message.get("type") == "http.request":
@@ -133,6 +134,7 @@ class _BodySizeLimitMiddleware:
             return message
 
         async def _tracked_send(message):
+            """跟踪 ASGI 响应起始事件，标记响应头是否已向下游发送。"""
             nonlocal response_started
             if message.get("type") == "http.response.start":
                 response_started = True

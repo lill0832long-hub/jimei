@@ -29,6 +29,7 @@ def render_income_statement():
         ui.label("📈 利润表").classes("report-header__title")
         with ui.row().classes("report-header__actions"):
             def _on_inc_period():
+                """切换利润表会计期间并刷新报表视图。"""
                 state.selected_year = int(inc_year_sel.value)
                 state.selected_month = int(inc_month_sel.value)
                 state._dashboard_cache = None
@@ -119,7 +120,7 @@ def render_income_statement():
             <td class="tb-td tb-td-num {yoy_pct_class}">{r["yoy_pct"]}</td>
         </tr>'''
 
-    table_html = f'''<table class="tb-table">
+    table_html = f'''<div class="report-table-scroll"><table class="tb-table tb-table--wide">
     <thead><tr>
         <th class="tb-th">项目</th>
         <th class="tb-th tb-th-num">本年累计</th>
@@ -127,7 +128,7 @@ def render_income_statement():
         <th class="tb-th tb-th-num">去年同期</th>
         <th class="tb-th tb-th-num">同比</th>
     </tr></thead>
-    <tbody>{rows_html}</tbody></table>'''
+    <tbody>{rows_html}</tbody></table></div>'''
 
     with ui.card().classes("report-card"):
         with ui.row().classes("report-section__header px-5 pt-4 pb-0"):

@@ -1,7 +1,7 @@
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
+from app.components.ui_components import EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main
+from app.components.ui_helpers import show_toast, format_amount, refresh_main
 from app.services import LedgerService, AccountService
 
 def render_bank_reconciliation():
@@ -22,7 +22,9 @@ def render_bank_reconciliation():
 
     # 内部函数
     def _do_import_csv(bank_id):
+        """弹出银行对账单 CSV 文件上传导入对话框。"""
         async def _on_upload(e):
+            """异步读取并解析上传的银行对账单 CSV 数据写入数据库。"""
             import csv, io
             try:
                 if hasattr(e, "file") and e.file is not None:
@@ -59,6 +61,7 @@ def render_bank_reconciliation():
         return _on_upload
 
     def _do_auto_match(bank_id):
+        """执行指定银行账户的流水与凭证自动对账匹配。"""
         try:
             matched = AccountService.auto_match(lid, bank_id)
             show_toast(f"✅ 自动匹配完成，匹配 {matched} 笔", "success")
@@ -67,6 +70,7 @@ def render_bank_reconciliation():
             show_toast(f"❌ {e}", "error")
 
     def _do_match(stmt_id, bank_id):
+        """手动确认匹配指定的银行对账单流水记录。"""
         try:
             AccountService.match_statement(lid, stmt_id, None)
             show_toast("✅ 已匹配", "success")
@@ -75,6 +79,7 @@ def render_bank_reconciliation():
             show_toast(f"❌ {e}", "error")
 
     def _do_unmatch(stmt_id):
+        """取消指定银行对账单流水记录的已匹配状态。"""
         try:
             AccountService.unmatch_statement(lid, stmt_id)
             show_toast("✅ 已取消匹配", "success")
@@ -83,8 +88,9 @@ def render_bank_reconciliation():
             show_toast(f"❌ {e}", "error")
 
     def _show_add_bank_dialog():
+        """弹出新增银行账户配置对话框。"""
         d = ui.dialog()
-        with d, ui.card().classes("w-[440px] max-w-full"):
+        with d, ui.card().classes("w-[440px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             with ui.card_section():
                 ui.label("🏦 新增银行账户").classes("text-lg font-bold")
             with ui.card_section().classes("gap-2"):
@@ -98,6 +104,7 @@ def render_bank_reconciliation():
                     ui.button("取消", on_click=d.close).props("flat")
 
                     def _save_bank():
+                        """校验并保存新建的银行账户信息。"""
                         bname = (bank_name_in.value or "").strip()
                         ano = (acct_no_in.value or "").strip()
                         if not bname or not ano:
@@ -131,8 +138,8 @@ def render_bank_reconciliation():
 
     with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
-            with ui.row().classes("gap-3 items-center justify-between w-full"):
-                with ui.row().classes("items-center gap-2"):
+            with ui.row().classes("gap-3 items-center justify-between w-full flex-wrap"):
+                with ui.row().classes("items-center gap-2 flex-wrap"):
                     if bank_accounts:
                         ba_opts = {ba["id"]: f"{ba.get('bank_name','')} - {ba.get('account_no','')}" for ba in bank_accounts}
                         saved_ba_id = getattr(state, "_br_bank_account_id", None)
@@ -141,6 +148,7 @@ def render_bank_reconciliation():
                             state._br_bank_account_id = saved_ba_id
 
                         def _on_ba_change(val):
+                            """切换当前对账银行账户并刷新对账视图。"""
                             if val and val != getattr(state, "_br_bank_account_id", None):
                                 state._br_bank_account_id = val
                                 refresh_main()
@@ -148,13 +156,14 @@ def render_bank_reconciliation():
                         ba_select = ui.select(
                             options=ba_opts, value=saved_ba_id, label="银行账户",
                             on_change=lambda e: _on_ba_change(e.value),
-                        ).props("outlined dense").classes("w-64")
+                        ).props("outlined dense").classes("w-64 max-w-full")
                     else:
                         ba_select = None
                         ui.label("暂无银行账户").classes("text-sm text-grey-5")
                     ui.button("新增账户", icon="add", color="primary", on_click=_show_add_bank_dialog).props("dense outline no-caps")
-                with ui.row().classes("items-center gap-2"):
+                with ui.row().classes("items-center gap-2 flex-wrap"):
                     def _on_br_period():
+                        """切换银行对账会计期间并刷新页面数据。"""
                         state.selected_year = int(br_year_sel.value)
                         state.selected_month = int(br_month_sel.value)
                         state._dashboard_cache = None

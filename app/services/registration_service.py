@@ -11,6 +11,7 @@ from app.models.counterparty import Counterparty
 from app.models.ledger import Ledger
 from app.models.registration import PortalInvite, PortalRegistrationRequest
 from app.models.user import User
+from app.services._cache import invalidate_all_cache, invalidate_ledger_cache
 from app.services._utils import run_async
 from app.services.account_service import AccountService
 from app.services.auth_service import AuthService, ROLE_CLIENT_PORTAL, ROLE_TENANT_ADMIN
@@ -98,6 +99,7 @@ class RegistrationService:
 
         # 2) 单写事务原子完成：消费短信验证码 + 再次校验账号唯一 + 创建隔离账套 + 创建企业管理员
         async def _commit_saas():
+            """在单一写事务内原子完成短信核销、独立账套创建与企业管理员开户。"""
             async with get_write_db() as session:
                 await _ensure_username_available_in_session(session, uname)
                 await consume_sms_code_in_session(session, clean_phone, "saas_register", sms_code)
@@ -135,6 +137,7 @@ class RegistrationService:
                 }
 
         ledger_id, user_dict = run_async(_commit_saas())
+        invalidate_all_cache()
 
         # 3) 初始化本账套标准科目与凭证模板（幂等，不影响已提交事务）
         try:
@@ -172,6 +175,7 @@ class RegistrationService:
         code = f"INV-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
 
         async def _create():
+            """校验往来单位归属并在数据库写入新建的客户门户邀请码记录。"""
             async with get_db() as session:
                 cp = None
                 if counterparty_id is not None:
@@ -213,12 +217,15 @@ class RegistrationService:
                     "created_at": inv.created_at,
                 }
 
-        return run_async(_create())
+        res = run_async(_create())
+        invalidate_ledger_cache(ledger_id)
+        return res
 
     @staticmethod
     def list_portal_invites(ledger_id: int) -> list[dict]:
         """查询指定账套下已签发的全部客户门户邀请码及使用状态。"""
         async def _list():
+            """异步查询账套下邀请码列表并批量关联往来单位名称及有效状态。"""
             now_s = _now_str()
             async with get_db() as session:
                 rows = list(
@@ -264,6 +271,7 @@ class RegistrationService:
     def revoke_portal_invite(ledger_id: int, invite_id: int) -> dict:
         """主动吊销指定客户门户邀请码，阻止后续继续注册使用。"""
         async def _revoke():
+            """异步将目标邀请码状态更新为 revoked 以即时作废。"""
             async with get_db() as session:
                 inv = (
                     await session.execute(
@@ -278,7 +286,9 @@ class RegistrationService:
                 await session.flush()
                 return {"id": inv.id, "invite_code": inv.invite_code, "status": inv.status}
 
-        return run_async(_revoke())
+        res = run_async(_revoke())
+        invalidate_ledger_cache(ledger_id)
+        return res
 
     @staticmethod
     def inspect_portal_invite(invite_code: str) -> dict:
@@ -288,6 +298,7 @@ class RegistrationService:
             raise ValueError("请输入邀请码")
 
         async def _inspect():
+            """异步核验邀请码存在性、吊销状态、使用上限与有效期并组装展示摘要。"""
             now_s = _now_str()
             async with get_db() as session:
                 inv = (
@@ -340,6 +351,7 @@ class RegistrationService:
         pwd_hash = AuthService.hash_password(password)
 
         async def _commit():
+            """在写事务内原子扣减邀请码额度、消费短信验证码并创建外部客户门户账号。"""
             now_s = _now_str()
             async with get_write_db() as session:
                 await _ensure_username_available_in_session(session, uname)
@@ -401,7 +413,9 @@ class RegistrationService:
                     "token_version": int(getattr(user, "token_version", None) or 1),
                 }
 
-        return run_async(_commit())
+        res = run_async(_commit())
+        invalidate_ledger_cache(res.get("ledger_id"), include_global=True)
+        return res
 
     # ── 3. 客户自主提交门户申请 + 会计审批绑定 ──
 
@@ -436,6 +450,7 @@ class RegistrationService:
         pwd_hash = AuthService.hash_password(password)
 
         async def _save():
+            """在写事务内校验用户名唯一、核销短信验证码并落库待审客户门户申请单。"""
             async with get_write_db() as session:
                 await _ensure_username_available_in_session(session, uname)
                 await consume_sms_code_in_session(session, clean_phone, "portal_apply", sms_code)
@@ -464,12 +479,15 @@ class RegistrationService:
                     "created_at": req.created_at,
                 }
 
-        return run_async(_save())
+        res = run_async(_save())
+        invalidate_ledger_cache(target_lid)
+        return res
 
     @staticmethod
     def list_portal_applications(ledger_id: int, status: Optional[str] = None) -> list[dict]:
         """查询指定账套下待审或已审的客户门户自主开通申请列表。"""
         async def _list():
+            """异步按账套与状态筛选并倒序返回客户门户自主开通申请单列表。"""
             async with get_read_db() as session:
                 cond = [PortalRegistrationRequest.ledger_id == ledger_id]
                 if status and status != "all":
@@ -524,6 +542,7 @@ class RegistrationService:
 
         # 读取申请单
         async def _load_req():
+            """异步加载指定账套下的客户门户自助申请单记录。"""
             async with get_db() as session:
                 return (
                     await session.execute(
@@ -557,6 +576,7 @@ class RegistrationService:
             bound_cp_id = int(created_cp["id"])
 
         async def _finalize():
+            """在数据库事务内完成申请单驳回或通过审批并激活客户门户账号。"""
             async with get_db() as session:
                 req = (
                     await session.execute(
@@ -615,4 +635,6 @@ class RegistrationService:
                     "bound_counterparty_id": bound_cp_id,
                 }
 
-        return run_async(_finalize())
+        res = run_async(_finalize())
+        invalidate_ledger_cache(ledger_id, include_global=True)
+        return res

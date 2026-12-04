@@ -48,14 +48,17 @@ _PAY_METHOD_LABELS = {
 
 
 def _fen_to_yuan(fen) -> float:
+    """将以分为单位的整型金额转换为保留两位小数的元。"""
     return round(int(fen or 0) / 100.0, 2)
 
 
 def _fmt_fen(fen) -> str:
+    """将以分为单位的金额格式化为千分位人民币显示文本。"""
     return format_amount(_fen_to_yuan(fen))
 
 
 def _event_arg(event):
+    """提取表格自定义事件回调中的单值参数。"""
     args = event.args
     if isinstance(args, (list, tuple)) and len(args) == 1:
         return args[0]
@@ -63,6 +66,7 @@ def _event_arg(event):
 
 
 def _ensure_ledger():
+    """确保当前会话已选中有效账套并返回账套 ID。"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -71,6 +75,7 @@ def _ensure_ledger():
 
 
 def _get_hub_tab(default_tab: str = "master") -> str:
+    """读取往来管理中心当前激活的子页签键值。"""
     hub_tabs = getattr(state, "_hub_tabs", None)
     if hub_tabs is None:
         state._hub_tabs = {}
@@ -80,6 +85,7 @@ def _get_hub_tab(default_tab: str = "master") -> str:
 
 
 def _set_hub_tab(tab_key: str):
+    """保存往来管理中心当前选中的子页签键值。"""
     if getattr(state, "_hub_tabs", None) is None:
         state._hub_tabs = {}
     state._hub_tabs["counterparties"] = tab_key
@@ -97,8 +103,8 @@ def render_counterparties_hub():
 
     active_key = _get_hub_tab("master")
 
-    with ui.row().classes("items-center justify-between w-full reports-toolbar mb-1"):
-        with ui.row().classes("items-center gap-2.5"):
+    with ui.row().classes("items-center justify-between flex-wrap gap-2 w-full reports-toolbar mb-1"):
+        with ui.row().classes("items-center gap-2.5 flex-wrap"):
             ui.icon("business", size="24px").classes("text-primary")
             ui.label("客户与往来").classes("text-h6 text-weight-bold")
             ui.badge("业财闭环 · AR/AP", color="primary").props("outline")
@@ -112,24 +118,28 @@ def render_counterparties_hub():
         ("portal", "客户自助协同", "support_agent"),
     ]
 
+    from app.pages.hubs import bind_lazy_tab_panels
+
     with ui.tabs(
         value=active_key,
-        on_change=lambda e: _set_hub_tab(e.value),
-    ).classes("w-full reports-tabs") as tabs:
+    ).props("inline-label outside-arrows mobile-arrows align=left").classes("w-full reports-tabs") as tabs:
         for tkey, tlabel, ticon in tabs_spec:
             ui.tab(tkey, label=tlabel, icon=ticon).props("no-caps")
 
-    with ui.tab_panels(tabs, value=active_key).classes("w-full reports-tab-panels"):
-        with ui.tab_panel("master").classes("reports-tab-panel"):
-            _render_master_tab(ledger_id)
-        with ui.tab_panel("bills").classes("reports-tab-panel"):
-            _render_bills_tab(ledger_id)
-        with ui.tab_panel("aging").classes("reports-tab-panel"):
-            _render_aging_tab(ledger_id)
-        with ui.tab_panel("statement").classes("reports-tab-panel"):
-            _render_statement_tab(ledger_id)
-        with ui.tab_panel("portal").classes("reports-tab-panel"):
-            _render_portal_collab_tab(ledger_id)
+    bind_lazy_tab_panels(
+        tabs,
+        active_key,
+        {
+            "master": lambda: _render_master_tab(ledger_id),
+            "bills": lambda: _render_bills_tab(ledger_id),
+            "aging": lambda: _render_aging_tab(ledger_id),
+            "statement": lambda: _render_statement_tab(ledger_id),
+            "portal": lambda: _render_portal_collab_tab(ledger_id),
+        },
+        panels_classes="w-full reports-tab-panels",
+        panel_classes="reports-tab-panel",
+        on_switch=_set_hub_tab,
+    )
 
 
 # ═══════════════════════════════════════════════════════
@@ -137,6 +147,7 @@ def render_counterparties_hub():
 # ═══════════════════════════════════════════════════════
 
 def _render_master_tab(ledger_id: int):
+    """渲染往来单位主档页签，包含统计卡片、筛选栏与主档列表。"""
     all_cps = CounterpartyService.list(ledger_id, active_only=False) or []
     active_cps = [c for c in all_cps if c.get("is_active", 1)]
     cust_cnt = sum(1 for c in active_cps if c.get("role_type") in ("customer", "both"))
@@ -162,7 +173,7 @@ def _render_master_tab(ledger_id: int):
                         value="all",
                         label="角色筛选",
                     ).props("outlined dense").classes("w-36")
-                    kw_inp = ui.input(placeholder="搜索编码 / 名称 / 税号 / 联系人").props("outlined dense clearable").classes("w-60")
+                    kw_inp = ui.input(placeholder="搜索编码 / 名称 / 税号 / 联系人").props("outlined dense clearable").classes("w-60 max-w-full")
                     show_inact = ui.checkbox("含已停用", value=False).props("dense")
                     ui.button(
                         "新增往来",
@@ -174,6 +185,7 @@ def _render_master_tab(ledger_id: int):
         table_container = ui.column().classes("w-full")
 
         def _render_list():
+            """按当前筛选条件重新渲染往来单位列表表格。"""
             table_container.clear()
             rows_src = CounterpartyService.list(
                 ledger_id,
@@ -262,6 +274,7 @@ def _render_master_tab(ledger_id: int):
                 tbl.on("delete", lambda e: _confirm_delete_counterparty(ledger_id, cp_by_id.get(int(_event_arg(e)))))
 
         def _on_filter(_e=None):
+            """更新往来单位筛选状态并触发列表刷新。"""
             filter_state["role"] = role_sel.value or "all"
             filter_state["kw"] = (kw_inp.value or "").strip()
             filter_state["show_inactive"] = bool(show_inact.value)
@@ -274,14 +287,15 @@ def _render_master_tab(ledger_id: int):
 
 
 def _show_counterparty_dialog(ledger_id: int, cp: dict = None):
+    """弹出新增或编辑往来单位资料对话框。"""
     is_edit = cp is not None
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[660px] max-w-full"):
+    with dialog, ui.card().classes("w-[660px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section().classes("pb-2"):
             ui.label("编辑往来单位" if is_edit else "新增往来单位").classes("text-lg font-bold")
             ui.label("保存后将自动同步至当前账套的「客户 / 供应商」辅助核算档案。").classes("text-xs").style("color:var(--c-text-muted)")
         with ui.card_section().classes("gap-2.5 pt-1"):
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 code_inp = ui.input("往来编码 *", value=(cp.get("code") if is_edit else "")).props("outlined dense").classes("w-40")
                 name_inp = ui.input("单位全称 *", value=(cp.get("name") if is_edit else "")).props("outlined dense").classes("flex-1")
                 role_sel = ui.select(
@@ -290,21 +304,21 @@ def _show_counterparty_dialog(ledger_id: int, cp: dict = None):
                     label="往来角色 *",
                 ).props("outlined dense").classes("w-40")
 
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 short_inp = ui.input("单位简称", value=(cp.get("short_name") if is_edit else "")).props("outlined dense").classes("w-44")
                 tax_inp = ui.input("纳税人识别号（税号）", value=(cp.get("tax_no") if is_edit else "")).props("outlined dense").classes("flex-1")
                 title_inp = ui.input("开票抬头（留空同全称）", value=(cp.get("invoice_title") if is_edit else "")).props("outlined dense").classes("flex-1")
 
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 bank_name_inp = ui.input("开户银行", value=(cp.get("bank_name") if is_edit else "")).props("outlined dense").classes("flex-1")
                 bank_acc_inp = ui.input("银行账号", value=(cp.get("bank_account") if is_edit else "")).props("outlined dense").classes("flex-1")
 
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 contact_inp = ui.input("联系人", value=(cp.get("contact_name") if is_edit else "")).props("outlined dense").classes("w-36")
                 phone_inp = ui.input("联系电话", value=(cp.get("contact_phone") if is_edit else "")).props("outlined dense").classes("w-44")
                 email_inp = ui.input("电子邮箱", value=(cp.get("contact_email") if is_edit else "")).props("outlined dense").classes("flex-1")
 
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 credit_inp = ui.number(
                     "授信额度（元，0 为不限）",
                     value=_fen_to_yuan(cp.get("credit_limit_fen", 0)) if is_edit else 0,
@@ -323,6 +337,7 @@ def _show_counterparty_dialog(ledger_id: int, cp: dict = None):
             remark_inp = ui.input("备注", value=(cp.get("remark") if is_edit else "")).props("outlined dense").classes("w-full")
 
         def _save():
+            """校验并保存往来单位主档表单数据。"""
             code_v = (code_inp.value or "").strip()
             name_v = (name_inp.value or "").strip()
             if not code_v or not name_v:
@@ -372,16 +387,18 @@ def _show_counterparty_dialog(ledger_id: int, cp: dict = None):
 
 
 def _confirm_delete_counterparty(ledger_id: int, cp: dict):
+    """弹出停用往来单位的二次确认对话框。"""
     if not cp:
         return
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[420px] max-w-full"):
+    with dialog, ui.card().classes("w-[420px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("确认停用往来单位").classes("text-lg font-bold")
             ui.label(
                 f"确定要停用「{cp.get('name')} ({cp.get('code')})」吗？若存在未结清的应收或应付单据，系统将自动阻止停用。"
             ).classes("text-sm mt-2").style("color:var(--c-text-secondary)")
         def _do_del():
+            """执行往来单位停用操作并刷新主档列表。"""
             try:
                 CounterpartyService.delete(ledger_id, int(cp["id"]))
                 show_toast(f"已停用往来单位「{cp.get('name')}」", "success")
@@ -400,6 +417,7 @@ def _confirm_delete_counterparty(ledger_id: int, cp: dict):
 # ═══════════════════════════════════════════════════════
 
 def _render_bills_tab(ledger_id: int):
+    """渲染应收应付单据页签，包含汇总指标与单据台账。"""
     all_bills = ArApService.list_bills(ledger_id, limit=500) or []
     today_str = date.today().isoformat()
 
@@ -466,6 +484,7 @@ def _render_bills_tab(ledger_id: int):
         bill_container = ui.column().classes("w-full")
 
         def _render_bill_table():
+            """按单据类型与状态筛选并渲染应收应付单据表格。"""
             bill_container.clear()
             items = ArApService.list_bills(
                 ledger_id,
@@ -583,6 +602,7 @@ def _render_bills_tab(ledger_id: int):
                 tbl.on("void", lambda e: _confirm_void_bill(ledger_id, by_id.get(int(_event_arg(e)))))
                 tbl.on("drill_voucher", lambda e: drill_down_to_voucher(str(_event_arg(e))))
                 def _on_toggle_vis(e):
+                    """切换单据对客户门户的可见性并刷新单据列表。"""
                     bid = int(_event_arg(e))
                     bobj = by_id.get(bid)
                     if not bobj:
@@ -597,6 +617,7 @@ def _render_bills_tab(ledger_id: int):
                 tbl.on("toggle_vis", _on_toggle_vis)
 
         def _on_change(_e=None):
+            """响应单据筛选下拉变更并刷新单据表格。"""
             f_state["bill_type"] = btype_sel.value or "all"
             f_state["status"] = status_sel.value or "all"
             _render_bill_table()
@@ -607,6 +628,7 @@ def _render_bills_tab(ledger_id: int):
 
 
 def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
+    """弹出新增应收或应付单据对话框。"""
     cps = CounterpartyService.list(ledger_id, active_only=True) or []
     if not cps:
         show_toast("请先在「往来主档」中新增至少一家往来单位", "warning")
@@ -625,6 +647,7 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
     default_due = (today + timedelta(days=int(first_cp.get("payment_term_days") or 30))).isoformat()
 
     def _cp_options_for(btype: str):
+        """根据应收或应付单据类型筛选匹配的往来单位下拉选项。"""
         preferred_role = "customer" if btype == "receivable" else "supplier"
         matched = [c for c in cps if c.get("role_type") in (preferred_role, "both")]
         source = matched or cps
@@ -635,11 +658,11 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
     init_due = (today + timedelta(days=int(cp_map[init_cp_id].get("payment_term_days") or 30))).isoformat()
 
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[620px] max-w-full"):
+    with dialog, ui.card().classes("w-[620px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section().classes("pb-2"):
             ui.label("新增应收单" if default_type == "receivable" else "新增应付单").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2.5 pt-1"):
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 btype_sel = ui.select(
                     options={"receivable": "应收单 (AR)", "payable": "应付单 (AP)"},
                     value=default_type,
@@ -651,12 +674,12 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
                     label="往来单位 *",
                 ).props("outlined dense use-input input-debounce=0").classes("flex-1")
 
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 bdate_inp = ui.input("业务日期 *", value=today.isoformat()).props("type=date outlined dense").classes("flex-1")
                 due_inp = ui.input("到期日（按账期自动推算）*", value=init_due).props("type=date outlined dense").classes("flex-1")
                 amt_inp = ui.number("单据金额（元）*", value=0, min=0, format="%.2f").props("outlined dense").classes("flex-1")
 
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 contract_inp = ui.input("合同号 / 订单号", placeholder="选填").props("outlined dense").classes("flex-1")
                 ar_ap_default = "1122" if default_type == "receivable" else "2202"
                 subj_default = (
@@ -682,6 +705,7 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
                 portal_vis_cb = ui.checkbox("对客户自助工作台可见（客户登录后可查看并对账）", value=True).props("dense")
 
         def _recalc_due(_e=None):
+            """根据所选往来单位账期天数自动重算单据到期日。"""
             try:
                 cp_obj = cp_map.get(int(cp_sel.value))
                 days = int(cp_obj.get("payment_term_days") or 30) if cp_obj else 30
@@ -691,6 +715,7 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
                 pass
 
         def _on_btype_change(_e=None):
+            """切换单据类型时同步刷新往来单位选项与默认到期日。"""
             bt = btype_sel.value or "receivable"
             opts = _cp_options_for(bt)
             cp_sel.options = opts
@@ -707,6 +732,7 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
         bdate_inp.on_value_change(_recalc_due)
 
         def _save():
+            """校验表单字段并提交创建新的应收应付单据。"""
             if not cp_sel.value:
                 show_toast("请选择往来单位", "warning")
                 return
@@ -747,6 +773,7 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
                         user_id=user_id,
                     )
                     vno = confirmed.get("voucher_no") or ""
+                    state._dashboard_cache = None
                     show_toast(f"单据 {bill['bill_no']} 已确认并生成草稿凭证 {vno}", "success")
                 else:
                     show_toast(f"单据 {bill['bill_no']} 已保存为草稿", "success")
@@ -762,11 +789,12 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
 
 
 def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
+    """弹出确认应收应付单据并可选生成凭证的对话框。"""
     if not bill:
         return
     can_post = AuthService.check_permission(state.current_user, "post_voucher")
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[500px] max-w-full"):
+    with dialog, ui.card().classes("w-[500px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label(f"确认单据 · {bill.get('bill_no')}").classes("text-lg font-bold")
             ui.label(
@@ -780,6 +808,7 @@ def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
             ui.label("提示：默认生成草稿凭证，便于会计复核后再正式过账；开启直接过账将立即计入总账与报表。").classes("text-xs").style("color:var(--c-text-muted)")
 
         def _do_confirm():
+            """提交单据确认操作并在勾选时自动联动生成记账凭证。"""
             try:
                 user_id = (state.current_user or {}).get("id")
                 res = ArApService.confirm_bill(
@@ -790,6 +819,7 @@ def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
                     user_id=user_id,
                 )
                 vno = res.get("voucher_no")
+                state._dashboard_cache = None
                 msg = f"单据 {res['bill_no']} 已确认" + (f"，关联凭证：{vno}" if vno else "")
                 show_toast(msg, "success")
                 dialog.close()
@@ -804,6 +834,7 @@ def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
 
 
 def _show_settle_bill_dialog(ledger_id: int, bill: dict):
+    """弹出应收应付单据核销收付款对话框。"""
     if not bill:
         return
     is_ar = bill.get("bill_type") == "receivable"
@@ -812,14 +843,14 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
     submit_idem = f"ui-stl-{bill['id']}-{uuid.uuid4().hex[:12]}"
 
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[520px] max-w-full"):
+    with dialog, ui.card().classes("w-[520px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label(f"{'收款核销' if is_ar else '付款核销'} · {bill.get('bill_no')}").classes("text-lg font-bold")
             ui.label(
                 f"往来单位：{bill.get('counterparty_name')} ｜ 当前未结余额：{format_amount(rem_yuan)}"
             ).classes("text-sm mt-1").style("color:var(--c-text-secondary)")
         with ui.card_section().classes("gap-2.5 pt-0"):
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 amt_inp = ui.number(
                     f"本次{'收款' if is_ar else '付款'}金额（元）*",
                     value=rem_yuan,
@@ -840,6 +871,7 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
                 direct_p_cb.set_visibility(False)
 
         def _do_settle():
+            """校验核销金额并执行单据核销及凭证联动生成。"""
             val = float(amt_inp.value or 0)
             if val <= 0:
                 show_toast("核销金额必须大于 0", "warning")
@@ -864,6 +896,7 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
                 )
                 stl = res.get("settlement") or {}
                 vno = stl.get("voucher_no")
+                state._dashboard_cache = None
                 msg = f"核销成功（{stl.get('settlement_no', '')}）" + (f"，关联凭证：{vno}" if vno else "")
                 show_toast(msg, "success")
                 dialog.close()
@@ -878,13 +911,14 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
 
 
 def _show_bill_detail_dialog(ledger_id: int, bill_id: int):
+    """弹出应收应付单据详情与核销记录弹窗。"""
     detail = ArApService.get_bill(ledger_id, bill_id)
     if not detail:
         show_toast("单据不存在", "error")
         return
     st_label, st_color = _BILL_STATUS_META.get(detail.get("status"), ("未知", "grey"))
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[680px] max-w-full"):
+    with dialog, ui.card().classes("w-[680px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section().classes("row items-center justify-between"):
             ui.label(f"单据详情 · {detail.get('bill_no')}").classes("text-lg font-bold")
             ui.badge(st_label, color=st_color)
@@ -939,16 +973,19 @@ def _show_bill_detail_dialog(ledger_id: int, bill_id: int):
 
 
 def _confirm_void_bill(ledger_id: int, bill: dict):
+    """弹出作废应收应付单据确认对话框。"""
     if not bill:
         return
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[420px] max-w-full"):
+    with dialog, ui.card().classes("w-[420px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("确认作废单据").classes("text-lg font-bold")
             ui.label(f"确定要作废单据 {bill.get('bill_no')}（{bill.get('counterparty_name')}）吗？作废后不可恢复。").classes("text-sm mt-2")
         def _do_void():
+            """执行作废往来单据并清空仪表盘快照缓存。"""
             try:
                 ArApService.void_bill(ledger_id, int(bill["id"]))
+                state._dashboard_cache = None
                 show_toast(f"单据 {bill.get('bill_no')} 已作废", "success")
                 dialog.close()
                 refresh_main()
@@ -965,6 +1002,7 @@ def _confirm_void_bill(ledger_id: int, bill: dict):
 # ═══════════════════════════════════════════════════════
 
 def _render_aging_tab(ledger_id: int):
+    """渲染应收应付账龄分析页签与区间汇总视图。"""
     with ui.card().classes("w-full mb-3"):
         with ui.card_section().classes("py-2.5 px-4"):
             with ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"):
@@ -981,6 +1019,7 @@ def _render_aging_tab(ledger_id: int):
     body = ui.column().classes("w-full gap-3")
 
     def _load_aging():
+        """按截止日期与往来类型加载并渲染账龄分析报表。"""
         body.clear()
         try:
             rep = ArApService.get_aging_report(
@@ -1095,6 +1134,7 @@ def _render_aging_tab(ledger_id: int):
 # ═══════════════════════════════════════════════════════
 
 def _render_statement_tab(ledger_id: int):
+    """渲染往来对账单页签，支持选择单位、期间查询与导出。"""
     cps = CounterpartyService.list(ledger_id, active_only=False) or []
     if not cps:
         with ui.card().classes("w-full"):
@@ -1125,6 +1165,7 @@ def _render_statement_tab(ledger_id: int):
     stmt_body = ui.column().classes("w-full gap-3")
 
     def _load_statement():
+        """校验起止日期并加载渲染指定往来单位的对账单明细。"""
         stmt_body.clear()
         s_str = (start_inp.value or "").strip()
         e_str = (end_inp.value or "").strip()
@@ -1212,6 +1253,7 @@ def _render_statement_tab(ledger_id: int):
                 tbl.on("drill_voucher", lambda e: drill_down_to_voucher(str(_event_arg(e))))
 
     def _export_csv():
+        """将当前已生成的往来对账单数据导出下载为 CSV 文件。"""
         stmt = last_stmt.get("data")
         if not stmt:
             show_toast("请先生成对账单", "warning")
@@ -1262,6 +1304,7 @@ _PORTAL_TK_ST = {"open": ("待受理", "orange"), "in_progress": ("处理中", "
 
 
 def _render_portal_collab_tab(ledger_id: int):
+    """渲染客户门户协同页签，集中管理门户账号、票据审核、工单与邀请。"""
     accounts = PortalService.list_accounts(ledger_id) or []
     docs = PortalService.list_documents(ledger_id, limit=200) or []
     tickets = PortalService.list_tickets(ledger_id, limit=100) or []
@@ -1312,9 +1355,336 @@ def _render_portal_collab_tab(ledger_id: int):
                         on_click=lambda: _show_client_preview_dialog(ledger_id),
                     ).props("dense outline no-caps")
 
-    # 子功能切换区
+    # 子功能切换区（按需单面板懒渲染，避免 6 张管理表同屏挂载导致平板 DOM 膨胀）
+    from app.pages.hubs import bind_lazy_tab_panels
+
+    def _render_portal_docs_sub():
+        """按需渲染客户票据审核队列面板。"""
+        if not docs:
+            EmptyState(icon="cloud_upload", message="暂无客户上传票据", hint="客户登录 Nivo 自助工作台上传发票或银行回单后将实时出现在此队列")
+            return
+        doc_by_id = {d["id"]: d for d in docs}
+        cols = [
+            {"name": "file_name", "label": "票据文件", "field": "file_name", "align": "left"},
+            {"name": "cat", "label": "分类", "field": "cat", "align": "center", "style": "width:88px"},
+            {"name": "cp", "label": "来源客户", "field": "cp", "align": "left"},
+            {"name": "note", "label": "客户说明", "field": "note", "align": "left"},
+            {"name": "status", "label": "审核状态", "field": "status", "align": "center", "style": "width:92px"},
+            {"name": "voucher", "label": "关联凭证", "field": "voucher", "align": "center", "style": "width:110px"},
+            {"name": "created_at", "label": "上传时间", "field": "created_at", "align": "center", "style": "width:140px"},
+            {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:190px"},
+        ]
+        rows = []
+        for d in docs:
+            st_lbl, st_col = _PORTAL_DOC_ST.get(d.get("review_status"), ("待审核", "orange"))
+            rows.append({
+                "id": d["id"],
+                "file_name": d["file_name"],
+                "cat": _PORTAL_DOC_CAT.get(d.get("doc_category"), "其他"),
+                "cp": d.get("counterparty_name") or d.get("uploader_name") or "—",
+                "note": d.get("client_note") or "—",
+                "status": st_lbl,
+                "status_color": st_col,
+                "voucher": d.get("linked_voucher_no") or "—",
+                "created_at": str(d.get("created_at") or "")[:16],
+                "has_file": bool(d.get("file_path")),
+            })
+        tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+        apply_table_style(tbl)
+        tbl.add_slot("body-cell-status", r"""
+            <q-td key="status" :props="props">
+                <q-badge :color="props.row.status_color" :label="props.row.status" />
+            </q-td>
+        """)
+        tbl.add_slot("body-cell-actions", r"""
+            <q-td key="actions" :props="props">
+                <div class="row items-center justify-center gap-1 no-wrap">
+                    <q-btn flat dense no-caps size="sm" color="primary" icon="bolt" label="一键转单"
+                           @click="$parent.$emit('convert', props.row.id)" />
+                    <q-btn flat dense no-caps size="sm" color="positive" icon="check" label="入账"
+                           @click="$parent.$emit('book', props.row.id)" />
+                    <q-btn flat dense no-caps size="sm" color="negative" icon="undo" label="退回"
+                           @click="$parent.$emit('reject', props.row.id)" />
+                    <q-btn v-if="props.row.has_file" flat dense no-caps size="sm" color="grey-8" icon="download"
+                           @click="$parent.$emit('dl', props.row.id)" />
+                </div>
+            </q-td>
+        """)
+        tbl.on("convert", lambda e: _show_convert_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e)))))
+        tbl.on("book", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "booked"))
+        tbl.on("reject", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "rejected"))
+        tbl.on("dl", lambda e: ui.navigate.to(f"/api/v1/portal/documents/{int(_event_arg(e))}/download?ledger_id={ledger_id}", new_tab=True))
+
+    def _render_portal_tickets_sub():
+        """按需渲染客户咨询工单箱面板。"""
+        if not tickets:
+            EmptyState(icon="support_agent", message="暂无客户咨询工单", hint="客户在 Nivo 自助工作台发起咨询或提交对账异议时将显示在此处")
+            return
+        cols = [
+            {"name": "ticket_no", "label": "工单号", "field": "ticket_no", "align": "left", "style": "width:125px"},
+            {"name": "title", "label": "工单主题", "field": "title", "align": "left"},
+            {"name": "cp", "label": "客户", "field": "cp", "align": "left", "style": "width:140px"},
+            {"name": "priority", "label": "优先级", "field": "priority", "align": "center", "style": "width:76px"},
+            {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
+            {"name": "msg_cnt", "label": "消息数", "field": "msg_cnt", "align": "center", "style": "width:70px"},
+            {"name": "created_at", "label": "发起时间", "field": "created_at", "align": "center", "style": "width:140px"},
+            {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:110px"},
+        ]
+        rows = []
+        for t in tickets:
+            st_lbl, st_col = _PORTAL_TK_ST.get(t.get("status"), ("待受理", "orange"))
+            rows.append({
+                "id": t["id"],
+                "ticket_no": t["ticket_no"],
+                "title": t["title"],
+                "cp": t.get("counterparty_name") or t.get("created_by_name") or "—",
+                "priority": "加急" if t.get("priority") == "urgent" else "普通",
+                "prio_color": "negative" if t.get("priority") == "urgent" else "grey-7",
+                "status": st_lbl,
+                "status_color": st_col,
+                "msg_cnt": t.get("message_count", 0),
+                "created_at": str(t.get("created_at") or "")[:16],
+            })
+        tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+        apply_table_style(tbl)
+        tbl.add_slot("body-cell-priority", r"""
+            <q-td key="priority" :props="props">
+                <q-badge :color="props.row.prio_color" :label="props.row.priority" outline />
+            </q-td>
+        """)
+        tbl.add_slot("body-cell-status", r"""
+            <q-td key="status" :props="props">
+                <q-badge :color="props.row.status_color" :label="props.row.status" />
+            </q-td>
+        """)
+        tbl.add_slot("body-cell-actions", r"""
+            <q-td key="actions" :props="props">
+                <q-btn flat dense no-caps size="sm" color="primary" icon="chat" label="回复处理"
+                       @click="$parent.$emit('open_tk', props.row.id)" />
+            </q-td>
+        """)
+        tbl.on("open_tk", lambda e: _show_accountant_ticket_dialog(ledger_id, int(_event_arg(e))))
+
+    def _render_portal_confirms_sub():
+        """按需渲染客户电子对账签认记录面板。"""
+        if not confirmations:
+            EmptyState(icon="verified", message="暂无客户电子对账签认记录", hint="客户在 Nivo 自助工作台确认或质疑往来对账单后自动留痕")
+            return
+        cols = [
+            {"name": "cp", "label": "往来单位", "field": "cp", "align": "left"},
+            {"name": "period", "label": "对账期间", "field": "period", "align": "center", "style": "width:190px"},
+            {"name": "balance", "label": "签认期末余额", "field": "balance", "align": "right", "style": "width:125px"},
+            {"name": "status", "label": "签认结果", "field": "status", "align": "center", "style": "width:90px"},
+            {"name": "comment", "label": "客户备注 / 异议说明", "field": "comment", "align": "left"},
+            {"name": "signer", "label": "签认人 / 时间", "field": "signer", "align": "center", "style": "width:180px"},
+        ]
+        rows = [
+            {
+                "id": c["id"],
+                "cp": c.get("counterparty_name") or "—",
+                "period": f"{c['start_date']} ~ {c['end_date']}",
+                "balance": _fmt_fen(c.get("closing_balance_fen")),
+                "status": "已确认" if c["status"] == "confirmed" else "存在异议",
+                "status_color": "positive" if c["status"] == "confirmed" else "negative",
+                "comment": c.get("client_comment") or "—",
+                "signer": f"{c.get('confirmed_by_name') or '—'} · {str(c.get('confirmed_at') or '')[:16]}",
+            }
+            for c in confirmations
+        ]
+        tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+        apply_table_style(tbl)
+        tbl.add_slot("body-cell-status", r"""
+            <q-td key="status" :props="props">
+                <q-badge :color="props.row.status_color" :label="props.row.status" />
+            </q-td>
+        """)
+
+    def _render_portal_accounts_sub():
+        """按需渲染门户账号管理面板。"""
+        if not accounts:
+            EmptyState(icon="manage_accounts", message="尚未开通外部客户门户账号", hint="点击上方「开通客户门户账号」为客户或企业老板分配独立登录账号")
+            return
+        acc_map = {a["id"]: a for a in accounts}
+        cols = [
+            {"name": "username", "label": "登录账号", "field": "username", "align": "left", "style": "width:140px"},
+            {"name": "display_name", "label": "显示名称", "field": "display_name", "align": "left"},
+            {"name": "bound", "label": "绑定视角", "field": "bound", "align": "left"},
+            {"name": "phone", "label": "联系电话", "field": "phone", "align": "center", "style": "width:130px"},
+            {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
+            {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:175px"},
+        ]
+        rows = [
+            {
+                "id": a["id"],
+                "username": a["username"],
+                "display_name": a.get("display_name") or a["username"],
+                "bound": a.get("counterparty_name") or "企业老板（全账套简报视角）",
+                "phone": a.get("phone") or "—",
+                "status": "启用" if a.get("is_active") else "已停用",
+                "status_color": "positive" if a.get("is_active") else "grey",
+                "is_active": bool(a.get("is_active")),
+            }
+            for a in accounts
+        ]
+        tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+        apply_table_style(tbl)
+        tbl.add_slot("body-cell-status", r"""
+            <q-td key="status" :props="props">
+                <q-badge :color="props.row.status_color" :label="props.row.status" />
+            </q-td>
+        """)
+        tbl.add_slot("body-cell-actions", r"""
+            <q-td key="actions" :props="props">
+                <div class="row items-center justify-center gap-1 no-wrap">
+                    <q-btn flat dense no-caps size="sm" color="primary" icon="vpn_key" label="重置密码"
+                           @click="$parent.$emit('reset_pwd', props.row.id)" />
+                    <q-btn flat dense no-caps size="sm"
+                           :color="props.row.is_active ? 'negative' : 'positive'"
+                           :label="props.row.is_active ? '停用' : '启用'"
+                           @click="$parent.$emit('toggle', props.row.id)" />
+                </div>
+            </q-td>
+        """)
+        def _on_toggle(e):
+            """切换外部客户门户账号的启用或停用状态。"""
+            uid = int(_event_arg(e))
+            acc = acc_map.get(uid)
+            if not acc:
+                return
+            try:
+                PortalService.toggle_account(ledger_id, uid, not acc["is_active"])
+                show_toast(f"账号 {acc['username']} 状态已更新", "success")
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+        tbl.on("toggle", _on_toggle)
+        tbl.on("reset_pwd", lambda e: _show_reset_portal_pwd_dialog(ledger_id, acc_map.get(int(_event_arg(e)))))
+
+    def _render_portal_invites_sub():
+        """按需渲染限时邀请码管理面板。"""
+        if not invites:
+            EmptyState(icon="qr_code_2", message="暂无门户注册邀请码", hint="点击上方「生成邀请码」，发给客户后由客户自行设密注册并自动绑定所属往来")
+            return
+        inv_map = {i["id"]: i for i in invites}
+        inv_st_meta = {
+            "active": ("有效", "positive"),
+            "used": ("已用完", "grey"),
+            "expired": ("已过期", "orange"),
+            "revoked": ("已撤销", "negative"),
+        }
+        cols = [
+            {"name": "invite_code", "label": "邀请码", "field": "invite_code", "align": "left", "style": "width:140px"},
+            {"name": "bound", "label": "预绑定视角", "field": "bound", "align": "left"},
+            {"name": "usage", "label": "已用/上限", "field": "usage", "align": "center", "style": "width:92px"},
+            {"name": "expires_at", "label": "有效期至", "field": "expires_at", "align": "center", "style": "width:145px"},
+            {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
+            {"name": "note", "label": "备注", "field": "note", "align": "left"},
+            {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:185px"},
+        ]
+        rows = []
+        for inv in invites:
+            sl, sc = inv_st_meta.get(inv["status"], (inv["status"], "grey"))
+            rows.append({
+                "id": inv["id"],
+                "invite_code": inv["invite_code"],
+                "invite_url": inv["invite_url"],
+                "bound": inv.get("counterparty_name") or "企业老板",
+                "usage": f"{inv['used_count']} / {inv['max_uses']}",
+                "expires_at": str(inv.get("expires_at") or "")[:16],
+                "status": sl,
+                "status_color": sc,
+                "is_active": inv["status"] == "active",
+                "note": inv.get("note") or "—",
+            })
+        tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+        apply_table_style(tbl)
+        tbl.add_slot("body-cell-status", r"""
+            <q-td key="status" :props="props">
+                <q-badge :color="props.row.status_color" :label="props.row.status" />
+            </q-td>
+        """)
+        tbl.add_slot("body-cell-actions", r"""
+            <q-td key="actions" :props="props">
+                <div class="row items-center justify-center gap-1 no-wrap">
+                    <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="primary" icon="content_copy" label="复制链接"
+                           @click="$parent.$emit('copy_inv', props.row.id)" />
+                    <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="negative" icon="block" label="撤销"
+                           @click="$parent.$emit('rev_inv', props.row.id)" />
+                </div>
+            </q-td>
+        """)
+        def _on_copy_inv(e):
+            """复制客户门户限时邀请注册链接至剪贴板。"""
+            inv = inv_map.get(int(_event_arg(e)))
+            if not inv:
+                return
+            url_suffix = inv["invite_url"]
+            ui.run_javascript(f"navigator.clipboard&&navigator.clipboard.writeText(location.origin+'{url_suffix}').catch(()=>{{}})")
+            show_toast(f"邀请注册链接已复制：{url_suffix}", "success")
+        def _on_rev_inv(e):
+            """撤销指定的客户门户限时邀请码并刷新列表。"""
+            try:
+                RegistrationService.revoke_portal_invite(ledger_id, int(_event_arg(e)))
+                show_toast("邀请码已撤销", "success")
+                refresh_main()
+            except Exception as exc:
+                show_toast(str(exc), "error")
+        tbl.on("copy_inv", _on_copy_inv)
+        tbl.on("rev_inv", _on_rev_inv)
+
+    def _render_portal_regs_sub():
+        """按需渲染外部客户自主注册审批队列面板。"""
+        if not reg_reqs:
+            EmptyState(icon="how_to_reg", message="暂无客户自主申请记录", hint="外部客户在 Nivo 登录页点击「注册新账号 / 邀请码激活 → 申请客户账号」提交后将实时出现在此队列等待审批")
+            return
+        req_map = {r["id"]: r for r in reg_reqs}
+        reg_st_meta = {"pending": ("待审批", "orange"), "approved": ("已通过", "positive"), "rejected": ("已拒绝", "negative")}
+        cols = [
+            {"name": "company_name", "label": "申请企业", "field": "company_name", "align": "left"},
+            {"name": "tax_no", "label": "纳税人识别号", "field": "tax_no", "align": "left", "style": "width:155px"},
+            {"name": "contact", "label": "联系人 / 手机", "field": "contact", "align": "left", "style": "width:150px"},
+            {"name": "username", "label": "期望账号", "field": "username", "align": "left", "style": "width:115px"},
+            {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
+            {"name": "created_at", "label": "申请时间", "field": "created_at", "align": "center", "style": "width:135px"},
+            {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:170px"},
+        ]
+        rows = []
+        for r in reg_reqs:
+            sl, sc = reg_st_meta.get(r["status"], (r["status"], "grey"))
+            rows.append({
+                "id": r["id"],
+                "company_name": r["company_name"],
+                "tax_no": r.get("tax_no") or "—",
+                "contact": f"{r.get('contact_name') or '—'} · {r.get('phone') or ''}",
+                "username": r["desired_username"],
+                "status": sl,
+                "status_color": sc,
+                "is_pending": r["status"] == "pending",
+                "created_at": str(r.get("created_at") or "")[:16],
+            })
+        tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
+        apply_table_style(tbl)
+        tbl.add_slot("body-cell-status", r"""
+            <q-td key="status" :props="props">
+                <q-badge :color="props.row.status_color" :label="props.row.status" />
+            </q-td>
+        """)
+        tbl.add_slot("body-cell-actions", r"""
+            <q-td key="actions" :props="props">
+                <div v-if="props.row.is_pending" class="row items-center justify-center gap-1 no-wrap">
+                    <q-btn flat dense no-caps size="sm" color="positive" icon="check_circle" label="审批通过"
+                           @click="$parent.$emit('approve_reg', props.row.id)" />
+                    <q-btn flat dense no-caps size="sm" color="negative" icon="cancel" label="拒绝"
+                           @click="$parent.$emit('reject_reg', props.row.id)" />
+                </div>
+                <span v-else class="text-grey-5 text-xs">已处理</span>
+            </q-td>
+        """)
+        tbl.on("approve_reg", lambda e: _show_review_reg_dialog(ledger_id, req_map.get(int(_event_arg(e))), "approve"))
+        tbl.on("reject_reg", lambda e: _show_review_reg_dialog(ledger_id, req_map.get(int(_event_arg(e))), "reject"))
+
     with ui.card().classes("w-full"):
-        with ui.tabs(value="docs").classes("w-full border-b").style("border-color:var(--c-border-light)") as sub_tabs:
+        with ui.tabs(value="docs").props("inline-label outside-arrows mobile-arrows align=left").classes("w-full border-b reports-tabs").style("border-color:var(--c-border-light)") as sub_tabs:
             ui.tab("docs", label=f"票据审核队列 ({pending_docs})", icon="receipt_long").props("no-caps")
             ui.tab("tickets", label=f"客户工单箱 ({open_tks})", icon="forum").props("no-caps")
             ui.tab("confirms", label=f"对账签认 ({len(confirmations)})", icon="verified").props("no-caps")
@@ -1322,349 +1692,43 @@ def _render_portal_collab_tab(ledger_id: int):
             ui.tab("regs", label=f"注册审批 ({pending_regs})", icon="how_to_reg").props("no-caps")
             ui.tab("accounts", label=f"门户账号 ({len(accounts)})", icon="manage_accounts").props("no-caps")
 
-        with ui.tab_panels(sub_tabs, value="docs").classes("w-full"):
-            # 1) 票据审核队列
-            with ui.tab_panel("docs").classes("p-3"):
-                if not docs:
-                    EmptyState(icon="cloud_upload", message="暂无客户上传票据", hint="客户登录 Nivo 自助工作台上传发票或银行回单后将实时出现在此队列")
-                else:
-                    doc_by_id = {d["id"]: d for d in docs}
-                    cols = [
-                        {"name": "file_name", "label": "票据文件", "field": "file_name", "align": "left"},
-                        {"name": "cat", "label": "分类", "field": "cat", "align": "center", "style": "width:88px"},
-                        {"name": "cp", "label": "来源客户", "field": "cp", "align": "left"},
-                        {"name": "note", "label": "客户说明", "field": "note", "align": "left"},
-                        {"name": "status", "label": "审核状态", "field": "status", "align": "center", "style": "width:92px"},
-                        {"name": "voucher", "label": "关联凭证", "field": "voucher", "align": "center", "style": "width:110px"},
-                        {"name": "created_at", "label": "上传时间", "field": "created_at", "align": "center", "style": "width:140px"},
-                        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:190px"},
-                    ]
-                    rows = []
-                    for d in docs:
-                        st_lbl, st_col = _PORTAL_DOC_ST.get(d.get("review_status"), ("待审核", "orange"))
-                        rows.append({
-                            "id": d["id"],
-                            "file_name": d["file_name"],
-                            "cat": _PORTAL_DOC_CAT.get(d.get("doc_category"), "其他"),
-                            "cp": d.get("counterparty_name") or d.get("uploader_name") or "—",
-                            "note": d.get("client_note") or "—",
-                            "status": st_lbl,
-                            "status_color": st_col,
-                            "voucher": d.get("linked_voucher_no") or "—",
-                            "created_at": str(d.get("created_at") or "")[:16],
-                            "has_file": bool(d.get("file_path")),
-                        })
-                    tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
-                    apply_table_style(tbl)
-                    tbl.add_slot("body-cell-status", r"""
-                        <q-td key="status" :props="props">
-                            <q-badge :color="props.row.status_color" :label="props.row.status" />
-                        </q-td>
-                    """)
-                    tbl.add_slot("body-cell-actions", r"""
-                        <q-td key="actions" :props="props">
-                            <div class="row items-center justify-center gap-1 no-wrap">
-                                <q-btn flat dense no-caps size="sm" color="primary" icon="bolt" label="一键转单"
-                                       @click="$parent.$emit('convert', props.row.id)" />
-                                <q-btn flat dense no-caps size="sm" color="positive" icon="check" label="入账"
-                                       @click="$parent.$emit('book', props.row.id)" />
-                                <q-btn flat dense no-caps size="sm" color="negative" icon="undo" label="退回"
-                                       @click="$parent.$emit('reject', props.row.id)" />
-                                <q-btn v-if="props.row.has_file" flat dense no-caps size="sm" color="grey-8" icon="download"
-                                       @click="$parent.$emit('dl', props.row.id)" />
-                            </div>
-                        </q-td>
-                    """)
-                    tbl.on("convert", lambda e: _show_convert_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e)))))
-                    tbl.on("book", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "booked"))
-                    tbl.on("reject", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "rejected"))
-                    tbl.on("dl", lambda e: ui.navigate.to(f"/api/v1/portal/documents/{int(_event_arg(e))}/download?ledger_id={ledger_id}", new_tab=True))
-
-            # 2) 客户工单箱
-            with ui.tab_panel("tickets").classes("p-3"):
-                if not tickets:
-                    EmptyState(icon="support_agent", message="暂无客户咨询工单", hint="客户在 Nivo 自助工作台发起咨询或提交对账异议时将显示在此处")
-                else:
-                    cols = [
-                        {"name": "ticket_no", "label": "工单号", "field": "ticket_no", "align": "left", "style": "width:125px"},
-                        {"name": "title", "label": "工单主题", "field": "title", "align": "left"},
-                        {"name": "cp", "label": "客户", "field": "cp", "align": "left", "style": "width:140px"},
-                        {"name": "priority", "label": "优先级", "field": "priority", "align": "center", "style": "width:76px"},
-                        {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
-                        {"name": "msg_cnt", "label": "消息数", "field": "msg_cnt", "align": "center", "style": "width:70px"},
-                        {"name": "created_at", "label": "发起时间", "field": "created_at", "align": "center", "style": "width:140px"},
-                        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:110px"},
-                    ]
-                    rows = []
-                    for t in tickets:
-                        st_lbl, st_col = _PORTAL_TK_ST.get(t.get("status"), ("待受理", "orange"))
-                        rows.append({
-                            "id": t["id"],
-                            "ticket_no": t["ticket_no"],
-                            "title": t["title"],
-                            "cp": t.get("counterparty_name") or t.get("created_by_name") or "—",
-                            "priority": "加急" if t.get("priority") == "urgent" else "普通",
-                            "prio_color": "negative" if t.get("priority") == "urgent" else "grey-7",
-                            "status": st_lbl,
-                            "status_color": st_col,
-                            "msg_cnt": t.get("message_count", 0),
-                            "created_at": str(t.get("created_at") or "")[:16],
-                        })
-                    tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
-                    apply_table_style(tbl)
-                    tbl.add_slot("body-cell-priority", r"""
-                        <q-td key="priority" :props="props">
-                            <q-badge :color="props.row.prio_color" :label="props.row.priority" outline />
-                        </q-td>
-                    """)
-                    tbl.add_slot("body-cell-status", r"""
-                        <q-td key="status" :props="props">
-                            <q-badge :color="props.row.status_color" :label="props.row.status" />
-                        </q-td>
-                    """)
-                    tbl.add_slot("body-cell-actions", r"""
-                        <q-td key="actions" :props="props">
-                            <q-btn flat dense no-caps size="sm" color="primary" icon="chat" label="回复处理"
-                                   @click="$parent.$emit('open_tk', props.row.id)" />
-                        </q-td>
-                    """)
-                    tbl.on("open_tk", lambda e: _show_accountant_ticket_dialog(ledger_id, int(_event_arg(e))))
-
-            # 3) 对账签认记录
-            with ui.tab_panel("confirms").classes("p-3"):
-                if not confirmations:
-                    EmptyState(icon="verified", message="暂无客户电子对账签认记录", hint="客户在 Nivo 自助工作台确认或质疑往来对账单后自动留痕")
-                else:
-                    cols = [
-                        {"name": "cp", "label": "往来单位", "field": "cp", "align": "left"},
-                        {"name": "period", "label": "对账期间", "field": "period", "align": "center", "style": "width:190px"},
-                        {"name": "balance", "label": "签认期末余额", "field": "balance", "align": "right", "style": "width:125px"},
-                        {"name": "status", "label": "签认结果", "field": "status", "align": "center", "style": "width:90px"},
-                        {"name": "comment", "label": "客户备注 / 异议说明", "field": "comment", "align": "left"},
-                        {"name": "signer", "label": "签认人 / 时间", "field": "signer", "align": "center", "style": "width:180px"},
-                    ]
-                    rows = [
-                        {
-                            "id": c["id"],
-                            "cp": c.get("counterparty_name") or "—",
-                            "period": f"{c['start_date']} ~ {c['end_date']}",
-                            "balance": _fmt_fen(c.get("closing_balance_fen")),
-                            "status": "已确认" if c["status"] == "confirmed" else "存在异议",
-                            "status_color": "positive" if c["status"] == "confirmed" else "negative",
-                            "comment": c.get("client_comment") or "—",
-                            "signer": f"{c.get('confirmed_by_name') or '—'} · {str(c.get('confirmed_at') or '')[:16]}",
-                        }
-                        for c in confirmations
-                    ]
-                    tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
-                    apply_table_style(tbl)
-                    tbl.add_slot("body-cell-status", r"""
-                        <q-td key="status" :props="props">
-                            <q-badge :color="props.row.status_color" :label="props.row.status" />
-                        </q-td>
-                    """)
-
-            # 4) 门户账号管理
-            with ui.tab_panel("accounts").classes("p-3"):
-                if not accounts:
-                    EmptyState(icon="manage_accounts", message="尚未开通外部客户门户账号", hint="点击上方「开通客户门户账号」为客户或企业老板分配独立登录账号")
-                else:
-                    acc_map = {a["id"]: a for a in accounts}
-                    cols = [
-                        {"name": "username", "label": "登录账号", "field": "username", "align": "left", "style": "width:140px"},
-                        {"name": "display_name", "label": "显示名称", "field": "display_name", "align": "left"},
-                        {"name": "bound", "label": "绑定视角", "field": "bound", "align": "left"},
-                        {"name": "phone", "label": "联系电话", "field": "phone", "align": "center", "style": "width:130px"},
-                        {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
-                        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:175px"},
-                    ]
-                    rows = [
-                        {
-                            "id": a["id"],
-                            "username": a["username"],
-                            "display_name": a.get("display_name") or a["username"],
-                            "bound": a.get("counterparty_name") or "企业老板（全账套简报视角）",
-                            "phone": a.get("phone") or "—",
-                            "status": "启用" if a.get("is_active") else "已停用",
-                            "status_color": "positive" if a.get("is_active") else "grey",
-                            "is_active": bool(a.get("is_active")),
-                        }
-                        for a in accounts
-                    ]
-                    tbl = ui.table(columns=cols, rows=rows, row_key="id").classes("w-full text-sm")
-                    apply_table_style(tbl)
-                    tbl.add_slot("body-cell-status", r"""
-                        <q-td key="status" :props="props">
-                            <q-badge :color="props.row.status_color" :label="props.row.status" />
-                        </q-td>
-                    """)
-                    tbl.add_slot("body-cell-actions", r"""
-                        <q-td key="actions" :props="props">
-                            <div class="row items-center justify-center gap-1 no-wrap">
-                                <q-btn flat dense no-caps size="sm" color="primary" icon="vpn_key" label="重置密码"
-                                       @click="$parent.$emit('reset_pwd', props.row.id)" />
-                                <q-btn flat dense no-caps size="sm"
-                                       :color="props.row.is_active ? 'negative' : 'positive'"
-                                       :label="props.row.is_active ? '停用' : '启用'"
-                                       @click="$parent.$emit('toggle', props.row.id)" />
-                            </div>
-                        </q-td>
-                    """)
-                    def _on_toggle(e):
-                        uid = int(_event_arg(e))
-                        acc = acc_map.get(uid)
-                        if not acc:
-                            return
-                        try:
-                            PortalService.toggle_account(ledger_id, uid, not acc["is_active"])
-                            show_toast(f"账号 {acc['username']} 状态已更新", "success")
-                            refresh_main()
-                        except Exception as exc:
-                            show_toast(str(exc), "error")
-                    tbl.on("toggle", _on_toggle)
-                    tbl.on("reset_pwd", lambda e: _show_reset_portal_pwd_dialog(ledger_id, acc_map.get(int(_event_arg(e)))))
-
-            # 5) 限时邀请码管理
-            with ui.tab_panel("invites").classes("p-3"):
-                if not invites:
-                    EmptyState(icon="qr_code_2", message="暂无门户注册邀请码", hint="点击上方「生成邀请码」，发给客户后由客户自行设密注册并自动绑定所属往来")
-                else:
-                    inv_map = {i["id"]: i for i in invites}
-                    inv_st_meta = {
-                        "active": ("有效", "positive"),
-                        "used": ("已用完", "grey"),
-                        "expired": ("已过期", "orange"),
-                        "revoked": ("已撤销", "negative"),
-                    }
-                    cols = [
-                        {"name": "invite_code", "label": "邀请码", "field": "invite_code", "align": "left", "style": "width:140px"},
-                        {"name": "bound", "label": "预绑定视角", "field": "bound", "align": "left"},
-                        {"name": "usage", "label": "已用/上限", "field": "usage", "align": "center", "style": "width:92px"},
-                        {"name": "expires_at", "label": "有效期至", "field": "expires_at", "align": "center", "style": "width:145px"},
-                        {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
-                        {"name": "note", "label": "备注", "field": "note", "align": "left"},
-                        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:185px"},
-                    ]
-                    rows = []
-                    for inv in invites:
-                        sl, sc = inv_st_meta.get(inv["status"], (inv["status"], "grey"))
-                        rows.append({
-                            "id": inv["id"],
-                            "invite_code": inv["invite_code"],
-                            "invite_url": inv["invite_url"],
-                            "bound": inv.get("counterparty_name") or "企业老板",
-                            "usage": f"{inv['used_count']} / {inv['max_uses']}",
-                            "expires_at": str(inv.get("expires_at") or "")[:16],
-                            "status": sl,
-                            "status_color": sc,
-                            "is_active": inv["status"] == "active",
-                            "note": inv.get("note") or "—",
-                        })
-                    tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
-                    apply_table_style(tbl)
-                    tbl.add_slot("body-cell-status", r"""
-                        <q-td key="status" :props="props">
-                            <q-badge :color="props.row.status_color" :label="props.row.status" />
-                        </q-td>
-                    """)
-                    tbl.add_slot("body-cell-actions", r"""
-                        <q-td key="actions" :props="props">
-                            <div class="row items-center justify-center gap-1 no-wrap">
-                                <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="primary" icon="content_copy" label="复制链接"
-                                       @click="$parent.$emit('copy_inv', props.row.id)" />
-                                <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="negative" icon="block" label="撤销"
-                                       @click="$parent.$emit('rev_inv', props.row.id)" />
-                            </div>
-                        </q-td>
-                    """)
-                    def _on_copy_inv(e):
-                        inv = inv_map.get(int(_event_arg(e)))
-                        if not inv:
-                            return
-                        url_suffix = inv["invite_url"]
-                        ui.run_javascript(f"navigator.clipboard&&navigator.clipboard.writeText(location.origin+'{url_suffix}').catch(()=>{{}})")
-                        show_toast(f"邀请注册链接已复制：{url_suffix}", "success")
-                    def _on_rev_inv(e):
-                        try:
-                            RegistrationService.revoke_portal_invite(ledger_id, int(_event_arg(e)))
-                            show_toast("邀请码已撤销", "success")
-                            refresh_main()
-                        except Exception as exc:
-                            show_toast(str(exc), "error")
-                    tbl.on("copy_inv", _on_copy_inv)
-                    tbl.on("rev_inv", _on_rev_inv)
-
-            # 6) 外部注册申请审批
-            with ui.tab_panel("regs").classes("p-3"):
-                if not reg_reqs:
-                    EmptyState(icon="how_to_reg", message="暂无客户自主申请记录", hint="外部客户在 Nivo 登录页点击「注册新账号 / 邀请码激活 → 申请客户账号」提交后将实时出现在此队列等待审批")
-                else:
-                    req_map = {r["id"]: r for r in reg_reqs}
-                    reg_st_meta = {"pending": ("待审批", "orange"), "approved": ("已通过", "positive"), "rejected": ("已拒绝", "negative")}
-                    cols = [
-                        {"name": "company_name", "label": "申请企业", "field": "company_name", "align": "left"},
-                        {"name": "tax_no", "label": "纳税人识别号", "field": "tax_no", "align": "left", "style": "width:155px"},
-                        {"name": "contact", "label": "联系人 / 手机", "field": "contact", "align": "left", "style": "width:150px"},
-                        {"name": "username", "label": "期望账号", "field": "username", "align": "left", "style": "width:115px"},
-                        {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:84px"},
-                        {"name": "created_at", "label": "申请时间", "field": "created_at", "align": "center", "style": "width:135px"},
-                        {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:170px"},
-                    ]
-                    rows = []
-                    for r in reg_reqs:
-                        sl, sc = reg_st_meta.get(r["status"], (r["status"], "grey"))
-                        rows.append({
-                            "id": r["id"],
-                            "company_name": r["company_name"],
-                            "tax_no": r.get("tax_no") or "—",
-                            "contact": f"{r.get('contact_name') or '—'} · {r.get('phone') or ''}",
-                            "username": r["desired_username"],
-                            "status": sl,
-                            "status_color": sc,
-                            "is_pending": r["status"] == "pending",
-                            "created_at": str(r.get("created_at") or "")[:16],
-                        })
-                    tbl = ui.table(columns=cols, rows=rows, row_key="id", pagination={"rowsPerPage": 10}).classes("w-full text-sm")
-                    apply_table_style(tbl)
-                    tbl.add_slot("body-cell-status", r"""
-                        <q-td key="status" :props="props">
-                            <q-badge :color="props.row.status_color" :label="props.row.status" />
-                        </q-td>
-                    """)
-                    tbl.add_slot("body-cell-actions", r"""
-                        <q-td key="actions" :props="props">
-                            <div v-if="props.row.is_pending" class="row items-center justify-center gap-1 no-wrap">
-                                <q-btn flat dense no-caps size="sm" color="positive" icon="check_circle" label="审批通过"
-                                       @click="$parent.$emit('approve_reg', props.row.id)" />
-                                <q-btn flat dense no-caps size="sm" color="negative" icon="cancel" label="拒绝"
-                                       @click="$parent.$emit('reject_reg', props.row.id)" />
-                            </div>
-                            <span v-else class="text-grey-5 text-xs">已处理</span>
-                        </q-td>
-                    """)
-                    tbl.on("approve_reg", lambda e: _show_review_reg_dialog(ledger_id, req_map.get(int(_event_arg(e))), "approve"))
-                    tbl.on("reject_reg", lambda e: _show_review_reg_dialog(ledger_id, req_map.get(int(_event_arg(e))), "reject"))
+        bind_lazy_tab_panels(
+            sub_tabs,
+            "docs",
+            {
+                "docs": _render_portal_docs_sub,
+                "tickets": _render_portal_tickets_sub,
+                "confirms": _render_portal_confirms_sub,
+                "invites": _render_portal_invites_sub,
+                "regs": _render_portal_regs_sub,
+                "accounts": _render_portal_accounts_sub,
+            },
+            panels_classes="w-full",
+            panel_classes="p-3",
+        )
 
 
 def _show_create_invite_dialog(ledger_id: int):
+    """弹出生成客户门户注册邀请码对话框。"""
     cps = CounterpartyService.list(ledger_id, active_only=True) or []
     cp_opts = {0: "企业老板视角（全账套经营与纳税简报）"}
     for c in cps:
         cp_opts[c["id"]] = f"往来客户：{c['code']} · {c['name']}"
 
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[500px] max-w-full"):
+    with dlg, ui.card().classes("w-[500px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("生成客户注册邀请码").classes("text-lg font-bold")
             ui.label("发给客户后，客户直接访问 /?invite=邀请码（统一 Nivo 登录页）凭手机验证码自行设密即可激活账号。").classes("text-xs").style("color:var(--c-text-muted)")
         with ui.card_section().classes("gap-2.5 pt-0"):
             scope_sel = ui.select(options=cp_opts, value=0, label="预绑定数据视角 *").props("outlined dense").classes("w-full")
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 days_inp = ui.number("有效天数", value=7, min=1, max=90, precision=0).props("outlined dense").classes("flex-1")
                 uses_inp = ui.number("可用次数", value=1, min=1, max=50, precision=0).props("outlined dense").classes("flex-1")
             note_inp = ui.input("备注（选填）", placeholder="例如：发给张总财务同事").props("outlined dense").classes("w-full")
 
         def _gen():
+            """提交参数生成客户门户邀请码并展示复制信息。"""
             try:
                 cid = int(scope_sel.value or 0)
                 inv = RegistrationService.create_portal_invite(
@@ -1689,6 +1753,7 @@ def _show_create_invite_dialog(ledger_id: int):
 
 
 def _show_review_reg_dialog(ledger_id: int, req: dict, action: str):
+    """弹出审核客户门户开通申请的审批或驳回对话框。"""
     if not req:
         return
     is_approve = action == "approve"
@@ -1698,7 +1763,7 @@ def _show_review_reg_dialog(ledger_id: int, req: dict, action: str):
         cp_opts[c["id"]] = f"绑定已有往来：{c['code']} · {c['name']}"
 
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[520px] max-w-full"):
+    with dlg, ui.card().classes("w-[520px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("审批通过并激活客户账号" if is_approve else "拒绝客户门户申请").classes("text-lg font-bold")
             ui.label(f"企业：{req['company_name']} ｜ 税号：{req.get('tax_no') or '未填'} ｜ 申请账号：{req['desired_username']}").classes("text-xs mt-1").style("color:var(--c-text-muted)")
@@ -1712,6 +1777,7 @@ def _show_review_reg_dialog(ledger_id: int, req: dict, action: str):
             ).props("outlined dense rows=3").classes("w-full")
 
         def _do():
+            """提交客户门户注册申请的通过或驳回审核结果。"""
             try:
                 bv = int(bind_sel.value if bind_sel.value is not None else -1)
                 res = RegistrationService.review_portal_application(
@@ -1737,26 +1803,28 @@ def _show_review_reg_dialog(ledger_id: int, req: dict, action: str):
 
 
 def _show_create_portal_account_dialog(ledger_id: int):
+    """弹出会计侧直接创建客户门户账号对话框。"""
     cps = CounterpartyService.list(ledger_id, active_only=True) or []
     cp_opts = {0: "企业老板视角（查看本账套月度经营与纳税简报）"}
     for c in cps:
         cp_opts[c["id"]] = f"往来客户：{c['code']} · {c['name']}"
 
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[520px] max-w-full"):
+    with dlg, ui.card().classes("w-[520px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("开通客户自助账号").classes("text-lg font-bold")
             ui.label("客户使用该账号在 Nivo 统一入口（/）直接登录，系统按角色自动进入客户自助工作台，权限严格隔离在指定账套或往来单位范围内。").classes("text-xs").style("color:var(--c-text-muted)")
         with ui.card_section().classes("gap-2.5 pt-0"):
             scope_sel = ui.select(options=cp_opts, value=0, label="绑定数据视角 *").props("outlined dense").classes("w-full")
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 u_inp = ui.input("登录账号（至少3位）*").props("outlined dense").classes("flex-1")
                 p_inp = ui.input("初始密码（至少6位）*", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1")
-            with ui.row().classes("w-full gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
                 dn_inp = ui.input("显示名称", placeholder="选填，默认取客户名").props("outlined dense").classes("flex-1")
                 ph_inp = ui.input("联系电话", placeholder="选填").props("outlined dense").classes("flex-1")
 
         def _create():
+            """校验并创建新的客户门户登录账号。"""
             try:
                 cid = int(scope_sel.value or 0)
                 acc = PortalService.create_account(
@@ -1780,11 +1848,12 @@ def _show_create_portal_account_dialog(ledger_id: int):
 
 
 def _show_review_doc_dialog(ledger_id: int, doc: dict, action: str):
+    """弹出客户上传票据的入账确认或退回重传审核对话框。"""
     if not doc:
         return
     is_book = action == "booked"
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[480px] max-w-full"):
+    with dlg, ui.card().classes("w-[480px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("审核通过并标记已入账" if is_book else "退回客户票据").classes("text-lg font-bold")
             ui.label(f"文件：{doc['file_name']} ｜ 来源：{doc.get('counterparty_name') or '—'}").classes("text-xs mt-1").style("color:var(--c-text-muted)")
@@ -1798,6 +1867,7 @@ def _show_review_doc_dialog(ledger_id: int, doc: dict, action: str):
             ).props("outlined dense rows=3").classes("w-full")
 
         def _submit():
+            """提交客户上传票据的审核状态与备注意见。"""
             try:
                 PortalService.review_document(
                     ledger_id=ledger_id,
@@ -1820,11 +1890,13 @@ def _show_review_doc_dialog(ledger_id: int, doc: dict, action: str):
 
 
 def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
+    """弹出会计侧协同工单详情与回复沟通对话框。"""
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[660px] max-w-full"):
+    with dlg, ui.card().classes("w-[660px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         body_col = ui.column().classes("w-full gap-2")
 
         def _render():
+            """加载并重新渲染当前工单的消息记录与附件列表。"""
             body_col.clear()
             detail = PortalService.get_ticket_detail(
                 ledger_id, ticket_id, counterparty_id=None, viewer_role=(state.current_user or {}).get("role", "accountant")
@@ -1873,6 +1945,7 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                         with ui.row().classes("w-full items-center gap-2"):
                             rep_inp = ui.input(placeholder="输入回复给客户的专业答复...").props("outlined dense").classes("flex-1")
                             def _send():
+                                """发送会计侧对当前工单的文字回复消息。"""
                                 txt = (rep_inp.value or "").strip()
                                 if not txt:
                                     return
@@ -1894,6 +1967,7 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                             ui.button("发送回复", color="primary", icon="send", on_click=_send).props("dense no-caps")
 
                         async def _upload_staff_att(event):
+                            """异步上传会计侧工单附件并追加到沟通记录。"""
                             try:
                                 fobj = getattr(event, "file", None)
                                 if fobj is not None:
@@ -1932,16 +2006,18 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
 
 
 def _show_reset_portal_pwd_dialog(ledger_id: int, acc: dict):
+    """弹出重置客户门户账号登录密码对话框。"""
     if not acc:
         return
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[420px] max-w-full"):
+    with dlg, ui.card().classes("w-[420px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label(f"重置客户门户密码 · {acc['username']}").classes("text-base font-bold")
             ui.label(f"绑定视角：{acc.get('counterparty_name') or '企业老板'}").classes("text-xs mt-1").style("color:var(--c-text-muted)")
         with ui.card_section().classes("gap-2 pt-0"):
             pwd_inp = ui.input("新密码（至少 6 位）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
         def _do_reset():
+            """提交新密码并重置指定客户门户账号的登录凭证。"""
             try:
                 PortalService.reset_account_password(ledger_id, int(acc["id"]), pwd_inp.value or "")
                 show_toast(f"账号「{acc['username']}」密码已重置", "success")
@@ -1955,6 +2031,7 @@ def _show_reset_portal_pwd_dialog(ledger_id: int, acc: dict):
 
 
 def _show_convert_doc_dialog(ledger_id: int, doc: dict):
+    """弹出客户上传票据一键转凭证或转单据的映射对话框。"""
     if not doc:
         return
     accounts = AccountService.get_all(ledger_id) or []
@@ -1963,18 +2040,18 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
     today_str = date.today().isoformat()
 
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[580px] max-w-full"):
+    with dlg, ui.card().classes("w-[580px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section().classes("pb-2"):
             ui.label("客户传票一键转单入账").classes("text-lg font-bold")
             ui.label(f"源文件：{doc['file_name']} ｜ 来源：{doc.get('counterparty_name') or '—'}（完成后自动回填已入账状态与凭证号）").classes("text-xs").style("color:var(--c-text-muted)")
 
-        with ui.tabs(value="voucher").classes("w-full border-b").style("border-color:var(--c-border-light)") as ctabs:
+        with ui.tabs(value="voucher").props("inline-label outside-arrows mobile-arrows align=left").classes("w-full border-b").style("border-color:var(--c-border-light)") as ctabs:
             ui.tab("voucher", label="一键生成记账凭证", icon="receipt_long").props("no-caps")
             ui.tab("invoice", label="一键转入发票台账", icon="receipt").props("no-caps")
 
         with ui.tab_panels(ctabs, value="voucher").classes("w-full"):
             with ui.tab_panel("voucher").classes("gap-2.5"):
-                with ui.row().classes("w-full gap-2"):
+                with ui.row().classes("w-full gap-2 flex-wrap"):
                     vdate = ui.input("凭证日期 *", value=today_str).props("type=date outlined dense").classes("flex-1")
                     vamt = ui.number("金额（元）*", value=0, min=0.01, format="%.2f").props("outlined dense").classes("flex-1")
                 dr_default = "5602" if "5602" in acc_opts else ("6602" if "6602" in acc_opts else next(iter(acc_opts.keys()), ""))
@@ -1987,6 +2064,7 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                     vpost.set_visibility(False)
 
                 def _do_v():
+                    """将客户上传票据转换为草稿记账凭证。"""
                     try:
                         res = PortalService.convert_document_to_voucher(
                             ledger_id=ledger_id,
@@ -1999,6 +2077,7 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                             direct_post=bool(vpost.value) if can_post else False,
                             reviewer_id=(state.current_user or {}).get("id"),
                         )
+                        state._dashboard_cache = None
                         show_toast(f"已生成凭证 {res['voucher_no']} 并同步标记客户票据已入账", "success")
                         dlg.close()
                         refresh_main()
@@ -2010,16 +2089,17 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                     ui.button("生成凭证并入账", color="primary", on_click=_do_v).props("no-caps")
 
             with ui.tab_panel("invoice").classes("gap-2.5"):
-                with ui.row().classes("w-full gap-2"):
+                with ui.row().classes("w-full gap-2 flex-wrap"):
                     itype = ui.select(options={"input": "进项发票", "output": "销项发票"}, value="input", label="发票类型 *").props("outlined dense").classes("w-36")
                     ino = ui.input("发票号码 *").props("outlined dense").classes("flex-1")
                     idate = ui.input("开票日期 *", value=today_str).props("type=date outlined dense").classes("w-36")
-                with ui.row().classes("w-full gap-2"):
+                with ui.row().classes("w-full gap-2 flex-wrap"):
                     iamt = ui.number("不含税金额（元）*", value=0, min=0.01, format="%.2f").props("outlined dense").classes("flex-1")
                     itax = ui.number("税额（元）", value=0, min=0, format="%.2f").props("outlined dense").classes("flex-1")
                 iauto = ui.checkbox("转入发票后同步自动生成草稿凭证", value=True).props("dense")
 
                 def _do_inv():
+                    """将客户上传票据转换为发票台账记录。"""
                     try:
                         res = PortalService.convert_document_to_invoice(
                             ledger_id=ledger_id,
@@ -2033,6 +2113,7 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                             reviewer_id=(state.current_user or {}).get("id"),
                         )
                         vno = res.get("voucher_no")
+                        state._dashboard_cache = None
                         show_toast("已转入发票台账" + (f"并生成草稿凭证 {vno}" if vno else "") + "，客户票据已自动入账", "success")
                         dlg.close()
                         refresh_main()
@@ -2046,10 +2127,11 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
 
 
 def _show_dunning_dialog(ledger_id: int, aging_row: dict):
+    """弹出面向逾期往来单位的催款提醒发送对话框。"""
     if not aging_row:
         return
     dlg = ui.dialog()
-    with dlg, ui.card().classes("w-[480px] max-w-full"):
+    with dlg, ui.card().classes("w-[480px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label(f"发送逾期催收提醒 · {aging_row.get('counterparty_name')}").classes("text-base font-bold")
             ui.label(
@@ -2058,6 +2140,7 @@ def _show_dunning_dialog(ledger_id: int, aging_row: dict):
         with ui.card_section().classes("pt-0"):
             note_inp = ui.textarea("补充催收说明（选填）", placeholder="例如：请于本周五前安排对公打款并回传水单").props("outlined dense rows=3").classes("w-full")
         def _do_dun():
+            """提交并发送逾期应收账款催款提醒工单。"""
             try:
                 u = state.current_user or {}
                 res = PortalService.send_dunning_reminder(
@@ -2100,6 +2183,7 @@ def _show_client_preview_dialog(ledger_id: int):
         preview_box = ui.column().classes("w-full max-h-[75vh] overflow-y-auto p-3")
 
         def _render_preview(_e=None):
+            """按选定往来视角实时渲染客户门户沙箱预览界面。"""
             preview_box.clear()
             cid = int(scope_sel.value or 0)
             u = state.current_user or {"id": 0, "username": "preview"}

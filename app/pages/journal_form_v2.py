@@ -6,7 +6,72 @@ from nicegui import ui
 
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
-from app.services import AccountService, LedgerService, VoucherService
+from app.services import AccountService, VoucherService
+
+
+def _dedupe_templates(templates):
+    """对历史重复写入的同名系统凭证模板去重，保留全部自定义模板与首个标准系统模板。"""
+    deduped = []
+    seen_sys = set()
+    for tpl in templates or []:
+        if tpl.get("is_system"):
+            sig = (tpl.get("name", ""), tpl.get("category", ""), tpl.get("description", ""))
+            if sig in seen_sys:
+                continue
+            seen_sys.add(sig)
+        deduped.append(tpl)
+    return deduped
+
+
+def _compact_acct_option_html(selected_code, acct_disp_map, fallback_name=""):
+    """生成轻量单行科目选项 HTML（初始仅含占位项与已选科目，支持历史停用科目名称回退）。"""
+    base = '<option value="">— 选择科目 —</option>'
+    if selected_code:
+        safe_code = html_mod.escape(str(selected_code), quote=True)
+        if selected_code in acct_disp_map:
+            disp = acct_disp_map[selected_code]
+        elif fallback_name:
+            disp = f"{selected_code} {fallback_name}"
+        else:
+            disp = str(selected_code)
+        safe_disp = html_mod.escape(str(disp))
+        return f'{base}<option value="{safe_code}" selected>{safe_disp}</option>'
+    return base
+
+
+def _register_acct_opts_js(acct_opts_base: str):
+    """在客户端单份缓存科目下拉 HTML 并按需水合，水合时保留不在启用科目表中的历史停用科目选项。"""
+    opts_json = json.dumps(acct_opts_base)
+    ui.run_javascript(
+        f"window.__nivoAcctOptsHtml = {opts_json};"
+        "if (!window.__nivoVcAcctHydrateBound) {"
+        "  window.__nivoVcAcctHydrateBound = true;"
+        "  var hydrate = function(e) {"
+        "    var sel = e.target && e.target.closest ? e.target.closest('select.vctd-sel') : null;"
+        "    if (!sel || sel.dataset.hydrated === '1' || !window.__nivoAcctOptsHtml) return;"
+        "    var cur = sel.value || '';"
+        "    var curOpt = (sel.selectedIndex >= 0 && sel.options) ? sel.options[sel.selectedIndex] : null;"
+        "    var curText = curOpt ? (curOpt.textContent || cur) : cur;"
+        "    sel.innerHTML = window.__nivoAcctOptsHtml;"
+        "    if (cur) {"
+        "      sel.value = cur;"
+        "      if (sel.value !== cur) {"
+        "        var extra = document.createElement('option');"
+        "        extra.value = cur;"
+        "        extra.textContent = curText || cur;"
+        "        extra.selected = true;"
+        "        sel.insertBefore(extra, sel.options[1] || null);"
+        "        sel.value = cur;"
+        "      }"
+        "    }"
+        "    sel.dataset.hydrated = '1';"
+        "  };"
+        "  document.addEventListener('touchstart', hydrate, { capture: true, passive: true });"
+        "  document.addEventListener('pointerdown', hydrate, true);"
+        "  document.addEventListener('mousedown', hydrate, true);"
+        "  document.addEventListener('focusin', hydrate, true);"
+        "}"
+    )
 
 
 def _generate_voucher_no(lid, voucher_type="记"):
@@ -44,34 +109,35 @@ def _render_voucher_form_dialog(detail=None):
     _acct_data = AccountService.get_all()
     acct_opts_list = sorted([(a["code"], f"{a['code']} {a['name']}") for a in _acct_data])
     _acct_map = {a["code"]: a for a in _acct_data}
+    _acct_disp_map = dict(acct_opts_list)
 
-    # 初始化分录数据
+    # 初始化分录数据（保留历史停用科目名称映射，防止保存回写时科目名丢失）
     init_entries = []
     if is_edit and detail:
         for entry in detail.get("entries", []):
+            code = entry.get("account_code", "")
+            aname = entry.get("account_name", "")
+            if code and code not in _acct_map:
+                _acct_map[code] = {"code": code, "name": aname}
             init_entries.append({
-                "acct_code": entry.get("account_code", ""),
+                "acct_code": code,
+                "acct_name": aname,
                 "summary": entry.get("summary", ""),
                 "debit": str(entry.get("debit", 0) or ""),
                 "credit": str(entry.get("credit", 0) or ""),
             })
     while len(init_entries) < 6:
-        init_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
+        init_entries.append({"acct_code": "", "acct_name": "", "summary": "", "debit": "", "credit": ""})
 
-    # 科目选项 HTML
+    # 科目选项 HTML（前端单份缓存，初始每行仅渲染占位/已选项以削减 DOM 与 WS 载荷）
     _acct_opts_base = '<option value="">— 选择科目 —</option>' + ''.join(
         f'<option value="{html_mod.escape(str(c), quote=True)}">{html_mod.escape(disp)}</option>'
         for c, disp in acct_opts_list
     )
 
-    def _acct_options_html(selected_code=""):
-        if selected_code:
-            safe_sel = html_mod.escape(str(selected_code), quote=True)
-            return _acct_opts_base.replace(
-                f'value="{safe_sel}"',
-                f'value="{safe_sel}" selected'
-            )
-        return _acct_opts_base
+    def _acct_options_html(selected_code="", fallback_name=""):
+        """构建单行科目下拉初始选项，兼容不在启用列表中的历史停用科目。"""
+        return _compact_acct_option_html(selected_code, _acct_disp_map, fallback_name=fallback_name)
 
     # 凭证数据
     from datetime import date as _date
@@ -90,9 +156,10 @@ def _render_voucher_form_dialog(detail=None):
 
     # 构建分录表格行
     def _build_rows_html(entries):
+        """将分录列表渲染为传统记账凭证弹窗中的表格行 HTML。"""
         rows = ""
         for i, e in enumerate(entries):
-            acct_sel = _acct_options_html(e.get("acct_code", ""))
+            acct_sel = _acct_options_html(e.get("acct_code", ""), e.get("acct_name", ""))
             summ_val = html_mod.escape(e.get("summary", ""), quote=True)
             debit_val = html_mod.escape(str(e.get("debit", "")), quote=True)
             credit_val = html_mod.escape(str(e.get("credit", "")), quote=True)
@@ -107,10 +174,11 @@ def _render_voucher_form_dialog(detail=None):
         return rows
 
     def _build_table_html(entries):
+        """构建包含借贷合计校验栏的记账凭证分录表格 HTML。"""
         rows = _build_rows_html(entries)
         tDr = sum(float(e.get("debit", 0) or 0) for e in entries)
         tCr = sum(float(e.get("credit", 0) or 0) for e in entries)
-        return f'''<table class="vctable" id="vcTable">
+        return f'''<div class="vc-table-scroll"><table class="vctable" id="vcTable">
 <thead>
     <tr>
         <th class="vcth vcth-seq">序号</th>
@@ -137,7 +205,7 @@ def _render_voucher_form_dialog(detail=None):
         </td>
     </tr>
 </tfoot>
-</table>'''
+</table></div>'''
 
     # ── 渲染对话框 ──
     with d, ui.card().classes("vcdialog"):
@@ -167,10 +235,12 @@ def _render_voucher_form_dialog(detail=None):
                     .props("outlined dense").classes("vcattach-inp")
                 ui.label("张").classes("vc-field-label")
 
-        # ── 凭证模板（仅新增时显示）──
+        # ── 凭证模板（仅新增时显示，对历史重复系统模板去重）──
         if not is_edit:
             try:
-                _templates = VoucherService.get_templates(state.selected_ledger_id) if state.selected_ledger_id else []
+                _templates = _dedupe_templates(
+                    VoucherService.get_templates(state.selected_ledger_id) if state.selected_ledger_id else []
+                )
             except Exception:
                 _templates = []
             if _templates:
@@ -180,9 +250,10 @@ def _render_voucher_form_dialog(detail=None):
                     template_opts = {t["id"]: t["name"] for t in _templates}
                     template_select = ui.select(
                         options=template_opts, value=None, label="选择"
-                    ).props("outlined dense clearable").classes("w-44")
+                    ).props("outlined dense clearable").classes("w-44 vc-tpl-select")
 
                     def _on_tpl_apply():
+                        """套用所选凭证模板的分录与摘要自动填充当前表单。"""
                         try:
                             tpl_id = template_select.value
                             if not tpl_id:
@@ -210,11 +281,10 @@ def _render_voucher_form_dialog(detail=None):
                                 })
                             while len(new_entries) < 6:
                                 new_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
-                            acct_opts_json = json.dumps(_acct_options_html())
                             entries_json = json.dumps(new_entries)
                             ui.run_javascript(
                                 f"if (typeof v5rebuildTable === 'function') "
-                                f"{{ v5rebuildTable({acct_opts_json}, {entries_json}); }}"
+                                f"{{ v5rebuildTable(window.__nivoAcctOptsHtml || '', {entries_json}); }}"
                             )
                             show_toast(f"已应用模板：{tpl['name']}", "success")
                         except Exception as e:
@@ -227,13 +297,16 @@ def _render_voucher_form_dialog(detail=None):
         with ui.card_section().classes("vcsection-table"):
             table_html = _build_table_html(init_entries)
             ui.html(table_html, sanitize=False)
+            _register_acct_opts_js(_acct_opts_base)
 
         # ── 底部签章 ──
         with ui.card_section().classes("vcsection-footer"):
-            with ui.row().classes("gap-6 items-center"):
+            with ui.row().classes("gap-4 items-center flex-wrap"):
                 ui.button(
                     "➕ 添加分录行",
-                    on_click=lambda: ui.run_javascript(f"if(typeof v5addRow==='function') v5addRow({json.dumps(_acct_options_html())});"),
+                    on_click=lambda: ui.run_javascript(
+                        "if(typeof v5addRow==='function') v5addRow('<option value=\"\">— 选择科目 —</option>');"
+                    ),
                 ).props("flat dense no-caps color=primary").classes("text-xs")
                 maker = state.current_user.get('username', '') if state.current_user else ''
                 ui.label(f"制单人：{maker}").classes("vc-sign-label")
@@ -252,6 +325,7 @@ def _render_voucher_form_dialog(detail=None):
             if is_edit:
                 edit_save_btn = ui.button("💾 保存修改", color="primary", on_click=None).props("unelevated")
                 async def _on_edit_click():
+                    """响应弹窗保存按钮点击并执行凭证修改提交。"""
                     edit_save_btn.props("loading")
                     try:
                         await _do_edit_v3(d, detail.get("voucher_no", ""), date_input.value, desc_input.value, _acct_map)
@@ -261,6 +335,7 @@ def _render_voucher_form_dialog(detail=None):
             else:
                 new_save_btn = ui.button("💾 保存凭证", color="primary", on_click=None).props("unelevated")
                 async def _on_save_click():
+                    """响应弹窗保存按钮点击并执行新建凭证提交。"""
                     new_save_btn.props("loading")
                     try:
                         await _do_save_v3(d, date_input=date_input, desc_input=desc_input, save_draft=save_draft, acct_map=_acct_map)
@@ -343,6 +418,7 @@ async def _collect_entries(acct_map):
 
 
 async def _do_save_v3(d, date_input, desc_input, save_draft, acct_map):
+    """收集校验分录并向后端提交新建凭证，成功后关闭弹窗并刷新。"""
     try:
         lid = state.selected_ledger_id
         date_str = (date_input.value or "").strip()
@@ -362,6 +438,7 @@ async def _do_save_v3(d, date_input, desc_input, save_draft, acct_map):
             user_id=state.current_user.get("id") if state.current_user else None,
         )
         vn_label = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
+        state._dashboard_cache = None
         d.close()
         show_toast(f"✅ 凭证 {vn_label} 保存成功！", "success")
         refresh_main()
@@ -372,6 +449,7 @@ async def _do_save_v3(d, date_input, desc_input, save_draft, acct_map):
 
 
 async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map):
+    """收集校验分录并向后端提交凭证修改，成功后关闭弹窗并刷新。"""
     try:
         clean_date = (date_str or "").strip()
         if not clean_date:
@@ -387,6 +465,7 @@ async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map):
             user_id=state.current_user.get("id") if state.current_user else None,
             ledger_id=state.selected_ledger_id,
         )
+        state._dashboard_cache = None
         d.close()
         show_toast(f"✅ 凭证 {voucher_no} 修改成功！", "success")
         refresh_main()

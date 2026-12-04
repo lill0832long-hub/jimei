@@ -1,4 +1,4 @@
-"""Database module: report domain"""
+"""底层数据库模块：财务报表核算与 PDF/CSV 导出域。"""
 
 from datetime import datetime
 from .connection import get_conn, transaction, DB_PATH
@@ -9,6 +9,7 @@ def get_balance_sheet(ledger_id, year, month) -> dict:
     try:
 
         def _opening_bal(code):
+            """查询指定科目在当前年度最早初始化月份的期初借贷余额。"""
             # 取该科目本年期初余额（支持年中初始化：取最小月份的期初）
             row = conn.execute(
                 """SELECT balance FROM opening_balances
@@ -28,6 +29,7 @@ def get_balance_sheet(ledger_id, year, month) -> dict:
             return (0.0, 0.0)
 
         def _year_activity(code):
+            """汇总指定科目截至当期的本年已过账凭证累计借贷发生额。"""
             row = conn.execute(
                 """SELECT COALESCE(SUM(je.debit),0) AS dr, COALESCE(SUM(je.credit),0) AS cr
                 FROM journal_entries je
@@ -40,6 +42,7 @@ def get_balance_sheet(ledger_id, year, month) -> dict:
             return (round(row["dr"], 2), round(row["cr"], 2))
 
         def _end_bal(code, cat):
+            """按科目类别方向计算指定科目的期末余额。"""
             o_dr, o_cr = _opening_bal(code)
             y_dr, y_cr = _year_activity(code)
             if cat in ("资产", "费用"):
@@ -48,6 +51,7 @@ def get_balance_sheet(ledger_id, year, month) -> dict:
                 return (o_cr - o_dr) + (y_cr - y_dr)
 
         def _open_bal_signed(code, cat):
+            """按科目类别方向计算指定科目的年初有符号期初余额。"""
             o_dr, o_cr = _opening_bal(code)
             if cat in ("资产", "费用"):
                 return o_dr - o_cr
@@ -55,10 +59,12 @@ def get_balance_sheet(ledger_id, year, month) -> dict:
                 return o_cr - o_dr
 
         def _get_cat(code):
+            """从启用科目表中查询指定科目编码对应的科目大类名称。"""
             row = conn.execute("SELECT category FROM accounts WHERE code=? AND is_active=1", (code,)).fetchone()
             return row["category"] if row else "资产"
 
         def _add(target, code, name, level, end_val, open_val, cat, is_parent=False):
+            """向资产负债表项目列表追加一条带期末与年初金额的行记录。"""
             target.append({"code": code, "name": name, "level": level,
                            "end": round(end_val, 2), "open": round(open_val, 2),
                            "cat": cat, **({"is_parent": True} if is_parent else {})})
@@ -99,6 +105,7 @@ def get_balance_sheet(ledger_id, year, month) -> dict:
                 return max(bal, 0)    # 负债类：cr-dr > 0 → 贷方余额
 
         def _dr_open(code):
+            """计算往来重分类科目年初借方余额（仅取借方正值部分）。"""
             cat = _get_cat(code)
             bal = _net_open(code)
             if cat == "资产":
@@ -107,6 +114,7 @@ def get_balance_sheet(ledger_id, year, month) -> dict:
                 return max(-bal, 0)
 
         def _cr_open(code):
+            """计算往来重分类科目年初贷方余额（仅取贷方正值部分）。"""
             cat = _get_cat(code)
             bal = _net_open(code)
             if cat == "资产":
@@ -322,6 +330,7 @@ def get_balance_sheet(ledger_id, year, month) -> dict:
                 return (o_cr - o_dr) + (cr - dr)
 
         def _raw_open_bal(code):
+            """读取指定科目在目标年度的原始期初余额记录值。"""
             row = conn.execute(
                 "SELECT balance FROM opening_balances WHERE ledger_id=? AND account_code=? AND year=?",
                 (ledger_id, code, year)
@@ -361,13 +370,16 @@ def get_income_statement(ledger_id, year, month) -> dict:
     try:
 
         def _period_clause(table="v"):
+            """构造利润表当月筛选 SQL 条件片段（排除期末结转凭证）。"""
             # 只排除结转类凭证，不过滤含"年月"的摘要（避免误杀正常凭证）
             return f"strftime('%Y', {table}.date) = ? AND CAST(strftime('%m', {table}.date) AS INTEGER) = ? AND ({table}.description IS NULL OR {table}.description NOT LIKE '%结转%')"
 
         def _ytd_clause(table="v"):
+            """构造利润表本年累计筛选 SQL 条件片段（排除期末结转凭证）。"""
             return f"strftime('%Y', {table}.date) = ? AND CAST(strftime('%m', {table}.date) AS INTEGER) <= ? AND ({table}.description IS NULL OR {table}.description NOT LIKE '%结转%')"
 
         def _expense_month(code=None, sub=None):
+            """统计指定费用科目或费用子类在当月的净发生额（借方减贷方）。"""
             where = "a.category = '费用' AND a.is_active = 1"
             params = []
             if code:
@@ -387,6 +399,7 @@ def get_income_statement(ledger_id, year, month) -> dict:
             return round(row["amt"], 2) if row else 0
 
         def _expense_ytd(code=None, sub=None):
+            """统计指定费用科目或费用子类截至当期的本年累计净发生额。"""
             where = "a.category = '费用' AND a.is_active = 1"
             params = []
             if code:
@@ -406,6 +419,7 @@ def get_income_statement(ledger_id, year, month) -> dict:
             return round(row["amt"], 2) if row else 0
 
         def _revenue_month(code=None, sub=None):
+            """统计指定收入科目或收入子类在当月的净发生额（贷方减借方）。"""
             where = "a.category = '收入' AND a.is_active = 1"
             params = []
             if code:
@@ -425,6 +439,7 @@ def get_income_statement(ledger_id, year, month) -> dict:
             return round(row["amt"], 2) if row else 0
 
         def _revenue_ytd(code=None, sub=None):
+            """统计指定收入科目或收入子类截至当期的本年累计净发生额。"""
             where = "a.category = '收入' AND a.is_active = 1"
             params = []
             if code:
@@ -444,6 +459,7 @@ def get_income_statement(ledger_id, year, month) -> dict:
             return round(row["amt"], 2) if row else 0
 
         def _child_accounts(parent_code):
+            """查询指定父级科目编码下的全部启用明细子科目列表。"""
             if not parent_code:
                 return []
             rows = conn.execute(
@@ -876,6 +892,7 @@ def export_account_balances_csv(ledger_id, year, month, filepath):
         writer.writerow(['科目编码', '科目名称', '期初借方', '期初贷方', '本期借方', '本期贷方', '累计借方', '累计贷方', '期末借方', '期末贷方'])
         for b in balances:
             def fmt(v):
+                """将非零金额四舍五入保留两位小数，零值输出为空串。"""
                 return round(v, 2) if v else ''
             writer.writerow([b['code'], b['name'],
                              fmt(b['opening_dr']), fmt(b['opening_cr']),

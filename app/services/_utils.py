@@ -31,6 +31,7 @@ def _ensure_bg_loop() -> asyncio.AbstractEventLoop:
         ready = threading.Event()
 
         def _runner():
+            """在后台守护线程中绑定并永久运行异步数据库事件循环。"""
             asyncio.set_event_loop(new_loop)
             ready.set()
             new_loop.run_forever()

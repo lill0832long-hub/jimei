@@ -1,12 +1,22 @@
 """认证服务层 — 使用 Repository 模式"""
 from app.services._utils import run_async, to_dict
+from app.services._cache import (
+    begin_cache_read,
+    get_global_cached,
+    get_ledger_cached,
+    run_async_write,
+    set_global_cached,
+    set_ledger_cached,
+)
 import bcrypt
 import hashlib
 import hmac
+from app.repository import auth_repository as _auth_repo_mod
 from app.repository.auth_repository import AuthRepository, AuditRepository
 
 _auth_repo = AuthRepository()
 _audit_repo = AuditRepository()
+_AUTH_MODS = (_auth_repo_mod,)
 
 # ── 角色与权限常量 ──
 ROLE_ADMIN = "admin"
@@ -72,12 +82,16 @@ class AuthService:
 
     @staticmethod
     def create(username, password, role="user", ledger_id=None, **kwargs):
-        """创建系统用户账号并对密码执行 bcrypt 安全哈希后入库。"""
+        """创建系统用户账号并对密码执行 bcrypt 安全哈希后入库，同时失效用户缓存。"""
         password_hash = AuthService.hash_password(password)
-        return run_async(_auth_repo.create(
-            username=username, password_hash=password_hash,
-            role=role, ledger_id=ledger_id, **kwargs
-        ))
+        return run_async_write(
+            _auth_repo.create(
+                username=username, password_hash=password_hash,
+                role=role, ledger_id=ledger_id, **kwargs,
+            ),
+            ledger_id=ledger_id,
+            invalidate_global=True,
+        )
 
     @staticmethod
     def authorize_user_creation(actor, target_role: str, target_ledger_id=None) -> tuple[str, int | None]:
@@ -164,30 +178,44 @@ class AuthService:
 
     @staticmethod
     def get_all(ledger_id=None):
-        """查询全部用户或指定账套下的内部成员账号列表。"""
-        return to_dict(run_async(_auth_repo.get_all(ledger_id=ledger_id)))
+        """查询全部用户或指定账套下的内部成员账号列表（Core 投影 + 隔离缓存）。"""
+        if ledger_id is None:
+            hit, val = get_global_cached("users_all", (), repo_modules=_AUTH_MODS)
+            if hit:
+                return val
+            read_token = begin_cache_read()
+            res = run_async(_auth_repo.get_all_dicts(ledger_id=None))
+            set_global_cached("users_all", (), res, repo_modules=_AUTH_MODS, read_token=read_token)
+            return res
+        hit, val = get_ledger_cached(ledger_id, "users_ledger", (), repo_modules=_AUTH_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_auth_repo.get_all_dicts(ledger_id=ledger_id))
+        set_ledger_cached(ledger_id, "users_ledger", (), res, repo_modules=_AUTH_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def update(user_id, **kwargs):
-        """更新用户资料、角色或启停状态，并立即失效其进程内认证缓存。"""
-        res = to_dict(run_async(_auth_repo.update(user_id, **kwargs)))
+        """更新用户资料、角色或启停状态，并立即失效其进程内认证与只读缓存。"""
+        res = to_dict(run_async_write(_auth_repo.update(user_id, **kwargs), ledger_id=None, invalidate_global=True))
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
         return res
 
     @staticmethod
     def delete(user_id):
-        """删除指定用户账号并立即失效其进程内认证缓存。"""
-        res = to_dict(run_async(_auth_repo.delete(user_id)))
+        """删除指定用户账号并立即失效其进程内认证与只读缓存。"""
+        res = to_dict(run_async_write(_auth_repo.delete(user_id), ledger_id=None, invalidate_global=True))
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
         return res
 
     @staticmethod
     def change_password(user_id, new_password):
-        """修改用户登录密码、递增 token_version 使历史会话即时失效。"""
+        """修改用户登录密码、递增 token_version 使历史会话即时失效并刷新缓存。"""
         password_hash = AuthService.hash_password(new_password)
-        res = to_dict(run_async(_auth_repo.update(user_id, password_hash=password_hash)))
+        res = to_dict(run_async_write(_auth_repo.update(user_id, password_hash=password_hash), ledger_id=None, invalidate_global=True))
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
         return res

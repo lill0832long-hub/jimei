@@ -1,4 +1,4 @@
-"""Database package — split from database_v3.py"""
+"""底层数据库访问包 — 按业务域拆分的 SQLite 核心账务与报表查询模块。"""
 
 # flake8: noqa: F401
 from .connection import get_conn, transaction, clear_query_cache, init_db, init_v3_tables, init_system_templates

@@ -1,4 +1,4 @@
-"""Database module: audit domain"""
+"""底层数据库模块：操作审计日志记录与检索域。"""
 
 from .connection import get_conn, transaction, DB_PATH, clear_query_cache
 

@@ -1,4 +1,4 @@
-"""Database module: auth domain"""
+"""底层数据库模块：用户认证、密码哈希与角色权限域。"""
 
 import sqlite3
 from .connection import get_conn, transaction, DB_PATH, clear_query_cache
@@ -24,10 +24,12 @@ PERMISSIONS = {
 }
 
 def hash_password(password: str) -> str:
+    """使用 bcrypt（cost=12）生成加盐密码哈希字符串。"""
     import bcrypt
     return bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode()
 
 def verify_password(password: str, password_hash: str) -> bool:
+    """校验明文密码与存储哈希是否匹配（支持 bcrypt 及历史 SHA-256/SHA-1 兼容校验）。"""
     import bcrypt, hashlib
     # bcrypt hashes start with $2b$/$2a$/$2y$
     if password_hash.startswith("$2"):

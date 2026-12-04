@@ -1,4 +1,4 @@
-"""AI repository — AI business rules (complex rules) and raw query support."""
+"""智能做账规则仓储 — 管理复杂业务智能规则与安全只读查询支持。"""
 import json
 import os
 import sqlite3
@@ -22,7 +22,7 @@ def _get_db_path():
 
 
 class AiRepository(BaseRepository):
-    """AI business rules management."""
+    """智能做账复杂业务规则数据访问仓储。"""
 
     model = AiRuleComplex
 

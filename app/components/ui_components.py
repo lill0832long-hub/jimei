@@ -239,7 +239,7 @@ def TickerKpiStrip(items):
 def KpiCard(title, value, icon="analytics", color="blue", trend=None, trend_label=None,
             subtitle=None, on_click=None, col_classes="flex-1 min-w-0", featured=False):
     """KPI 指标卡片 — 纯钛白三段降阶大数字 + 克制语义徽标 + 可点击跳转"""
-    hex_c, bg_c, rgb_c = _KPI_COLORS.get(color, _KPI_COLORS["blue"])
+    _, _, rgb_c = _KPI_COLORS.get(color, _KPI_COLORS["blue"])
     if trend:
         trend_color = ("var(--c-success)", "var(--c-success-light)") if "↑" in trend else \
                       ("var(--c-danger)", "var(--c-danger-light)") if "↓" in trend else \

@@ -1,10 +1,15 @@
-"""Fixed asset repository."""
+"""固定资产仓储 — 管理固定资产卡片、折旧计提记录与清理处置数据。"""
 import math
 from sqlalchemy import select, and_, func
 from app.models.fixed_asset import FixedAsset, FaChange
 from app.models.fa_category import FaCategory
-from app.models.base import get_db, get_read_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from .base import BaseRepository
+
+
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
 
 
 class FixedAssetRepository(BaseRepository):
@@ -14,7 +19,7 @@ class FixedAssetRepository(BaseRepository):
 
     async def get_by_ledger(self, ledger_id: int, status: str = None):
         """按账套及可选状态查询固定资产 ORM 列表。"""
-        async with get_read_db() as session:
+        async with _read_db() as session:
             stmt = select(FixedAsset).where(FixedAsset.ledger_id == ledger_id)
             if status:
                 stmt = stmt.where(FixedAsset.status == status)
@@ -25,7 +30,7 @@ class FixedAssetRepository(BaseRepository):
     async def get_dicts_by_ledger(self, ledger_id: int, status: str = None) -> list[dict]:
         """按账套查询固定资产字典列表（含元金额换算）。"""
         tbl = FixedAsset.__table__
-        async with get_read_db() as session:
+        async with _read_db() as session:
             stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
             if status:
                 stmt = stmt.where(tbl.c.status == status)
@@ -35,7 +40,7 @@ class FixedAssetRepository(BaseRepository):
 
     async def get_by_id(self, asset_id: int):
         """按主键 ID 查询单条固定资产卡片记录。"""
-        async with get_read_db() as session:
+        async with _read_db() as session:
             return await session.get(FixedAsset, asset_id)
 
     async def create(self, ledger_id: int, asset_code: str, asset_name: str,
@@ -103,7 +108,7 @@ class FixedAssetRepository(BaseRepository):
         if dimension not in {"department", "category"}:
             raise ValueError("汇总维度必须为 department 或 category")
 
-        async with get_db() as session:
+        async with _read_db() as session:
             if dimension == "department":
                 dimension_expr = func.coalesce(func.nullif(FixedAsset.department, ""), "未分配部门")
                 stmt = select(

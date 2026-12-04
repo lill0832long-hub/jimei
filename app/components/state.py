@@ -21,6 +21,7 @@ def _get_ledger(ledger_id):
 
 
 class State:
+    """单个浏览器标签页会话的运行期状态容器（封装当前页面、账套期间、标签栏与侧栏状态）。"""
     # 页面 key -> 中文标签映射（与 sidebar 菜单一致）
     _tab_labels = {
         "dashboard": "仪表盘",

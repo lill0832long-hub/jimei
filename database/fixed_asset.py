@@ -1,4 +1,4 @@
-"""Database module: fixed_asset domain"""
+"""底层数据库模块：固定资产台账与月度折旧域。"""
 
 from .connection import get_conn, transaction, DB_PATH, clear_query_cache
 

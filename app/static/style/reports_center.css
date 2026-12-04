@@ -6,7 +6,8 @@
 .reports-toolbar {
     display: flex;
     align-items: center;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 10px 16px;
     padding: 14px 20px;
     background: var(--glass-bg);
     backdrop-filter: blur(var(--glass-blur));
@@ -15,17 +16,43 @@
     box-shadow: var(--shadow-sm);
     border-radius: var(--radius-md);
     margin-bottom: 8px;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
-/* 4 合 1 财报标签栏 */
+/* 4 合 1 财报标签栏（移动端横向平滑滚动不折行错位） */
 .reports-tabs {
     background: var(--glass-bg) !important;
-    backdrop-filter: blur(var(--glass-blur)) !important;
-    -webkit-backdrop-filter: blur(var(--glass-blur)) !important;
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
     border: 1px solid var(--glass-border);
     border-radius: var(--radius-md) var(--radius-md) 0 0;
     padding: 4px 12px 0;
     box-shadow: var(--shadow-sm);
+    max-width: 100%;
+    overflow: hidden;
+}
+
+.reports-tabs.q-tabs--scrollable.q-tabs__arrows--outside {
+    padding-left: 38px;
+    padding-right: 38px;
+}
+
+.reports-tabs .q-tabs__content {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-right: 8px;
+    box-sizing: border-box;
+}
+
+.reports-tabs .q-tabs__arrow {
+    min-width: 34px;
+    width: 34px;
+    font-size: 24px;
+    background: rgba(255, 255, 255, 0.94);
+    z-index: 2;
 }
 
 .reports-tabs .q-tab {
@@ -35,8 +62,11 @@
     color: var(--c-text-secondary) !important;
     border-radius: var(--radius-sm) var(--radius-sm) 0 0 !important;
     margin-right: 4px !important;
-    transition: all 0.2s ease !important;
+    transition: color 0.12s ease, background-color 0.12s ease !important;
     min-width: 96px !important;
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 44px;
 }
 
 .reports-tabs .q-tab:hover {
@@ -59,7 +89,7 @@
 /* 标签页内容面板 */
 .reports-tab-panels {
     background: transparent !important;
-    padding: 16px !important;
+    padding: 16px;
 }
 
 .reports-tab-panel {
@@ -67,11 +97,62 @@
     background: transparent !important;
 }
 
-/* 移动端标签页适配 */
+.reports-tab-panels .q-table__container {
+    max-width: 100%;
+}
+
+.reports-tab-panels .q-table__middle {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+/* 平板与移动端标签页及工具栏触控与 GPU 轻量化适配 */
+@media (max-width: 1199px), (hover: none) {
+    .reports-toolbar,
+    .reports-tabs {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: #FFFFFF !important;
+        box-shadow: none;
+        contain: layout style;
+    }
+    .reports-tab-panel {
+        contain: layout style;
+    }
+    .reports-tabs .q-tab {
+        touch-action: manipulation;
+    }
+}
+
+@media (max-width: 1199px) {
+    .reports-toolbar .q-btn {
+        min-height: 44px;
+        min-width: 44px;
+        touch-action: manipulation;
+    }
+}
+
 @media (max-width: 768px) {
+    .reports-toolbar {
+        padding: 10px 12px;
+        gap: 8px;
+    }
+    .reports-tabs {
+        padding: 4px 6px 0;
+    }
+    .reports-tabs.q-tabs--scrollable.q-tabs__arrows--outside {
+        padding-left: 38px;
+        padding-right: 38px;
+    }
+    .reports-tabs .q-tabs__content {
+        padding-right: 10px;
+    }
     .reports-tabs .q-tab {
         min-width: 80px !important;
         padding: 10px 12px !important;
         font-size: 13px !important;
+    }
+    .reports-tab-panels {
+        padding: 10px 0;
     }
 }

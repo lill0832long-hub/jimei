@@ -1,4 +1,4 @@
-"""Database module: voucher domain"""
+"""底层数据库模块：记账凭证、分录审核与智能规则解析域。"""
 
 import json
 import logging
@@ -160,7 +160,7 @@ def post_voucher(ledger_id, voucher_no=None, user_id=None, operator_name=None):
     clear_query_cache()
 
 def approve_voucher(ledger_id, voucher_no, user_id=None, operator_name=None):
-    """approve_voucher: pending_review -> posted"""
+    """审核通过记账凭证并将状态由待审（pending_review）流转为已过账（posted）。"""
     conn = get_conn()
     try:
         v = conn.execute("SELECT * FROM vouchers WHERE voucher_no = ? AND ledger_id = ?", (voucher_no, ledger_id)).fetchone()
@@ -191,7 +191,7 @@ def approve_voucher(ledger_id, voucher_no, user_id=None, operator_name=None):
     add_workflow_log(ledger_id, v["id"], "approve", "pending_review", "posted", user_id)
 
 def reject_voucher(ledger_id, voucher_no, reason="", user_id=None, operator_name=None):
-    """reject_voucher: pending_review -> draft"""
+    """驳回待审记账凭证，将其状态退回草稿（draft）并记录驳回原因。"""
     conn = get_conn()
     try:
         v = conn.execute("SELECT * FROM vouchers WHERE voucher_no = ? AND ledger_id = ?", (voucher_no, ledger_id)).fetchone()
@@ -222,7 +222,7 @@ def reject_voucher(ledger_id, voucher_no, reason="", user_id=None, operator_name
     add_workflow_log(ledger_id, v["id"], "reject", "pending_review", "draft", user_id, reason)
 
 def reverse_voucher(voucher_no, reason="", user_id=None, operator_name=None):
-    """reverse_voucher"""
+    """红字冲销已过账记账凭证并自动生成借贷相反的冲销凭证。"""
     conn = get_conn()
     try:
         v = conn.execute("SELECT * FROM vouchers WHERE voucher_no = ?", (voucher_no,)).fetchone()
@@ -414,6 +414,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
 
     # 复合业务解析器
     def _parse_partial_cash_credit(t):
+        """解析部分付现、部分赊购（原材料或固定资产）的复合采购分录。"""
         amounts = _extract_all_amounts(t)
         if len(amounts) >= 3:
             total, cash, credit = amounts[0], amounts[1], amounts[2]
@@ -434,6 +435,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_partial_cash_ar(t):
+        """解析部分收现、部分赊销商品的复合收入确认分录。"""
         amounts = _extract_all_amounts(t)
         if len(amounts) >= 3:
             total, cash, ar = amounts[0], amounts[1], amounts[2]
@@ -451,6 +453,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_expense_reimbursement(t):
+        """解析费用报销中部分现金支付、部分冲抵员工借款的分录。"""
         amounts = _extract_all_amounts(t)
         if len(amounts) >= 3:
             total, cash, loan = amounts[0], amounts[1], amounts[2]
@@ -468,6 +471,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_purchase_with_vat(t):
+        """解析含增值税进项税额的货物或设备采购分录（支持价税分离）。"""
         amounts = _extract_all_amounts(t)
         rate_match = re.search(r'税率[：:\s]*(\d+\.?\d*)%', t)
         rate = float(rate_match.group(1)) / 100 if rate_match else 0.13
@@ -503,6 +507,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_salary_allocation(t):
+        """按生产、管理、销售与研发部门关键字解析多部门职工薪酬计提分录。"""
         amounts = _extract_all_amounts(t)
         if not amounts:
             return None
@@ -536,6 +541,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         return depts
 
     def _parse_loan_repayment_with_interest(t):
+        """解析偿还短期借款本金并同时支付借款利息的会计分录。"""
         amounts = _extract_all_amounts(t)
         if len(amounts) >= 2:
             principal, interest = amounts[0], amounts[1]
@@ -549,6 +555,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_investment_and_loan(t):
+        """解析同时收到股东注资与银行短期借款的复合融资分录。"""
         amounts = _extract_all_amounts(t)
         if len(amounts) >= 2:
             invest, loan = amounts[0], amounts[1]
@@ -562,6 +569,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_depr_and_amort(t):
+        """解析同时计提固定资产折旧与无形资产摊销的复合分录。"""
         amounts = _extract_all_amounts(t)
         if len(amounts) >= 2:
             depr, amort = amounts[0], amounts[1]
@@ -576,6 +584,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_purchase_with_freight(t):
+        """解析采购原材料并附带运费支出的复合会计分录。"""
         amounts = _extract_all_amounts(t)
         total = amounts[0] if amounts else 0
         freight = round(total * 0.05, 2) if len(amounts) < 2 else amounts[1]
@@ -587,6 +596,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_sale_with_discount(t):
+        """解析含销售折扣或折让的商品销售收款会计分录。"""
         amounts = _extract_all_amounts(t)
         total = amounts[0] if amounts else 0
         discount = round(total * 0.1, 2) if len(amounts) < 2 else amounts[1]
@@ -598,6 +608,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_equity_investment_fixed(t):
+        """解析股东以固定资产实物出资入股的会计分录。"""
         amounts = _extract_all_amounts(t)
         val = amounts[0] if amounts else 0
         return [
@@ -606,6 +617,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_income_tax(t):
+        """解析期末计提企业所得税费用及应交所得税的会计分录。"""
         amounts = _extract_all_amounts(t)
         tax = amounts[0] if amounts else 0
         return [
@@ -614,6 +626,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_profit_distribution(t):
+        """解析利润分配宣告向股东分派现金股利的会计分录。"""
         amounts = _extract_all_amounts(t)
         profit = amounts[0] if amounts else 0
         dividend = round(profit * 0.3, 2)
@@ -623,6 +636,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_prepayment_purchase(t):
+        """解析向供应商预付采购货款或定金的会计分录。"""
         amounts = _extract_all_amounts(t)
         amt = amounts[0] if amounts else 0
         return [
@@ -631,6 +645,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_social_insurance(t):
+        """解析企业计提与缴纳社会保险费的会计分录。"""
         amounts = _extract_all_amounts(t)
         total = amounts[0] if amounts else 0
         company = round(total * 0.7, 2)
@@ -641,6 +656,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_housing_fund(t):
+        """解析企业计提与缴纳住房公积金的会计分录。"""
         amounts = _extract_all_amounts(t)
         total = amounts[0] if amounts else 0
         return [
@@ -650,6 +666,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_fixed_asset_disposal(t):
+        """解析固定资产出售或报废清理的复合会计分录。"""
         amounts = _extract_all_amounts(t)
         proceeds = amounts[0] if amounts else 1000
         return [
@@ -659,6 +676,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_prepayment_received(t):
+        """解析收到客户预付货款或合同定金的会计分录。"""
         amounts = _extract_all_amounts(t)
         amt = amounts[0] if amounts else 0
         return [
@@ -667,6 +685,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_bad_debt_writeoff(t):
+        """解析使用坏账准备核销无法收回的应收账款会计分录。"""
         amounts = _extract_all_amounts(t)
         amt = amounts[0] if amounts else 0
         return [
@@ -675,6 +694,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_export_with_rebate(t):
+        """解析外贸出口销售及出口退税业务的复合会计分录。"""
         amounts = _extract_all_amounts(t)
         total = amounts[0] if amounts else 0
         rebate = round(total * 0.13, 2)
@@ -685,6 +705,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_cip_to_fixed(t):
+        """解析在建工程竣工验收结转为固定资产的会计分录。"""
         amounts = _extract_all_amounts(t)
         val = amounts[0] if amounts else 0
         return [
@@ -693,6 +714,7 @@ def generate_voucher_from_text(ledger_id: int, text: str) -> dict:
         ]
 
     def _parse_salary_with_tax(t):
+        """解析发放职工工资并代扣代缴个人所得税的会计分录。"""
         amounts = _extract_all_amounts(t)
         total = amounts[0] if amounts else 0
         tax = round(total * 0.1, 2)
@@ -904,7 +926,7 @@ def delete_voucher_template(template_id, ledger_id):
     clear_query_cache()
 
 def submit_for_review(ledger_id, voucher_no, user_id=None, operator_name=None):
-    """submit_for_review: draft/reversed -> pending_review"""
+    """提交草稿或已冲销状态的记账凭证进入待审（pending_review）流程。"""
     conn = get_conn()
     try:
         v = conn.execute("SELECT * FROM vouchers WHERE voucher_no = ? AND ledger_id = ?", (voucher_no, ledger_id)).fetchone()
@@ -1059,6 +1081,7 @@ def import_vouchers_from_excel(ledger_id: int, file_path: str) -> dict:
     rows = list(ws.iter_rows(min_row=2, values_only=True))  # 跳过表头
 
     def _flush_voucher():
+        """校验当前累积的批量导入凭证借贷平衡后落库并更新导入统计结果。"""
         nonlocal current_voucher, result
         if not current_voucher:
             return
@@ -1126,6 +1149,7 @@ def generate_composite_voucher(ledger_id: int, text: str) -> dict:
     text = str(text).strip()
 
     def _extract_all_amounts(t):
+        """从中文业务描述文本中提取全部金额数值（兼容万/w 单位换算）。"""
         amounts = []
         for m in re.finditer(r'(\d+\.?\d*)\s*[万wW]', t):
             amounts.append(float(m.group(1)) * 10000)
@@ -1135,6 +1159,7 @@ def generate_composite_voucher(ledger_id: int, text: str) -> dict:
         return amounts
 
     def _get_account(code):
+        """按科目编码从科目表查询对应中文名称（未命中时回退编码本身）。"""
         conn = get_conn()
         try:
             row = conn.execute("SELECT name FROM accounts WHERE code = ?", (code,)).fetchone()
@@ -1143,10 +1168,12 @@ def generate_composite_voucher(ledger_id: int, text: str) -> dict:
         return row["name"] if row else code
 
     def _make_entry(code, debit=0, credit=0, summary=""):
+        """组装单条标准会计分录字典并自动补全科目名称与两位小数精度。"""
         return {"account_code": code, "account_name": _get_account(code),
                 "debit": round(debit, 2), "credit": round(credit, 2), "summary": summary}
 
     def _parse_mixed_purchase(t, amounts):
+        """解析部分银行付款、部分赊购固定资产的复合业务分录。"""
         if len(amounts) >= 2:
             total, cash = amounts[0], amounts[1]
             credit_amt = round(total - cash, 2)
@@ -1158,6 +1185,7 @@ def generate_composite_voucher(ledger_id: int, text: str) -> dict:
         return None
 
     def _parse_mixed_sale(t, amounts):
+        """解析部分收现、部分挂应收账款的商品销售复合业务分录。"""
         if len(amounts) >= 2:
             total, cash = amounts[0], amounts[1]
             credit_amt = round(total - cash, 2)
@@ -1169,6 +1197,7 @@ def generate_composite_voucher(ledger_id: int, text: str) -> dict:
         return None
 
     def _parse_reimbursement(t, amounts):
+        """解析差旅费报销中现金支付与冲抵个人借款组合分录。"""
         if len(amounts) >= 2:
             total, cash = amounts[0], amounts[1]
             other = round(total - cash, 2)
@@ -1180,6 +1209,7 @@ def generate_composite_voucher(ledger_id: int, text: str) -> dict:
         return None
 
     def _parse_purchase_with_tax(t, amounts):
+        """解析含进项增值税的原材料银行付款采购分录。"""
         if len(amounts) >= 2:
             material, tax = amounts[0], amounts[1]
             total = round(material + tax, 2)
@@ -1191,6 +1221,7 @@ def generate_composite_voucher(ledger_id: int, text: str) -> dict:
         return None
 
     def _parse_multi_dept_salary(t, amounts):
+        """解析生产、管理、销售三部门职工薪酬合并计提分录。"""
         if len(amounts) >= 3:
             a, b, c = amounts[0], amounts[1], amounts[2]
             total = round(a + b + c, 2)
@@ -1242,6 +1273,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
     text = str(text).strip()
 
     def _extract_all_amounts(t):
+        """从自然语言业务描述中正则提取所有金额（支持万/w 单位转换）。"""
         amounts = []
         for m in _re.finditer(r'(\d+\.?\d*)\s*[万wW]', t):
             amounts.append(float(m.group(1)) * 10000)
@@ -1251,6 +1283,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         return amounts
 
     def _get_account(code):
+        """根据科目编码查询启用科目中文名称，未命中时返回原编码。"""
         conn = get_conn()
         try:
             row = conn.execute("SELECT name FROM accounts WHERE code = ?", (code,)).fetchone()
@@ -1259,6 +1292,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         return row["name"] if row else code
 
     def _make_entry(code, debit=0, credit=0, summary=""):
+        """构建高级复合业务解析所需的标准分录字典对象。"""
         return {"account_code": code, "account_name": _get_account(code),
                 "debit": round(debit, 2), "credit": round(credit, 2), "summary": summary}
 
@@ -1295,6 +1329,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
     # ── 2. 内置复合规则匹配（高优先级）──
     # 规则: (pattern, handler_fn, confidence)
     def _rule_purchase_freight(t, amts):
+        """匹配采购材料含运费规则并生成原材料、运费与银行存款分录。"""
         if len(amts) >= 2:
             mat, freight = amts[0], amts[1]
             total = round(mat + freight, 2)
@@ -1306,6 +1341,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         return None
 
     def _rule_sale_discount(t, amts):
+        """匹配含商业折扣的商品销售规则并生成收款、折扣与收入分录。"""
         disc_match = _re.search(r'(\d+\.?\d*)%?\s*(折扣|折让|优惠)', t)
         if len(amts) >= 3:
             total, cash, disc = amts[0], amts[1], amts[2]
@@ -1324,6 +1360,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_salary_tax(t, amts):
+        """匹配发放工资并代扣个人所得税规则并生成对应分录。"""
         if len(amts) >= 3:
             gross, tax, net = amts[0], amts[1], amts[2]
         elif len(amts) == 2:
@@ -1340,6 +1377,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_social_insurance(t, amts):
+        """匹配支付社会保险费规则并拆分公司承担与个人代扣部分分录。"""
         if len(amts) >= 2:
             co, per = amts[0], amts[1]
         else:
@@ -1354,6 +1392,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_fixed_asset_disposal(t, amts):
+        """匹配固定资产处置清理规则并生成折旧冲减与资产清理分录。"""
         if len(amts) >= 3:
             orig, accum, proceeds = amts[0], amts[1], amts[2]
         elif len(amts) == 2:
@@ -1372,6 +1411,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_cip_transfer(t, amts):
+        """匹配在建工程完工转固规则并生成固定资产结转分录。"""
         amt = amts[0] if amts else 0
         return ("在建工程完工转固", [
             _make_entry("1601", debit=amt, summary="结转固定资产"),
@@ -1379,6 +1419,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_export_rebate(t, amts):
+        """匹配出口销售及出口退税规则并生成收入与退税分录。"""
         if len(amts) >= 2:
             rev, rebate = amts[0], amts[1]
         else:
@@ -1392,6 +1433,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_prepay_purchase(t, amts):
+        """匹配预付采购货款规则并生成预付账款与银行存款分录。"""
         amt = amts[0] if amts else 0
         return ("预付采购货款", [
             _make_entry("1123", debit=amt, summary="预付账款"),
@@ -1399,6 +1441,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_prepay_received(t, amts):
+        """匹配收到客户预收货款规则并生成银行存款与预收账款分录。"""
         amt = amts[0] if amts else 0
         return ("收到预收货款", [
             _make_entry("1002", debit=amt, summary="银行存款"),
@@ -1406,6 +1449,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_profit_dist(t, amts):
+        """匹配利润分配宣告股利规则并生成利润分配与应付股利分录。"""
         amt = amts[0] if amts else 0
         return ("利润分配-宣告股利", [
             _make_entry("4104", debit=amt, summary="利润分配"),
@@ -1413,6 +1457,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_income_tax(t, amts):
+        """匹配计提企业所得税规则并生成所得税费用与应交税费分录。"""
         if len(amts) >= 2:
             profit, tax = amts[0], amts[1]
         else:
@@ -1424,6 +1469,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_bad_debt(t, amts):
+        """匹配坏账准备核销规则并生成坏账核销会计分录。"""
         amt = amts[0] if amts else 0
         return ("核销坏账准备", [
             _make_entry("1221", debit=amt, summary="坏账准备"),
@@ -1431,6 +1477,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_equity_fixed(t, amts):
+        """匹配股东以固定资产投资入股规则并生成固定资产与实收资本分录。"""
         amt = amts[0] if amts else 0
         return ("收到固定资产投资", [
             _make_entry("1601", debit=amt, summary="固定资产"),
@@ -1438,6 +1485,7 @@ def parse_complex_voucher(ledger_id: int, text: str) -> dict:
         ])
 
     def _rule_housing_fund(t, amts):
+        """匹配支付住房公积金规则并拆分公司承担与个人代扣部分分录。"""
         if len(amts) >= 2:
             co, per = amts[0], amts[1]
         else:

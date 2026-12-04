@@ -4,6 +4,15 @@ import math
 import re
 from datetime import datetime
 from app.services._utils import run_async, to_dict
+from app.services._cache import (
+    begin_cache_read,
+    get_ledger_cached,
+    invalidate_all_cache,
+    invalidate_ledger_cache,
+    run_async_write,
+    set_ledger_cached,
+)
+from app.repository import voucher_repository as _voucher_repo_mod
 from app.repository.voucher_repository import (
     VoucherRepository, VoucherTemplateRepository,
     ScheduledVoucherRepository, InvoiceVoucherRepository,
@@ -17,6 +26,7 @@ _voucher_repo = VoucherRepository()
 _template_repo = VoucherTemplateRepository()
 _scheduled_repo = ScheduledVoucherRepository()
 _invoice_voucher_repo = InvoiceVoucherRepository()
+_VOUCHER_MODS = (_voucher_repo_mod,)
 
 
 class VoucherService:
@@ -24,8 +34,15 @@ class VoucherService:
 
     @staticmethod
     def count(ledger_id, **filters):
-        """按条件统计指定账套下的记账凭证总条数。"""
-        return run_async(_voucher_repo.count(ledger_id, **filters))
+        """按条件统计指定账套下的记账凭证总条数（按账套严格隔离缓存）。"""
+        key = tuple(sorted((k, v) for k, v in filters.items()))
+        hit, val = get_ledger_cached(ledger_id, "voucher_count", key, repo_modules=_VOUCHER_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_voucher_repo.count(ledger_id, **filters))
+        set_ledger_cached(ledger_id, "voucher_count", key, res, repo_modules=_VOUCHER_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def _validate_date(date_str):
@@ -97,139 +114,172 @@ class VoucherService:
 
     @staticmethod
     def create(ledger_id, date_str, description, entries, status="posted", voucher_no=None, user_id=None, operator_name=None):
-        """创建凭证 — 自动校验日期、分录方向、有限正额与借贷平衡"""
+        """创建凭证 — 自动校验日期、分录方向、有限正额与借贷平衡，并在落库后精准失效该账套缓存。"""
         clean_date = VoucherService._validate_date(date_str)
         VoucherService._validate_entries(entries)
 
         logger.info(f"Creating voucher for ledger={ledger_id}, date={clean_date}, entries={len(entries)}")
-        return run_async(_voucher_repo.create_with_entries(
-            ledger_id=ledger_id, date=clean_date, description=description,
-            entries=entries, status=status, voucher_no=voucher_no,
-        ))
+        return run_async_write(
+            _voucher_repo.create_with_entries(
+                ledger_id=ledger_id, date=clean_date, description=description,
+                entries=entries, status=status, voucher_no=voucher_no,
+            ),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def update(voucher_no, date_str=None, description=None, entries=None, user_id=None, operator_name=None, ledger_id=None):
-        """更新凭证 — 仅草稿/已驳回状态可修改（单事务强校验状态），如修改明细则重新校验借贷平衡"""
+        """更新凭证 — 仅草稿/已驳回状态可修改（单事务强校验状态），如修改明细则重新校验借贷平衡并失效缓存。"""
         if date_str is not None:
             date_str = VoucherService._validate_date(date_str)
         if entries is not None:
             VoucherService._validate_entries(entries)
 
         logger.info(f"Updating voucher {voucher_no}")
-        return run_async(_voucher_repo.update(
-            voucher_no, date=date_str, description=description,
-            entries=entries, ledger_id=ledger_id,
-            require_editable=(ledger_id is not None),
-        ))
+        return run_async_write(
+            _voucher_repo.update(
+                voucher_no, date=date_str, description=description,
+                entries=entries, ledger_id=ledger_id,
+                require_editable=(ledger_id is not None),
+            ),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def approve_and_post(ledger_id, voucher_no, user_id=None, operator_name=None):
-        """草稿/待审核凭证一步审核并过账（单事务条件原子 CAS，防并发重复过账）"""
-        return run_async(_voucher_repo.transition_status(
-            voucher_no=voucher_no,
-            new_status="posted",
-            expected_statuses=("draft", "pending_review", "rejected", "approved"),
+        """草稿/待审核凭证一步审核并过账（单事务条件原子 CAS，防并发重复过账并失效该账套缓存）。"""
+        return run_async_write(
+            _voucher_repo.transition_status(
+                voucher_no=voucher_no,
+                new_status="posted",
+                expected_statuses=("draft", "pending_review", "rejected", "approved"),
+                ledger_id=ledger_id,
+                user_id=user_id,
+                action="post",
+                comment="",
+                auto_approve_from=("draft", "pending_review", "rejected"),
+                mismatch_message="凭证当前状态为 '{status}'，无法过账",
+            ),
             ledger_id=ledger_id,
-            user_id=user_id,
-            action="post",
-            comment="",
-            auto_approve_from=("draft", "pending_review", "rejected"),
-            mismatch_message="凭证当前状态为 '{status}'，无法过账",
-        ))
+        )
 
     @staticmethod
     def post(ledger_id, voucher_no=None, user_id=None, operator_name=None):
-        """过账 — 仅审核通过状态的凭证可过账（单事务条件原子 CAS，并发仅允许 1 次成功）"""
-        return run_async(_voucher_repo.transition_status(
-            voucher_no=voucher_no,
-            new_status="posted",
-            expected_statuses=("approved",),
+        """过账 — 仅审核通过状态的凭证可过账（单事务条件原子 CAS，并发仅允许 1 次成功并失效缓存）。"""
+        return run_async_write(
+            _voucher_repo.transition_status(
+                voucher_no=voucher_no,
+                new_status="posted",
+                expected_statuses=("approved",),
+                ledger_id=ledger_id,
+                user_id=user_id,
+                action="post",
+                comment="",
+                mismatch_message="凭证当前状态为 '{status}'，只有审核通过状态的凭证才能过账",
+            ),
             ledger_id=ledger_id,
-            user_id=user_id,
-            action="post",
-            comment="",
-            mismatch_message="凭证当前状态为 '{status}'，只有审核通过状态的凭证才能过账",
-        ))
+        )
 
     @staticmethod
     def submit_for_review(ledger_id, voucher_no, user_id=None, operator_name=None):
-        """提交审核 — 仅草稿/已驳回状态可提交（单事务条件原子 CAS）"""
-        return run_async(_voucher_repo.transition_status(
-            voucher_no=voucher_no,
-            new_status="pending_review",
-            expected_statuses=("draft", "rejected"),
+        """提交审核 — 仅草稿/已驳回状态可提交（单事务条件原子 CAS 并失效缓存）。"""
+        return run_async_write(
+            _voucher_repo.transition_status(
+                voucher_no=voucher_no,
+                new_status="pending_review",
+                expected_statuses=("draft", "rejected"),
+                ledger_id=ledger_id,
+                user_id=user_id,
+                action="submit",
+                comment="",
+                mismatch_message="凭证当前状态为 '{status}'，只有草稿或已驳回状态的凭证才能提交审核",
+            ),
             ledger_id=ledger_id,
-            user_id=user_id,
-            action="submit",
-            comment="",
-            mismatch_message="凭证当前状态为 '{status}'，只有草稿或已驳回状态的凭证才能提交审核",
-        ))
+        )
 
     @staticmethod
     def approve(ledger_id, voucher_no, user_id=None, operator_name=None):
-        """审核凭证 — 仅待审核或草稿状态的凭证可审核（单事务条件原子 CAS）"""
+        """审核凭证 — 仅待审核或草稿状态的凭证可审核（单事务条件原子 CAS 并失效缓存）。"""
         logger.info(f"Approving voucher {voucher_no} by user={user_id}")
-        return run_async(_voucher_repo.transition_status(
-            voucher_no=voucher_no,
-            new_status="approved",
-            expected_statuses=("pending_review", "draft"),
+        return run_async_write(
+            _voucher_repo.transition_status(
+                voucher_no=voucher_no,
+                new_status="approved",
+                expected_statuses=("pending_review", "draft"),
+                ledger_id=ledger_id,
+                user_id=user_id,
+                action="approve",
+                comment="",
+                mismatch_message="凭证当前状态为 '{status}'，只有待审核或草稿状态的凭证才能审核",
+            ),
             ledger_id=ledger_id,
-            user_id=user_id,
-            action="approve",
-            comment="",
-            mismatch_message="凭证当前状态为 '{status}'，只有待审核或草稿状态的凭证才能审核",
-        ))
+        )
 
     @staticmethod
     def reject(ledger_id, voucher_no, reason="", user_id=None, operator_name=None):
-        """驳回 — 仅待审核状态的凭证可驳回（单事务条件原子 CAS）"""
-        return run_async(_voucher_repo.transition_status(
-            voucher_no=voucher_no,
-            new_status="rejected",
-            expected_statuses=("pending_review",),
+        """驳回 — 仅待审核状态的凭证可驳回（单事务条件原子 CAS 并失效缓存）。"""
+        return run_async_write(
+            _voucher_repo.transition_status(
+                voucher_no=voucher_no,
+                new_status="rejected",
+                expected_statuses=("pending_review",),
+                ledger_id=ledger_id,
+                user_id=user_id,
+                action="reject",
+                comment=reason,
+                mismatch_message="凭证当前状态为 '{status}'，只有待审核状态的凭证才能驳回",
+            ),
             ledger_id=ledger_id,
-            user_id=user_id,
-            action="reject",
-            comment=reason,
-            mismatch_message="凭证当前状态为 '{status}'，只有待审核状态的凭证才能驳回",
-        ))
+        )
 
     @staticmethod
     def reverse(voucher_no, reason="", user_id=None, operator_name=None, ledger_id=None):
-        """冲销 — 仅已过账状态的凭证可冲销（单事务条件原子 CAS，并发仅允许 1 次成功）"""
-        return run_async(_voucher_repo.transition_status(
-            voucher_no=voucher_no,
-            new_status="reversed",
-            expected_statuses=("posted",),
+        """冲销 — 仅已过账状态的凭证可冲销（单事务条件原子 CAS，并发仅允许 1 次成功并失效缓存）。"""
+        return run_async_write(
+            _voucher_repo.transition_status(
+                voucher_no=voucher_no,
+                new_status="reversed",
+                expected_statuses=("posted",),
+                ledger_id=ledger_id,
+                user_id=user_id,
+                action="reverse",
+                comment=reason,
+                mismatch_message="凭证当前状态为 '{status}'，只有已过账状态的凭证才能冲销",
+            ),
             ledger_id=ledger_id,
-            user_id=user_id,
-            action="reverse",
-            comment=reason,
-            mismatch_message="凭证当前状态为 '{status}'，只有已过账状态的凭证才能冲销",
-        ))
+        )
 
     @staticmethod
     def delete(voucher_no, ledger_id=None, user_id=None, operator_name=None):
-        """删除凭证 — 仅草稿状态的凭证可删除（单事务强校验）"""
+        """删除凭证 — 仅草稿状态的凭证可删除（单事务强校验并失效缓存）。"""
         logger.info(f"Deleting voucher {voucher_no} by user={user_id}")
-        return run_async(_voucher_repo.delete(voucher_no, ledger_id=ledger_id, only_draft=(ledger_id is not None)))
+        return run_async_write(
+            _voucher_repo.delete(voucher_no, ledger_id=ledger_id, only_draft=(ledger_id is not None)),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def get_all(ledger_id, year=None, month=None, status=None, limit=100):
-        """按账套、期间与状态分页查询记账凭证列表。"""
-        return to_dict(run_async(_voucher_repo.get_all(ledger_id, year=year, month=month, status=status, limit=limit)))
+        """按账套、期间与状态分页查询记账凭证列表（Core 投影直出 + 按账套隔离缓存）。"""
+        key = (year, month, status, int(limit))
+        hit, val = get_ledger_cached(ledger_id, "voucher_list", key, repo_modules=_VOUCHER_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_voucher_repo.get_all_dicts(ledger_id, year=year, month=month, status=status, limit=limit))
+        set_ledger_cached(ledger_id, "voucher_list", key, res, repo_modules=_VOUCHER_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_detail(ledger_id, voucher_no):
-        """查询单张凭证主表及其全部借贷分录明细字典。"""
-        voucher = run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no))
-        if not voucher:
-            return None
-        # to_dict only serializes __table__ columns, not relationships.
-        # Manually build the dict including journal_entries.
-        d = to_dict(voucher)
-        if d:
-            d["entries"] = [to_dict(e) for e in voucher.journal_entries]
+        """查询单张凭证主表及其全部借贷分录明细字典（Core 投影 + 按账套隔离缓存）。"""
+        key = (str(voucher_no),)
+        hit, val = get_ledger_cached(ledger_id, "voucher_detail", key, repo_modules=_VOUCHER_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        d = run_async(_voucher_repo.get_detail_dict(ledger_id, voucher_no))
+        set_ledger_cached(ledger_id, "voucher_detail", key, d, repo_modules=_VOUCHER_MODS, read_token=read_token)
         return d
 
     @staticmethod
@@ -244,56 +294,75 @@ class VoucherService:
 
     @staticmethod
     def get_workflow_history(ledger_id, voucher_no):
-        """获取凭证的操作历史时间线"""
-        voucher = run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no))
-        if not voucher:
-            return []
-        voucher_id = voucher.id if hasattr(voucher, "id") else voucher.get("id")
-        if not voucher_id:
-            return []
-        return to_dict(run_async(_voucher_repo.get_workflow_history(voucher_id)))
+        """单次联表查询凭证的操作历史时间线（消除两次串行桥接与分录冗余加载）。"""
+        return run_async(_voucher_repo.get_workflow_history_by_no(ledger_id, voucher_no))
 
     # ── 凭证模板 ──
     @staticmethod
     def get_templates(ledger_id, include_inactive=False):
-        """查询指定账套的常用凭证模板列表。"""
-        return to_dict(run_async(_template_repo.get_all(ledger_id, include_inactive=include_inactive)))
+        """查询指定账套的常用凭证模板列表（内置模板去重 + 按账套隔离缓存）。"""
+        key = (bool(include_inactive),)
+        hit, val = get_ledger_cached(ledger_id, "voucher_templates", key, repo_modules=_VOUCHER_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_template_repo.get_all_dicts(ledger_id, include_inactive=include_inactive))
+        set_ledger_cached(ledger_id, "voucher_templates", key, res, repo_modules=_VOUCHER_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def create_template(ledger_id, name, description="", entries=None, category="general"):
-        """创建新的常用记账凭证模板。"""
-        return to_dict(run_async(_template_repo.create(
-            ledger_id=ledger_id, name=name, description=description,
-            entries=entries or [], category=category,
-        )))
+        """创建新的常用记账凭证模板并失效该账套缓存。"""
+        return to_dict(run_async_write(
+            _template_repo.create(
+                ledger_id=ledger_id, name=name, description=description,
+                entries=entries or [], category=category,
+            ),
+            ledger_id=ledger_id,
+        ))
 
     @staticmethod
     def update_template(template_id, ledger_id=None, **kwargs):
-        """更新指定凭证模板的名称、说明或预置分录。"""
-        return to_dict(run_async(_template_repo.update(template_id, ledger_id=ledger_id, **kwargs)))
+        """更新指定凭证模板的名称、说明或预置分录并失效缓存。"""
+        return to_dict(run_async_write(
+            _template_repo.update(template_id, ledger_id=ledger_id, **kwargs),
+            ledger_id=ledger_id,
+        ))
 
     @staticmethod
     def delete_template(template_id, ledger_id=None):
-        """删除指定的记账凭证模板。"""
-        return run_async(_template_repo.delete(template_id, ledger_id=ledger_id))
+        """删除指定的记账凭证模板并失效缓存。"""
+        return run_async_write(
+            _template_repo.delete(template_id, ledger_id=ledger_id),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def save_template(ledger_id, name, entries, description="", voucher_type="记"):
-        """保存当前分录结构为可复用的常用凭证模板。"""
-        return to_dict(run_async(_template_repo.save(
-            ledger_id=ledger_id, name=name, entries=entries,
-            description=description, voucher_type=voucher_type,
-        )))
+        """保存当前分录结构为可复用的常用凭证模板并失效缓存。"""
+        return to_dict(run_async_write(
+            _template_repo.save(
+                ledger_id=ledger_id, name=name, entries=entries,
+                description=description, voucher_type=voucher_type,
+            ),
+            ledger_id=ledger_id,
+        ))
 
     # ── 计划凭证 ──
     @staticmethod
     def get_scheduled(ledger_id):
-        """查询指定账套配置的全部定时自动凭证规则。"""
-        return to_dict(run_async(_scheduled_repo.get_all(ledger_id)))
+        """查询指定账套配置的全部定时自动凭证规则（按账套严格隔离缓存）。"""
+        hit, val = get_ledger_cached(ledger_id, "scheduled_vouchers", (), repo_modules=_VOUCHER_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = to_dict(run_async(_scheduled_repo.get_all(ledger_id)))
+        set_ledger_cached(ledger_id, "scheduled_vouchers", (), res, repo_modules=_VOUCHER_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def add_scheduled(ledger_id, **kwargs):
-        """新增按周期自动生成记账凭证的定时任务规则。"""
+        """新增按周期自动生成记账凭证的定时任务规则并失效缓存。"""
         name = str(kwargs.get("name") or "").strip()
         if not name:
             raise ValueError("任务名称不能为空")
@@ -303,26 +372,38 @@ class VoucherService:
             raise ValueError("Cron 表达式必须为标准 5 段格式（分 时 日 月 周），如：0 0 1 * *")
         kwargs["name"] = name
         kwargs["cron_expression"] = " ".join(parts)
-        return to_dict(run_async(_scheduled_repo.create(ledger_id=ledger_id, **kwargs)))
+        return to_dict(run_async_write(
+            _scheduled_repo.create(ledger_id=ledger_id, **kwargs),
+            ledger_id=ledger_id,
+        ))
 
     @staticmethod
     def run_scheduled(scheduled_id):
-        """执行定时凭证 — 涉及模板解析和凭证创建，保留旧实现"""
+        """执行定时凭证 — 涉及模板解析和凭证创建，执行后自动清空缓存。"""
         from database.voucher import run_scheduled_voucher
-        return run_scheduled_voucher(scheduled_id)
+        try:
+            return run_scheduled_voucher(scheduled_id)
+        finally:
+            invalidate_all_cache()
 
     # ── 辅助方法 ──
     @staticmethod
     def import_from_excel(ledger_id, file_path):
-        """Excel导入 — 涉及文件解析和批量凭证创建，保留旧实现"""
+        """Excel导入 — 涉及文件解析和批量凭证创建，完成后精准失效该账套缓存。"""
         from database.voucher import import_vouchers_from_excel
-        return import_vouchers_from_excel(ledger_id, file_path)
+        try:
+            return import_vouchers_from_excel(ledger_id, file_path)
+        finally:
+            invalidate_ledger_cache(ledger_id)
 
     @staticmethod
     def generate_from_text(ledger_id, text):
-        """AI文本生成凭证 — 涉及复杂规则引擎，保留旧实现"""
+        """AI文本生成凭证 — 涉及复杂规则引擎，完成后精准失效该账套缓存。"""
         from database.voucher import generate_voucher_from_text
-        return generate_voucher_from_text(ledger_id, text)
+        try:
+            return generate_voucher_from_text(ledger_id, text)
+        finally:
+            invalidate_ledger_cache(ledger_id)
 
     @staticmethod
     def search_by_auxiliary(ledger_id, aux_filters):

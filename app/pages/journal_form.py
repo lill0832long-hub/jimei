@@ -6,11 +6,11 @@ import json
 from nicegui import ui
 
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main, navigate
+from app.components.ui_helpers import show_toast, navigate
 from app.services import AccountService, LedgerService, VoucherService
 from app.pages.journal_form_v2 import (
     _FormValidationError, _generate_voucher_no, _collect_entries,
-    _do_save_v3, _do_edit_v3,
+    _dedupe_templates, _compact_acct_option_html, _register_acct_opts_js,
 )
 
 
@@ -29,7 +29,7 @@ def render_journal_form(detail=None):
     lid = state.selected_ledger_id
 
     # ── 顶部操作栏（返回 + 标题）──
-    with ui.row().classes("w-full items-center justify-between mb-3"):
+    with ui.row().classes("w-full items-center justify-between mb-3 vc-top-bar"):
         with ui.row().classes("items-center gap-2"):
             ui.button(icon="arrow_left", on_click=lambda: navigate("journal_list")) \
                 .props("flat dense round").classes("text-sm")
@@ -46,29 +46,46 @@ def render_journal_form(detail=None):
     _acct_data = AccountService.get_all()
     acct_opts_list = sorted([(a["code"], f"{a['code']} {a['name']}") for a in _acct_data])
     _acct_map = {a["code"]: a for a in _acct_data}
+    _acct_disp_map = dict(acct_opts_list)
+
+    # 仅加载一次模板并去重，避免 _pending_template_id 与模板下拉重复查库
+    _templates = []
+    if not is_edit:
+        try:
+            _raw_templates = VoucherService.get_templates(lid) or []
+        except Exception:
+            _raw_templates = []
+        _templates = _dedupe_templates(_raw_templates)
+    else:
+        _raw_templates = []
 
     # 初始化分录数据（支持从模板页带入 _pending_template_id 自动预填）
     init_entries = []
     pending_tpl = None
     if not is_edit and getattr(state, "_pending_template_id", None):
-        try:
-            _pending_id = state._pending_template_id
-            state._pending_template_id = None
-            _all_tpls = VoucherService.get_templates(lid) or []
-            pending_tpl = next((t for t in _all_tpls if t["id"] == _pending_id), None)
-        except Exception:
-            pending_tpl = None
+        _pending_id = state._pending_template_id
+        state._pending_template_id = None
+        pending_tpl = next((t for t in _raw_templates if t["id"] == _pending_id), None)
 
     if is_edit and detail:
         for entry in detail.get("entries", []):
+            code = entry.get("account_code", "")
+            aname = entry.get("account_name", "")
+            if code and code not in _acct_map:
+                _acct_map[code] = {"code": code, "name": aname}
             init_entries.append({
-                "acct_code": entry.get("account_code", ""),
+                "acct_code": code,
+                "acct_name": aname,
                 "summary": entry.get("summary", ""),
                 "debit": str(entry.get("debit", 0) or ""),
                 "credit": str(entry.get("credit", 0) or ""),
             })
     elif pending_tpl:
         for entry in pending_tpl.get("entries", []):
+            code = entry.get("account_code", "")
+            aname = entry.get("account_name", "")
+            if code and code not in _acct_map:
+                _acct_map[code] = {"code": code, "name": aname}
             direction = entry.get("direction", "debit")
             raw_amt = float(entry.get("amount", 0) or 0)
             dr_val = float(entry.get("debit", 0) or 0)
@@ -77,27 +94,23 @@ def render_journal_form(detail=None):
                 dr_val = raw_amt if direction == "debit" else 0
                 cr_val = raw_amt if direction == "credit" else 0
             init_entries.append({
-                "acct_code": entry.get("account_code", ""),
+                "acct_code": code,
+                "acct_name": aname,
                 "summary": entry.get("summary", ""),
                 "debit": f"{dr_val:.2f}" if dr_val > 0 else "",
                 "credit": f"{cr_val:.2f}" if cr_val > 0 else "",
             })
     while len(init_entries) < 6:
-        init_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
+        init_entries.append({"acct_code": "", "acct_name": "", "summary": "", "debit": "", "credit": ""})
 
     _acct_opts_base = '<option value="">— 选择科目 —</option>' + ''.join(
         f'<option value="{html_mod.escape(str(c), quote=True)}">{html_mod.escape(disp)}</option>'
         for c, disp in acct_opts_list
     )
 
-    def _acct_options_html(selected_code=""):
-        if selected_code:
-            safe_sel = html_mod.escape(str(selected_code), quote=True)
-            return _acct_opts_base.replace(
-                f'value="{safe_sel}"',
-                f'value="{safe_sel}" selected'
-            )
-        return _acct_opts_base
+    def _acct_options_html(selected_code="", fallback_name=""):
+        """构建单行科目下拉初始选项，兼容不在启用列表中的历史停用科目。"""
+        return _compact_acct_option_html(selected_code, _acct_disp_map, fallback_name=fallback_name)
 
     vtype_opts = {"记": "记", "收": "收", "付": "付"}
     default_vtype = detail.get("voucher_type", "记") if is_edit else "记"
@@ -116,9 +129,10 @@ def render_journal_form(detail=None):
     attach_count = detail.get("attach_count", 0) if is_edit else 0
 
     def _build_rows_html(entries):
+        """将分录数据列表渲染为可编辑凭证表格的 HTML 行片段。"""
         rows = ""
         for i, e in enumerate(entries):
-            acct_sel = _acct_options_html(e.get("acct_code", ""))
+            acct_sel = _acct_options_html(e.get("acct_code", ""), e.get("acct_name", ""))
             summ_val = html_mod.escape(e.get("summary", ""), quote=True)
             debit_val = html_mod.escape(str(e.get("debit", "")), quote=True)
             credit_val = html_mod.escape(str(e.get("credit", "")), quote=True)
@@ -133,10 +147,11 @@ def render_journal_form(detail=None):
         return rows
 
     def _build_table_html(entries):
+        """组装包含表头、分录行与借贷合计栏的完整凭证表格 HTML。"""
         rows = _build_rows_html(entries)
         tDr = sum(float(e.get("debit", 0) or 0) for e in entries)
         tCr = sum(float(e.get("credit", 0) or 0) for e in entries)
-        return f'''<table class="vctable" id="vcTable">
+        return f'''<div class="vc-table-scroll"><table class="vctable" id="vcTable">
 <thead>
     <tr>
         <th class="vcth vcth-seq">序号</th>
@@ -163,7 +178,7 @@ def render_journal_form(detail=None):
         </td>
     </tr>
 </tfoot>
-</table>'''
+</table></div>'''
 
     # ── 凭证头部 ──
     with ui.card().classes("w-full"):
@@ -187,70 +202,68 @@ def render_journal_form(detail=None):
                 attach_input = ui.number(value=attach_count, precision=0).props("outlined dense").classes("vcattach-inp")
                 ui.label("张").classes("vc-field-label")
 
-        # ── 凭证模板（仅新增时）──
-        if not is_edit:
-            try:
-                _templates = VoucherService.get_templates(lid)
-            except Exception:
-                _templates = []
-            if _templates:
-                with ui.card_section().classes("vcsection-tpl"):
-                    ui.icon("description", size="sm").classes("vc-tpl-icon")
-                    ui.label("模板").classes("vc-tpl-label")
-                    template_opts = {t["id"]: t["name"] for t in _templates}
-                    template_select = ui.select(options=template_opts, value=None, label="选择").props("outlined dense clearable").classes("w-44")
+        # ── 凭证模板（仅新增时，复用已去重列表）──
+        if not is_edit and _templates:
+            with ui.card_section().classes("vcsection-tpl"):
+                ui.icon("description", size="sm").classes("vc-tpl-icon")
+                ui.label("模板").classes("vc-tpl-label")
+                template_opts = {t["id"]: t["name"] for t in _templates}
+                template_select = ui.select(options=template_opts, value=None, label="选择").props("outlined dense clearable").classes("w-44 vc-tpl-select")
 
-                    def _on_tpl_apply():
-                        try:
-                            tpl_id = template_select.value
-                            if not tpl_id:
-                                return
-                            tpl = next((t for t in _templates if t["id"] == tpl_id), None)
-                            if not tpl:
-                                show_toast("模板不存在", "error")
-                                return
-                            desc_input.value = tpl.get("description", "") or tpl.get("name", "")
-                            entries = tpl.get("entries", [])
-                            new_entries = []
-                            for entry in entries:
-                                direction = entry.get("direction", "debit")
-                                raw_amt = float(entry.get("amount", 0) or 0)
-                                dr_val = float(entry.get("debit", 0) or 0)
-                                cr_val = float(entry.get("credit", 0) or 0)
-                                if dr_val == 0 and cr_val == 0 and raw_amt > 0:
-                                    dr_val = raw_amt if direction == "debit" else 0
-                                    cr_val = raw_amt if direction == "credit" else 0
-                                new_entries.append({
-                                    "acct_code": entry.get("account_code", ""),
-                                    "summary": entry.get("summary", ""),
-                                    "debit": f"{dr_val:.2f}" if dr_val > 0 else "",
-                                    "credit": f"{cr_val:.2f}" if cr_val > 0 else "",
-                                })
-                            while len(new_entries) < 6:
-                                new_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
-                            acct_opts_json = json.dumps(_acct_options_html())
-                            entries_json = json.dumps(new_entries)
-                            ui.run_javascript(
-                                f"if (typeof v5rebuildTable === 'function') "
-                                f"{{ v5rebuildTable({acct_opts_json}, {entries_json}); }}"
-                            )
-                            show_toast(f"已应用模板：{tpl['name']}", "success")
-                        except Exception as e:
-                            show_toast(f"应用模板失败: {e}", "error")
+                def _on_tpl_apply():
+                    """应用所选凭证模板并重建客户端分录表格。"""
+                    try:
+                        tpl_id = template_select.value
+                        if not tpl_id:
+                            return
+                        tpl = next((t for t in _templates if t["id"] == tpl_id), None)
+                        if not tpl:
+                            show_toast("模板不存在", "error")
+                            return
+                        desc_input.value = tpl.get("description", "") or tpl.get("name", "")
+                        entries = tpl.get("entries", [])
+                        new_entries = []
+                        for entry in entries:
+                            direction = entry.get("direction", "debit")
+                            raw_amt = float(entry.get("amount", 0) or 0)
+                            dr_val = float(entry.get("debit", 0) or 0)
+                            cr_val = float(entry.get("credit", 0) or 0)
+                            if dr_val == 0 and cr_val == 0 and raw_amt > 0:
+                                dr_val = raw_amt if direction == "debit" else 0
+                                cr_val = raw_amt if direction == "credit" else 0
+                            new_entries.append({
+                                "acct_code": entry.get("account_code", ""),
+                                "summary": entry.get("summary", ""),
+                                "debit": f"{dr_val:.2f}" if dr_val > 0 else "",
+                                "credit": f"{cr_val:.2f}" if cr_val > 0 else "",
+                            })
+                        while len(new_entries) < 6:
+                            new_entries.append({"acct_code": "", "summary": "", "debit": "", "credit": ""})
+                        entries_json = json.dumps(new_entries)
+                        ui.run_javascript(
+                            f"if (typeof v5rebuildTable === 'function') "
+                            f"{{ v5rebuildTable(window.__nivoAcctOptsHtml || '', {entries_json}); }}"
+                        )
+                        show_toast(f"已应用模板：{tpl['name']}", "success")
+                    except Exception as e:
+                        show_toast(f"应用模板失败: {e}", "error")
 
-                    ui.button("应用", on_click=_on_tpl_apply).props("dense color=warning").classes("px-3 text-xs")
+                ui.button("应用", on_click=_on_tpl_apply).props("dense color=warning").classes("px-3 text-xs")
 
         # ── 分录明细表格 ──
         with ui.card_section().classes("vcsection-table").style("padding:0"):
             table_html = _build_table_html(init_entries)
             ui.html(table_html, sanitize=False)
+            _register_acct_opts_js(_acct_opts_base)
 
         # ── 底部签章 + 添加行按钮 ──
         with ui.card_section().classes("vcsection-footer"):
-            with ui.row().classes("gap-6 items-center"):
+            with ui.row().classes("gap-4 items-center flex-wrap"):
                 ui.button(
                     "➕ 添加分录行",
-                    on_click=lambda: ui.run_javascript(f"if(typeof v5addRow==='function') v5addRow({json.dumps(_acct_options_html())});"),
+                    on_click=lambda: ui.run_javascript(
+                        "if(typeof v5addRow==='function') v5addRow('<option value=\"\">— 选择科目 —</option>');"
+                    ),
                 ).props("flat dense no-caps color=primary").classes("text-xs")
                 maker = state.current_user.get('username', '') if state.current_user else ''
                 ui.label(f"制单人：{maker}").classes("vc-sign-label")
@@ -259,10 +272,10 @@ def render_journal_form(detail=None):
                 ui.label("出纳人：").classes("vc-sign-label")
 
     # ── 底部操作栏（独立区域，始终可见）──
-    with ui.row().classes("w-full items-center justify-between mt-3"):
+    with ui.row().classes("w-full items-center justify-between mt-3 vc-bottom-actions"):
         ui.button("返回列表", icon="arrow_left", on_click=lambda: navigate("journal_list")) \
             .props("flat").style("font-size:14px")
-        with ui.row().classes("gap-3"):
+        with ui.row().classes("gap-3 items-center flex-wrap"):
             ui.button("🖨️ 打印", on_click=lambda: ui.run_javascript("window.print();")) \
                 .props("dense").style("font-size:14px")
             if not is_edit:
@@ -270,6 +283,7 @@ def render_journal_form(detail=None):
             if is_edit:
                 edit_save_btn = ui.button("💾 保存修改", color="primary", on_click=None).props("unelevated")
                 async def _on_edit_click():
+                    """异步收集前端分录并提交保存编辑中的记账凭证。"""
                     edit_save_btn.props("loading")
                     try:
                         voucher_no = detail.get("voucher_no", "")
@@ -287,6 +301,7 @@ def render_journal_form(detail=None):
                             user_id=state.current_user.get("id") if state.current_user else None,
                             ledger_id=lid,
                         )
+                        state._dashboard_cache = None
                         show_toast(f"✅ 凭证 {voucher_no} 修改成功！", "success")
                         navigate("journal_list")
                     except _FormValidationError:
@@ -299,6 +314,7 @@ def render_journal_form(detail=None):
             else:
                 new_save_btn = ui.button("💾 保存凭证", color="primary", on_click=None).props("unelevated")
                 async def _on_save_click():
+                    """异步收集前端分录并提交新建记账凭证（草稿或直接过账）。"""
                     new_save_btn.props("loading")
                     try:
                         date_str = (date_input.value or "").strip()
@@ -317,6 +333,7 @@ def render_journal_form(detail=None):
                             user_id=state.current_user.get("id") if state.current_user else None,
                         )
                         vn_label = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
+                        state._dashboard_cache = None
                         show_toast(f"✅ 凭证 {vn_label} 保存成功！", "success")
                         navigate("journal_list")
                     except _FormValidationError:

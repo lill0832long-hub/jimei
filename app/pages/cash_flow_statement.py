@@ -1,9 +1,8 @@
 import os
 from datetime import datetime
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main
+from app.components.ui_helpers import show_toast, navigate, refresh_main
 from app.utils.pdf import build_pdf
 from app.services import LedgerService, ReportService
 
@@ -22,13 +21,17 @@ def _export_cash_flow_excel(method):
             return
         import openpyxl
         from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+        from app.pages.reports_export import _apply_default_workbook_font
         wb = openpyxl.Workbook()
+        _apply_default_workbook_font(wb)
         ws = wb.active
         ws.title = "现金流量表"
         headers = ["项目", "金额", "备注"]
         ws.append(headers)
+        header_font = Font(name="LXGW Neo XiHei Plus", bold=True, color="FFFFFF", size=11)
+        body_font = Font(name="LXGW Neo XiHei Plus", size=10)
         for cell in ws[1]:
-            cell.font = Font(bold=True, color="FFFFFF", size=11)
+            cell.font = header_font
             cell.fill = PatternFill(start_color="16A34A", end_color="16A34A", fill_type="solid")
             cell.alignment = Alignment(horizontal="center")
         thin = Side(style="thin", color="E5E7EB")
@@ -40,6 +43,7 @@ def _export_cash_flow_excel(method):
             else:
                 ws.append([str(row), "", ""])
             for cell in ws[ws.max_row]:
+                cell.font = body_font
                 cell.border = border
         ws.column_dimensions["A"].width = 30
         ws.column_dimensions["B"].width = 16
@@ -99,12 +103,13 @@ def render_cash_flow_statement():
     if not lid:
         return
 
-    with ui.card().classes("w-full"):
+    with ui.card().classes("w-full report-card"):
         with ui.card_section().classes("py-2 px-4").style("border-bottom: 1px solid var(--c-border-light);"):
-            with ui.row().classes("items-center gap-3"):
+            with ui.row().classes("items-center gap-3 report-toolbar-row"):
                 ui.label("💧 现金流量表").classes("section-title text-base font-bold")
-                ui.separator().props("vertical")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 def _on_cf_period():
+                    """切换现金流量表会计期间并刷新报表视图。"""
                     state.selected_year = int(cf_year_sel.value)
                     state.selected_month = int(cf_month_sel.value)
                     state._dashboard_cache = None
@@ -113,14 +118,15 @@ def render_cash_flow_statement():
                 cf_year_sel = ui.select(
                     options=list(range(2020, 2031)), value=state.selected_year, label="年度",
                     on_change=lambda e: _on_cf_period()
-                ).props("dense outlined").style("min-width: 112px;")
+                ).props("dense outlined").style("min-width: 106px;")
                 cf_month_sel = ui.select(
                     options=list(range(1, 13)), value=state.selected_month, label="月份",
                     on_change=lambda e: _on_cf_period()
-                ).props("dense outlined").style("min-width: 92px;")
-                ui.separator().props("vertical")
+                ).props("dense outlined").style("min-width: 88px;")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 cur_method = getattr(state, "_cf_method", "direct")
                 def _on_cf_method(e):
+                    """切换现金流量表编制方法（直接法或间接法）并刷新页面。"""
                     state._cf_method = e.value
                     refresh_main()
                 cf_method = ui.toggle(
@@ -128,11 +134,11 @@ def render_cash_flow_statement():
                     value=cur_method,
                     on_change=_on_cf_method
                 ).props("dense").classes("text-xs")
-                ui.separator().props("vertical")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 ui.button("📥 导出Excel", color="green",
-                          on_click=lambda: _export_cash_flow_excel(cf_method.value)).props("dense").classes("text-xs")
+                          on_click=lambda: _export_cash_flow_excel(cf_method.value)).props("dense no-caps").classes("text-xs")
                 ui.button("📄 导出PDF", color="blue",
-                          on_click=lambda: _export_cash_flow_pdf(cf_method.value)).props("dense").classes("text-xs")
+                          on_click=lambda: _export_cash_flow_pdf(cf_method.value)).props("dense no-caps").classes("text-xs")
 
     # 获取现金流数据
     try:
@@ -142,7 +148,7 @@ def render_cash_flow_statement():
 
     HC = "text-xs font-semibold uppercase tracking-wide text-grey-6"
 
-    with ui.card().classes("w-full"):
+    with ui.card().classes("w-full report-card"):
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
             ui.label(f"💧 现金流量表 — {state.selected_year}年{state.selected_month}月（{'直接法' if cf_method.value == 'direct' else '间接法'}）").classes("text-base font-bold")
 
@@ -295,6 +301,7 @@ def render_cash_flow_statement():
         """)
 
         def _on_drill(e):
+            """处理现金流量项目钻取事件，展示对应分类的明细流水。"""
             cf_type = e.args
             if not cf_type:
                 return
@@ -308,7 +315,7 @@ def render_cash_flow_statement():
                 show_toast(f"该现金流类型下无明细凭证", "info")
                 return
             # 显示明细弹窗
-            with ui.dialog() as dlg, ui.card().classes("w-[600px]"):
+            with ui.dialog() as dlg, ui.card().classes("w-[600px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
                 ui.label(f"📋 现金流量明细 — {cf_type}").classes("text-base font-bold mb-2")
                 with ui.card_section().classes("max-h-[400px] overflow-y-auto"):
                     cols = [

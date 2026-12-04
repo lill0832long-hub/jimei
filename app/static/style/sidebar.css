@@ -10,17 +10,134 @@
    ============================================================ */
 
 .sidebar-contents {
+    width: 100%;
     display: contents;
 }
 
-/* ── 主容器（覆盖 NiceGUI ui.column 默认 gap 与 flex-start，自身不滚动） ── */
-.sidebar-wrapper {
-    display: flex;
-    flex-direction: column;
+/* 移动端/竖屏平板抽屉顶部品牌栏（桌面端隐藏，抽屉态由 responsive.css 显示） */
+.sidebar-drawer-header {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 12px 12px 16px;
+    border-bottom: 1px solid var(--sidebar-divider);
+    background: rgba(255, 255, 255, 0.72);
     flex-shrink: 0;
-    overflow: hidden;
+}
+.sidebar-drawer-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.sidebar-drawer-logo {
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+}
+.sidebar-drawer-title {
+    font-family: var(--font-display);
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--sidebar-logo-text);
+    white-space: nowrap;
+}
+.sidebar-drawer-ver {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: #C8102E;
+    background: rgba(200, 16, 46, 0.08);
+    border: 1px solid rgba(200, 16, 46, 0.22);
+    padding: 1px 6px;
+    border-radius: 6px;
+    flex-shrink: 0;
+}
+.sidebar-drawer-close {
+    width: var(--touch-target-min);
+    height: var(--touch-target-min);
+    min-width: var(--touch-target-min);
+    min-height: var(--touch-target-min);
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: #525E70;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background var(--transition-fast), color var(--transition-fast);
+}
+.sidebar-drawer-close:hover,
+.sidebar-drawer-close:active {
+    background: rgba(200, 16, 46, 0.08);
+    color: #C8102E;
 }
 
+/* 移动端抽屉底部账号与快捷操作区（桌面端隐藏，手机抽屉态展示） */
+.sidebar-drawer-account {
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    margin: 10px 8px 4px 8px;
+    padding: 10px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid var(--sidebar-divider);
+}
+.sidebar-drawer-user-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.sidebar-drawer-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #D21232 0%, #A60B24 100%);
+    color: #FFFFFF;
+    font-size: 13px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.sidebar-drawer-user-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.sidebar-drawer-user-name {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--c-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sidebar-drawer-user-role {
+    font-size: 11px;
+    color: var(--c-text-muted);
+}
+.sidebar-drawer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.sidebar-drawer-action-btn {
+    flex: 1 1 auto;
+    min-height: 40px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+/* ── 主容器（覆盖 NiceGUI ui.column 默认 gap 与 flex-start，自身不滚动） ── */
 .main-row .sidebar-nav {
     position: relative;
     width: var(--sidebar-width);
@@ -103,7 +220,6 @@ body.sidebar-resizing {
         0 2px 10px rgba(15, 23, 42, 0.08),
         0 1px 2px rgba(200, 16, 46, 0.08),
         inset 0 1px 0 #FFFFFF;
-    will-change: transform, height, opacity;
     transform-origin: center center;
     transition:
         transform 0.38s cubic-bezier(0.34, 1.48, 0.64, 1),
@@ -315,19 +431,36 @@ body.sidebar-resizing {
     color: #C8102E;
 }
 
-/* ── 4. 手风琴式子菜单（CSS Grid 0fr <-> 1fr 平滑过渡） ── */
+/* ── 4. 手风琴式子菜单（max-height 基线 + CSS Grid 0fr <-> 1fr 渐进增强） ── */
 .sidebar-group-body {
-    display: grid;
-    grid-template-rows: 0fr;
+    max-height: 0;
+    overflow: hidden;
     opacity: 0;
     transition:
-        grid-template-rows 0.28s var(--anim-smooth),
+        max-height 0.28s var(--anim-smooth),
         opacity 0.2s ease;
 }
 
 .sidebar-group-block.is-expanded > .sidebar-group-body {
-    grid-template-rows: 1fr;
+    max-height: 520px;
     opacity: 1;
+}
+
+@supports (grid-template-rows: 0fr) {
+    .sidebar-group-body {
+        display: grid;
+        grid-template-rows: 0fr;
+        max-height: none;
+        overflow: visible;
+        transition:
+            grid-template-rows 0.28s var(--anim-smooth),
+            opacity 0.2s ease;
+    }
+
+    .sidebar-group-block.is-expanded > .sidebar-group-body {
+        grid-template-rows: 1fr;
+        max-height: none;
+    }
 }
 
 .sidebar-group-body-inner {
@@ -480,9 +613,7 @@ body.sidebar-resizing {
     width: 100%;
     box-sizing: border-box;
     border-top: 1px solid var(--sidebar-divider);
-    background: rgba(232, 236, 242, 0.84);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: #E9EDF3;
     padding: 4px 8px;
     z-index: 3;
 }
@@ -606,6 +737,7 @@ body.sidebar-resizing {
 }
 
 .sidebar-nav.sidebar-collapsed .sidebar-group-body {
+    max-height: 0;
     grid-template-rows: 0fr;
     opacity: 0;
     pointer-events: none;
@@ -643,9 +775,7 @@ body.sidebar-resizing {
     max-width: 248px;
     padding: 6px;
     border-radius: 12px;
-    background: var(--sidebar-flyout-bg);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: #FFFFFF;
     border: 1px solid var(--sidebar-flyout-border);
     box-shadow: var(--sidebar-flyout-shadow);
     opacity: 0;

@@ -1,9 +1,17 @@
 """固定资产服务层 — 使用 Repository 模式"""
 import math
 from app.services._utils import run_async
+from app.services._cache import (
+    begin_cache_read,
+    get_ledger_cached,
+    run_async_write,
+    set_ledger_cached,
+)
+from app.repository import fixed_asset_repository as _fa_repo_mod
 from app.repository.fixed_asset_repository import FixedAssetRepository
 
 _fa_repo = FixedAssetRepository()
+_FA_MODS = (_fa_repo_mod,)
 _MAX_FA_AMOUNT_CENTS = 10**14  # 资产金额上限：1 万亿元（10^14 分，远低于 SQLite 64 位有符号整数上限）
 _MAX_USEFUL_LIFE_MONTHS = 12000  # 1000 年
 
@@ -37,8 +45,15 @@ class FixedAssetService:
 
     @staticmethod
     def get_all_dicts(ledger_id, status=None):
-        """按账套查询固定资产字典列表供前端表格渲染。"""
-        return run_async(_fa_repo.get_dicts_by_ledger(ledger_id, status=status))
+        """按账套查询固定资产字典列表供前端表格渲染（按账套隔离缓存）。"""
+        key = (status,)
+        hit, val = get_ledger_cached(ledger_id, "fa_dicts", key, repo_modules=_FA_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_fa_repo.get_dicts_by_ledger(ledger_id, status=status))
+        set_ledger_cached(ledger_id, "fa_dicts", key, res, repo_modules=_FA_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_by_id(asset_id):
@@ -47,13 +62,20 @@ class FixedAssetService:
 
     @staticmethod
     def get_summary(ledger_id, dimension="department"):
-        """按部门或类别等维度汇总固定资产原值、累计折旧与净值。"""
-        return run_async(_fa_repo.get_summary(ledger_id, dimension=dimension))
+        """按部门或类别等维度汇总固定资产原值、累计折旧与净值（按账套隔离缓存）。"""
+        key = (dimension,)
+        hit, val = get_ledger_cached(ledger_id, "fa_summary", key, repo_modules=_FA_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_fa_repo.get_summary(ledger_id, dimension=dimension))
+        set_ledger_cached(ledger_id, "fa_summary", key, res, repo_modules=_FA_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def create(ledger_id, asset_code, asset_name, original_value,
                useful_life_months, **kwargs):
-        """校验编码、原值与使用年限后登记新的固定资产卡片。"""
+        """校验编码、原值与使用年限后登记新的固定资产卡片并失效该账套缓存。"""
         code = str(asset_code or "").strip()
         name = str(asset_name or "").strip()
         if not code or not name:
@@ -77,26 +99,29 @@ class FixedAssetService:
         if not math.isfinite(residual_rate) or residual_rate < 0 or residual_rate >= 1:
             raise ValueError("残值率必须在 0 到 1 之间（不含 1）")
         kwargs["residual_rate"] = residual_rate
-        return run_async(_fa_repo.create(
-            ledger_id=ledger_id, asset_code=code,
-            asset_name=name, original_value=ov_cents,
-            useful_life_months=life, **kwargs,
-        ))
+        return run_async_write(
+            _fa_repo.create(
+                ledger_id=ledger_id, asset_code=code,
+                asset_name=name, original_value=ov_cents,
+                useful_life_months=life, **kwargs,
+            ),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def dispose(asset_id, dispose_type, proceeds=0):
-        """执行固定资产报废或出售处置并校验处置收入合法性。"""
+        """执行固定资产报废或出售处置并校验处置收入合法性，落库后失效缓存。"""
         proceeds_cents = _validate_cents_amount(0 if proceeds is None else proceeds, "处置收入", allow_zero=True)
-        return run_async(_fa_repo.dispose(asset_id, dispose_type, proceeds=proceeds_cents))
+        return run_async_write(_fa_repo.dispose(asset_id, dispose_type, proceeds=proceeds_cents), ledger_id=None)
 
     # ── 折旧计算（业务逻辑，保留在服务层） ──
 
     @staticmethod
     def calculate_depreciation(asset_id, year, month):
-        """计算单资产月折旧额"""
-        return run_async(_fa_repo.calculate_depreciation(asset_id, year, month))
+        """计算单资产月折旧额并失效缓存。"""
+        return run_async_write(_fa_repo.calculate_depreciation(asset_id, year, month), ledger_id=None)
 
     @staticmethod
     def batch_calculate_depreciation(ledger_id, year, month):
-        """批量计提折旧"""
-        return run_async(_fa_repo.batch_calculate_depreciation(ledger_id, year, month))
+        """批量计提折旧并精准失效该账套缓存。"""
+        return run_async_write(_fa_repo.batch_calculate_depreciation(ledger_id, year, month), ledger_id=ledger_id)

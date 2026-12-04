@@ -2,7 +2,15 @@
 from datetime import date
 from typing import Optional
 
+from app.repository import portal_repository as _portal_repo_mod
 from app.repository.portal_repository import PortalRepository
+from app.services._cache import (
+    begin_cache_read,
+    get_ledger_cached,
+    invalidate_ledger_cache,
+    run_async_write,
+    set_ledger_cached,
+)
 from app.services._utils import run_async
 from app.services.account_service import AccountService
 from app.services.arap_service import ArApService
@@ -16,6 +24,7 @@ from app.services.tax_service import TaxService
 from app.services.voucher_service import VoucherService
 
 _portal_repo = PortalRepository()
+_PORTAL_MODS = (_portal_repo_mod,)
 
 
 class PortalService:
@@ -25,8 +34,14 @@ class PortalService:
 
     @staticmethod
     def list_accounts(ledger_id: int) -> list[dict]:
-        """查询指定账套下已开通的全部外部客户门户账号列表。"""
-        return run_async(_portal_repo.list_portal_accounts(ledger_id))
+        """查询指定账套下已开通的全部外部客户门户账号列表（按账套严格隔离缓存）。"""
+        hit, val = get_ledger_cached(ledger_id, "portal_accounts", (), repo_modules=_PORTAL_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_portal_repo.list_portal_accounts(ledger_id))
+        set_ledger_cached(ledger_id, "portal_accounts", (), res, repo_modules=_PORTAL_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def create_account(
@@ -37,11 +52,11 @@ class PortalService:
         phone: str = "",
         counterparty_id: Optional[int] = None,
     ) -> dict:
-        """由内部会计为客户开通外部自助门户账号并绑定往来单位。"""
+        """由内部会计为客户开通外部自助门户账号并绑定往来单位，落库后失效对应账套及用户缓存。"""
         if not password or len(str(password)) < 6:
             raise ValueError("初始密码长度不能少于 6 位")
         pwd_hash = AuthService.hash_password(str(password))
-        return run_async(
+        return run_async_write(
             _portal_repo.create_portal_account(
                 ledger_id=ledger_id,
                 username=username,
@@ -49,13 +64,19 @@ class PortalService:
                 display_name=display_name,
                 phone=phone,
                 counterparty_id=counterparty_id,
-            )
+            ),
+            ledger_id=ledger_id,
+            invalidate_global=True,
         )
 
     @staticmethod
     def toggle_account(ledger_id: int, user_id: int, is_active: bool) -> dict:
-        """启用或停用指定外部客户门户账号并实时失效其认证缓存。"""
-        res = run_async(_portal_repo.toggle_portal_account(ledger_id, user_id, is_active))
+        """启用或停用指定外部客户门户账号并实时失效其认证与账套缓存。"""
+        res = run_async_write(
+            _portal_repo.toggle_portal_account(ledger_id, user_id, is_active),
+            ledger_id=ledger_id,
+            invalidate_global=True,
+        )
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
         return res
@@ -66,7 +87,11 @@ class PortalService:
         if not new_password or len(str(new_password)) < 6:
             raise ValueError("新密码长度不能少于 6 位")
         pwd_hash = AuthService.hash_password(str(new_password))
-        res = run_async(_portal_repo.reset_portal_password(ledger_id, user_id, pwd_hash))
+        res = run_async_write(
+            _portal_repo.reset_portal_password(ledger_id, user_id, pwd_hash),
+            ledger_id=ledger_id,
+            invalidate_global=True,
+        )
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
         return res
@@ -86,7 +111,7 @@ class PortalService:
         if not AuthService.verify_password(str(old_password), rec["password_hash"]):
             raise ValueError("当前原密码不正确")
         new_hash = AuthService.hash_password(str(new_password))
-        run_async(_portal_repo.update_user_password_hash(int(user_id), new_hash))
+        run_async_write(_portal_repo.update_user_password_hash(int(user_id), new_hash), ledger_id=None, invalidate_global=True)
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
         return {"id": rec["id"], "username": rec["username"], "changed": True}
@@ -103,9 +128,9 @@ class PortalService:
         uploaded_by: Optional[int] = None,
         counterparty_id: Optional[int] = None,
     ) -> dict:
-        """接收并校验客户上传的发票/回单二进制附件后登记票据记录。"""
+        """接收并校验客户上传的发票/回单二进制附件后登记票据记录并失效该账套缓存。"""
         stored = StorageService.save_upload(ledger_id, file_name, content)
-        return run_async(
+        return run_async_write(
             _portal_repo.submit_document(
                 ledger_id=ledger_id,
                 file_name=stored["file_name"],
@@ -116,7 +141,8 @@ class PortalService:
                 client_note=client_note,
                 uploaded_by=uploaded_by,
                 counterparty_id=counterparty_id,
-            )
+            ),
+            ledger_id=ledger_id,
         )
 
     @staticmethod
@@ -130,8 +156,8 @@ class PortalService:
         uploaded_by: Optional[int] = None,
         counterparty_id: Optional[int] = None,
     ) -> dict:
-        """仅提交外部已存票据的元数据记录（用于对象存储直传场景）。"""
-        return run_async(
+        """仅提交外部已存票据的元数据记录（用于对象存储直传场景）并失效该账套缓存。"""
+        return run_async_write(
             _portal_repo.submit_document(
                 ledger_id=ledger_id,
                 file_name=file_name,
@@ -142,7 +168,8 @@ class PortalService:
                 client_note=client_note,
                 uploaded_by=uploaded_by,
                 counterparty_id=counterparty_id,
-            )
+            ),
+            ledger_id=ledger_id,
         )
 
     @staticmethod
@@ -153,8 +180,13 @@ class PortalService:
         doc_category: Optional[str] = None,
         limit: int = 200,
     ) -> list[dict]:
-        """按往来单位、审核状态与票据类别分页查询客户上传票据。"""
-        return run_async(
+        """按往来单位、审核状态与票据类别分页查询客户上传票据（按账套与往来严格隔离缓存）。"""
+        key = (counterparty_id, review_status, doc_category, int(limit))
+        hit, val = get_ledger_cached(ledger_id, "portal_docs", key, repo_modules=_PORTAL_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(
             _portal_repo.list_documents(
                 ledger_id,
                 counterparty_id=counterparty_id,
@@ -163,6 +195,8 @@ class PortalService:
                 limit=limit,
             )
         )
+        set_ledger_cached(ledger_id, "portal_docs", key, res, repo_modules=_PORTAL_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_document(ledger_id: int, doc_id: int, counterparty_id: Optional[int] = None) -> Optional[dict]:
@@ -178,8 +212,8 @@ class PortalService:
         review_note: str = "",
         linked_voucher_no: Optional[str] = None,
     ) -> dict:
-        """由会计审核客户票据（标记已入账或退回补传并记录审核备注）。"""
-        return run_async(
+        """由会计审核客户票据（标记已入账或退回补传并记录审核备注），落库后精准失效该账套缓存。"""
+        return run_async_write(
             _portal_repo.review_document(
                 ledger_id=ledger_id,
                 doc_id=doc_id,
@@ -187,7 +221,8 @@ class PortalService:
                 reviewer_id=reviewer_id,
                 review_note=review_note,
                 linked_voucher_no=linked_voucher_no,
-            )
+            ),
+            ledger_id=ledger_id,
         )
 
     # ── 经营与纳税简报 / 往来概览 ──
@@ -199,11 +234,16 @@ class PortalService:
         year: Optional[int] = None,
         month: Optional[int] = None,
     ) -> dict:
-        """汇总客户工作台或企业老板视角的账单、票据与经营简报指标。"""
+        """汇总客户工作台或企业老板视角的账单、票据与经营简报指标（按账套与往来严格隔离缓存）。"""
         today = date.today()
         yr = int(year or today.year)
         mn = int(month or today.month)
-        return run_async(
+        key = (counterparty_id, yr, mn)
+        hit, val = get_ledger_cached(ledger_id, "portal_summary", key, repo_modules=_PORTAL_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(
             _portal_repo.get_summary_consolidated(
                 ledger_id=ledger_id,
                 counterparty_id=counterparty_id,
@@ -211,6 +251,8 @@ class PortalService:
                 month=mn,
             )
         )
+        set_ledger_cached(ledger_id, "portal_summary", key, res, repo_modules=_PORTAL_MODS, read_token=read_token)
+        return res
 
     # ── 在线账单与对账单签认 ──
 
@@ -221,8 +263,15 @@ class PortalService:
         bill_type: Optional[str] = None,
         status: Optional[str] = None,
     ) -> list[dict]:
-        """查询对当前客户门户可见的应收/应付账单列表。"""
-        return run_async(_portal_repo.list_portal_bills(ledger_id, counterparty_id, bill_type, status))
+        """查询对当前客户门户可见的应收/应付账单列表（按账套与往来严格隔离缓存）。"""
+        key = (counterparty_id, bill_type, status)
+        hit, val = get_ledger_cached(ledger_id, "portal_bills", key, repo_modules=_PORTAL_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_portal_repo.list_portal_bills(ledger_id, counterparty_id, bill_type, status))
+        set_ledger_cached(ledger_id, "portal_bills", key, res, repo_modules=_PORTAL_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def confirm_bill(
@@ -231,8 +280,11 @@ class PortalService:
         user_id: int,
         counterparty_id: Optional[int] = None,
     ) -> dict:
-        """由客户在门户中对单笔账单执行在线确认操作。"""
-        return run_async(_portal_repo.confirm_portal_bill(ledger_id, bill_id, user_id, counterparty_id))
+        """由客户在门户中对单笔账单执行在线确认操作并精准失效该账套缓存。"""
+        return run_async_write(
+            _portal_repo.confirm_portal_bill(ledger_id, bill_id, user_id, counterparty_id),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def get_statement(
@@ -246,8 +298,8 @@ class PortalService:
         stmt = ArApService.get_statement(
             ledger_id, counterparty_id, bill_type=bill_type, start_date=start_date, end_date=end_date
         )
-        stmt["confirmations"] = run_async(
-            _portal_repo.list_statement_confirmations(ledger_id, counterparty_id=counterparty_id, limit=20)
+        stmt["confirmations"] = PortalService.list_confirmations(
+            ledger_id, counterparty_id=counterparty_id, limit=20
         )
         return stmt
 
@@ -264,8 +316,8 @@ class PortalService:
         client_comment: str = "",
         create_ticket_on_dispute: bool = True,
     ) -> dict:
-        """提交客户对账单签认或异议反馈（异议时自动创建协同工单）。"""
-        return run_async(
+        """提交客户对账单签认或异议反馈（异议时自动创建协同工单并失效该账套缓存）。"""
+        return run_async_write(
             _portal_repo.confirm_statement(
                 ledger_id=ledger_id,
                 counterparty_id=counterparty_id,
@@ -277,7 +329,8 @@ class PortalService:
                 user_name=user_name,
                 client_comment=client_comment,
                 create_ticket_on_dispute=create_ticket_on_dispute,
-            )
+            ),
+            ledger_id=ledger_id,
         )
 
     @staticmethod
@@ -286,8 +339,15 @@ class PortalService:
         counterparty_id: Optional[int] = None,
         limit: int = 50,
     ) -> list[dict]:
-        """查询账套或指定客户的历史对账签认记录列表。"""
-        return run_async(_portal_repo.list_statement_confirmations(ledger_id, counterparty_id, limit))
+        """查询账套或指定客户的历史对账签认记录列表（按账套与往来严格隔离缓存）。"""
+        key = (counterparty_id, int(limit))
+        hit, val = get_ledger_cached(ledger_id, "portal_confirmations", key, repo_modules=_PORTAL_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_portal_repo.list_statement_confirmations(ledger_id, counterparty_id, limit))
+        set_ledger_cached(ledger_id, "portal_confirmations", key, res, repo_modules=_PORTAL_MODS, read_token=read_token)
+        return res
 
     # ── 工单沟通 ──
 
@@ -298,8 +358,15 @@ class PortalService:
         status: Optional[str] = None,
         limit: int = 100,
     ) -> list[dict]:
-        """按往来单位与工单状态查询客户与会计协同工单列表。"""
-        return run_async(_portal_repo.list_tickets(ledger_id, counterparty_id, status, limit))
+        """按往来单位与工单状态查询客户与会计协同工单列表（按账套与往来严格隔离缓存）。"""
+        key = (counterparty_id, status, int(limit))
+        hit, val = get_ledger_cached(ledger_id, "portal_tickets", key, repo_modules=_PORTAL_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_portal_repo.list_tickets(ledger_id, counterparty_id, status, limit))
+        set_ledger_cached(ledger_id, "portal_tickets", key, res, repo_modules=_PORTAL_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def create_ticket(
@@ -315,8 +382,8 @@ class PortalService:
         related_bill_id: Optional[int] = None,
         related_document_id: Optional[int] = None,
     ) -> dict:
-        """创建客户咨询、票据或对账异议协同工单并写入首条消息。"""
-        return run_async(
+        """创建客户咨询、票据或对账异议协同工单并写入首条消息，落库后失效该账套缓存。"""
+        return run_async_write(
             _portal_repo.create_ticket(
                 ledger_id=ledger_id,
                 title=title,
@@ -329,7 +396,8 @@ class PortalService:
                 priority=priority,
                 related_bill_id=related_bill_id,
                 related_document_id=related_document_id,
-            )
+            ),
+            ledger_id=ledger_id,
         )
 
     @staticmethod
@@ -340,6 +408,11 @@ class PortalService:
         viewer_role: Optional[str] = None,
     ) -> Optional[dict]:
         """查询工单详情及全部往来对话记录并同步清除对应方未读计数。"""
+        if viewer_role:
+            return run_async_write(
+                _portal_repo.get_ticket_detail(ledger_id, ticket_id, counterparty_id, viewer_role),
+                ledger_id=ledger_id,
+            )
         return run_async(
             _portal_repo.get_ticket_detail(ledger_id, ticket_id, counterparty_id, viewer_role)
         )
@@ -355,8 +428,8 @@ class PortalService:
         counterparty_id: Optional[int] = None,
         attachment_path: Optional[str] = None,
     ) -> dict:
-        """在指定协同工单下发送纯文本回复消息。"""
-        return run_async(
+        """在指定协同工单下发送纯文本回复消息并失效该账套缓存。"""
+        return run_async_write(
             _portal_repo.post_message(
                 ledger_id=ledger_id,
                 ticket_id=ticket_id,
@@ -366,7 +439,8 @@ class PortalService:
                 sender_role=sender_role,
                 counterparty_id=counterparty_id,
                 attachment_path=attachment_path,
-            )
+            ),
+            ledger_id=ledger_id,
         )
 
     @staticmethod
@@ -376,9 +450,10 @@ class PortalService:
         new_status: str,
         counterparty_id: Optional[int] = None,
     ) -> dict:
-        """更新协同工单流转状态（待受理/处理中/已解决/已关闭）。"""
-        return run_async(
-            _portal_repo.update_ticket_status(ledger_id, ticket_id, new_status, counterparty_id)
+        """更新协同工单流转状态（待受理/处理中/已解决/已关闭）并失效该账套缓存。"""
+        return run_async_write(
+            _portal_repo.update_ticket_status(ledger_id, ticket_id, new_status, counterparty_id),
+            ledger_id=ledger_id,
         )
 
     @staticmethod
@@ -393,7 +468,7 @@ class PortalService:
         file_name: Optional[str] = None,
         file_bytes: Optional[bytes] = None,
     ) -> dict:
-        """在协同工单中发送带安全校验附件文件的回复消息。"""
+        """在协同工单中发送带安全校验附件文件的回复消息并失效该账套缓存。"""
         att_path = None
         clean_body = (body or "").strip()
         if file_bytes is not None and file_name:
@@ -403,7 +478,7 @@ class PortalService:
                 clean_body = f"[附件] {stored['file_name']}"
         if not clean_body:
             raise ValueError("回复内容与附件不能同时为空")
-        res = run_async(
+        res = run_async_write(
             _portal_repo.post_message(
                 ledger_id=ledger_id,
                 ticket_id=ticket_id,
@@ -413,7 +488,8 @@ class PortalService:
                 sender_role=sender_role,
                 counterparty_id=counterparty_id,
                 attachment_path=att_path,
-            )
+            ),
+            ledger_id=ledger_id,
         )
         res["attachment_path"] = att_path or ""
         res["attachment_name"] = _portal_repo._display_attachment_name(att_path)
@@ -565,7 +641,11 @@ class PortalService:
 
     @staticmethod
     def get_accountant_notifications(ledger_id: int) -> dict:
-        """聚合会计顶部通知中心的待审票据、未读工单、注册待审与逾期催收提醒。"""
+        """聚合会计顶部通知中心的待审票据、未读工单、注册待审与逾期催收提醒（按账套隔离缓存）。"""
+        hit, val = get_ledger_cached(ledger_id, "accountant_notifs", (), repo_modules=_PORTAL_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
         snap = run_async(_portal_repo.get_notification_snapshot(ledger_id))
         over_credit_cnt = int(snap.get("over_credit_count") or 0)
 
@@ -634,7 +714,7 @@ class PortalService:
             + snap.get("pending_registrations_count", 0)
             + over_credit_cnt
         )
-        return {
+        result = {
             "total_badge": total_badge,
             "counts": {
                 **snap,
@@ -642,6 +722,8 @@ class PortalService:
             },
             "items": items,
         }
+        set_ledger_cached(ledger_id, "accountant_notifs", (), result, repo_modules=_PORTAL_MODS, read_token=read_token)
+        return result
 
     @staticmethod
     def send_dunning_reminder(

@@ -1,4 +1,4 @@
-"""Repository layer — replaces raw SQL in database/ with SQLAlchemy ORM."""
+"""数据访问仓储层 — 使用 SQLAlchemy 异步 ORM 替代 database/ 原始 SQL 查询。"""
 from .base import BaseRepository
 from .ledger_repository import LedgerRepository
 from .voucher_repository import VoucherRepository

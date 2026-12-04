@@ -68,6 +68,38 @@
     border: 1px solid var(--c-border-light, #e8e8e8);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
     overflow: hidden;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    contain: layout style;
+}
+
+/* ===== 宽数字表格横向平滑滚动容器 ===== */
+.report-table-scroll {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    contain: layout style;
+}
+.report-card .q-table__container,
+.mobile-scroll-table .q-table__container {
+    max-width: 100%;
+}
+.report-card .q-table__middle,
+.mobile-scroll-table .q-table__middle {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+.tb-table--wide {
+    min-width: 520px;
+}
+.report-toolbar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    width: 100%;
 }
 
 .report-card + .report-card {
@@ -105,7 +137,9 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-shrink: 0;
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    max-width: 100%;
 }
 
 /* ===== 分类区块 ===== */
@@ -152,8 +186,10 @@
     background: var(--c-bg-muted, #f8f9fa);
     border-top: 1px solid var(--c-border-light, #e8e8e8);
     font-size: 13px;
-    gap: 12px;
-    flex-wrap: nowrap;
+    gap: 8px 12px;
+    flex-wrap: wrap;
+    width: 100%;
+    box-sizing: border-box;
 }
 
 .report-footer__status {
@@ -165,7 +201,13 @@
 
 .report-footer__status--ok { color: var(--c-success, #0F766E); }
 .report-footer__status--error { color: var(--c-danger, #C8102E); }
-.report-footer__detail { color: var(--c-text-muted, #888); font-size: 12px; }
+.report-footer__detail {
+    color: var(--c-text-muted, #888);
+    font-size: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+}
 
 /* ===== 导航按钮组 ===== */
 .report-nav {
@@ -269,13 +311,36 @@
     color: var(--c-text-primary);
 }
 
-/* ===== 试算平衡双栏网格与紧凑表格 ===== */
+/* ===== 试算平衡双栏网格与紧凑表格（含 Flexbox 兜底） ===== */
 .tb-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
     width: 100%;
-    align-items: start;
+    align-items: flex-start;
+    box-sizing: border-box;
+}
+.tb-grid > * {
+    flex: 0 0 calc(50% - 8px);
+    width: calc(50% - 8px);
+    max-width: calc(50% - 8px);
+    margin-bottom: 16px;
+    min-width: 0;
+    box-sizing: border-box;
+}
+@supports (display: grid) {
+    .tb-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+        align-items: start;
+    }
+    .tb-grid > * {
+        flex: none;
+        width: auto;
+        max-width: 100%;
+        margin-bottom: 0;
+    }
 }
 
 .tb-grid-card {
@@ -288,12 +353,15 @@
     flex-direction: column !important;
     width: 100%;
     min-width: 0;
+    contain: layout style;
 }
 
 .tb-grid-card__header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 10px;
     width: 100%;
     padding: 12px 16px;
     background: #EEF1F6 !important;
@@ -328,6 +396,7 @@
     max-height: 420px;
     overflow-y: auto;
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
 }
 
 .tb-compact-table {
@@ -410,6 +479,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
     width: 100%;
     padding: 14px 20px;
     background: #EEF1F6 !important;
@@ -419,25 +490,49 @@
     border-radius: 12px;
     box-shadow: var(--shadow-sm);
     margin-top: 14px;
+    box-sizing: border-box;
 }
 
-/* ===== 资产负债表左右分栏布局 ===== */
+/* ===== 资产负债表左右分栏布局（≤900px/1024px 自动单栏堆叠，含 Flexbox 兜底） ===== */
 .bs-layout {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
     width: 100%;
+    box-sizing: border-box;
 }
 
 .bs-left {
+    flex: 0 0 calc(50% - 8px);
+    width: calc(50% - 8px);
+    max-width: calc(50% - 8px);
     min-width: 0;
+    box-sizing: border-box;
 }
 
 .bs-right {
     display: flex;
     flex-direction: column;
     gap: 16px;
+    flex: 0 0 calc(50% - 8px);
+    width: calc(50% - 8px);
+    max-width: calc(50% - 8px);
     min-width: 0;
+    box-sizing: border-box;
+}
+
+@supports (display: grid) {
+    .bs-layout {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+    }
+    .bs-left,
+    .bs-right {
+        flex: none;
+        width: auto;
+        max-width: 100%;
+    }
 }
 
 /* ===== 响应式适配 ===== */
@@ -445,17 +540,72 @@
     .tb-grid {
         grid-template-columns: 1fr;
     }
+    .tb-grid > * {
+        flex: 0 0 100%;
+        width: 100%;
+        max-width: 100%;
+    }
 }
 
 @media (max-width: 1024px) {
     .bs-layout {
         grid-template-columns: 1fr;
     }
+    .bs-left,
+    .bs-right {
+        flex: 0 0 100%;
+        width: 100%;
+        max-width: 100%;
+    }
+    .bs-left {
+        margin-bottom: 16px;
+    }
+    @supports (display: grid) {
+        .bs-left {
+            margin-bottom: 0;
+        }
+    }
+    .gl-fixed-table .q-table__middle {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    .gl-fixed-table table.q-table {
+        min-width: 820px;
+    }
+}
+
+@media (max-width: 1199px) {
+    .report-header__actions .q-btn,
+    .report-toolbar-row .q-btn,
+    .report-nav .q-btn {
+        min-height: 44px;
+        min-width: 44px;
+        touch-action: manipulation;
+    }
+    .report-header__actions .q-btn-toggle .q-btn,
+    .report-toolbar-row .q-btn-toggle .q-btn {
+        min-width: 52px;
+        min-height: 44px;
+        padding-left: 12px;
+        padding-right: 12px;
+        touch-action: manipulation;
+    }
+}
+
+@media (max-width: 900px) {
+    .report-toolbar-sep {
+        display: none;
+    }
 }
 
 @media (max-width: 768px) {
-    .report-header { padding: 12px 16px; }
-    .report-footer { padding: 8px 16px; flex-direction: column; align-items: flex-start; }
-    .tb-table { font-size: 12px; }
+    .report-header { padding: 12px 14px; }
+    .report-header__actions { width: 100%; }
+    .report-footer { padding: 10px 14px; flex-direction: column; align-items: flex-start; }
+    .report-nav { padding: 10px 14px; flex-wrap: wrap; }
+    .period-status-banner { margin: 0 12px 12px; padding: 10px 14px; font-size: 13px; }
+    .tb-table { font-size: 12px; min-width: 340px; }
     .tb-table thead th, .tb-table tbody td { padding: 6px 8px; }
+    .tb-compact-table { min-width: 460px; }
+    .tb-total-row { padding: 12px 14px; font-size: 12.5px; }
 }

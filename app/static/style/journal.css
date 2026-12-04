@@ -2,12 +2,6 @@
    Journal — 凭证/记账页面专用样式
    ============================================================ */
 
-/* 凭证编号等宽显示 */
-.voucher-number {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-}
-
 /* ============================================================
    Voucher Form — 记账凭证表格（冷白纸质账页 × 银灰精线 × 正红印签）
    ============================================================ */
@@ -196,6 +190,56 @@
 .vcdialog {
     width: 960px !important;
     max-width: 95vw !important;
+    max-height: 92vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+/* ── 分录明细横向平滑滚动容器 ── */
+.vc-table-scroll {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    contain: layout style;
+}
+
+/* ── 凭证列表 / 详情双栏布局（平板竖屏与手机自动堆叠） ── */
+.journal-split-row {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 16px;
+    width: 100%;
+    min-width: 0;
+}
+.journal-list-col {
+    flex: 1.65 1 0%;
+    min-width: 0;
+}
+.journal-detail-col {
+    flex: 1 1 0%;
+    min-width: 0;
+}
+.journal-split-row .q-table__container {
+    max-width: 100%;
+}
+.journal-split-row .q-table__middle {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+.journal-filter-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+}
+.vc-top-bar,
+.vc-bottom-actions,
+.vc-detail-actions {
+    flex-wrap: wrap;
+    gap: 8px;
 }
 
 /* ── 凭证头部 ── */
@@ -269,19 +313,6 @@
 /* ============================================================
    Voucher Form — 页面级元素（非表格部分）
    ============================================================ */
-
-/* ── 页面标题 ── */
-.vc-page-title {
-    color: var(--c-text-primary) !important;
-}
-
-/* ── 凭证号 badge ── */
-.vc-vno-badge {
-    background: var(--c-primary-light) !important;
-    color: var(--c-primary) !important;
-    border: 1px solid rgba(200, 16, 46, 0.24);
-    font-family: var(--font-mono) !important;
-}
 
 /* ── 凭证号（对话框版）── */
 .vc-vno-text {
@@ -381,8 +412,43 @@
     }
 }
 
-/* ── 中屏 768-1023px：头部字段自动换行 ── */
-@media (max-width: 1023px) {
+/* ── 平板横屏与以下 ≤1199px：触控按钮热区 ≥44px + 关闭展开动画减轻重排 ── */
+@media (max-width: 1199px), (hover: none) {
+    .voucher-detail-panel {
+        animation: none;
+        contain: layout style;
+    }
+    .vctd-inp,
+    .vctd-sel,
+    .vctd-del-btn,
+    .journal-filter-chips .q-chip {
+        touch-action: manipulation;
+    }
+}
+@media (max-width: 1199px) {
+    .vc-bottom-actions .q-btn,
+    .vcsection-save .q-btn,
+    .vcsection-footer .q-btn,
+    .vc-detail-actions .q-btn {
+        min-height: 44px;
+        min-width: 44px;
+        touch-action: manipulation;
+    }
+}
+
+/* ── 中屏 ≤1024px（平板竖屏 683×910 / 768×1024 及横屏 910×683）：双栏堆叠 + 头部换行 ── */
+@media (max-width: 1024px) {
+    .journal-split-row {
+        flex-direction: column;
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+    .journal-list-col,
+    .journal-detail-col {
+        width: 100%;
+        flex: 0 0 100%;
+        max-width: 100%;
+    }
     .vcheader .nicegui-row {
         flex-wrap: wrap;
         gap: 8px !important;
@@ -395,51 +461,58 @@
     .vcsection-meta .nicegui-row {
         flex-wrap: wrap;
     }
+    .vcsection-tpl {
+        flex-wrap: wrap;
+    }
     .vcsummary-inp {
         min-width: 100% !important;
     }
-    .vcsection-footer .gap-8 {
+    .vcsection-footer {
         flex-wrap: wrap;
-        gap: 12px !important;
+        gap: 8px;
+    }
+    .vcsection-footer .nicegui-row {
+        flex-wrap: wrap;
+    }
+    .vc-table-scroll .vctable {
+        min-width: 680px;
     }
 }
 
-/* ── 小屏 ≤768px：堆叠布局 + 表格横滚 ── */
+/* ── 小屏 ≤768px：手机堆叠布局 + 触控友好热区 + 分录表平滑横滑 ── */
 @media (max-width: 768px) {
-    /* 表单卡片全宽无圆角 */
-    .vctable {
-        font-size: 12px;
-        display: block;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-    }
-    .vctable thead,
-    .vctable tbody,
-    .vctable tfoot,
-    .vctable tr,
-    .vctable th,
-    .vctable td {
-        display: revert;
+    .vc-table-scroll .vctable {
+        font-size: 13px;
+        min-width: 660px;
+        border-radius: 6px;
     }
     .vcth {
-        padding: 6px 3px;
-        font-size: 11px;
+        padding: 8px 6px;
+        font-size: 12px;
         white-space: nowrap;
     }
     .vctd {
-        padding: 2px 2px;
+        padding: 4px 4px;
     }
     .vctd-inp,
     .vctd-sel {
-        padding: 3px 3px !important;
-        font-size: 12px !important;
+        padding: 6px 6px !important;
+        font-size: 14px !important;
+        min-height: 40px;
     }
     .vcth-seq,
+    .vctd-seq {
+        width: 38px !important;
+        min-width: 38px !important;
+    }
     .vcth-op,
-    .vctd-seq,
     .vctd-op {
-        width: 32px !important;
-        min-width: 32px !important;
+        width: 44px;
+        min-width: 44px;
+    }
+    .vctd-op .vctd-del-btn {
+        width: 36px;
+        height: 36px;
     }
 
     /* 头部堆叠 */
@@ -456,10 +529,10 @@
         letter-spacing: 4px !important;
     }
     .vctype-sel {
-        width: 60px !important;
+        width: 76px !important;
     }
     .vcdate-inp {
-        width: 130px !important;
+        width: 150px !important;
     }
 
     /* 摘要区堆叠 */
@@ -473,13 +546,38 @@
         min-width: 0 !important;
     }
 
-    /* 签章区堆叠 */
-    .vcsection-footer {
+    /* 模板区与签章区堆叠 */
+    .vcsection-tpl {
         padding: 8px 12px;
     }
-    .vcsection-footer .gap-8 {
-        flex-direction: column !important;
-        gap: 4px !important;
+    .vc-tpl-select {
+        flex: 1 1 160px;
+        min-width: 140px;
+    }
+    .vcsection-footer {
+        padding: 10px 12px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+    .vcsection-save {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 10px 12px;
+    }
+
+    /* 触控热区 ≥44px */
+    .vc-bottom-actions .q-btn,
+    .vcsection-save .q-btn,
+    .vcsection-footer .q-btn,
+    .vc-detail-actions .q-btn {
+        min-height: 44px;
+    }
+    .journal-filter-chips .q-chip {
+        min-height: 36px;
     }
 
     /* 底部操作栏堆叠 */
@@ -490,32 +588,17 @@
     }
     .nicegui-row.w-full.items-center.justify-between.mt-3 .gap-3 {
         justify-content: stretch !important;
+        flex-wrap: wrap;
     }
     .nicegui-row.w-full.items-center.justify-between.mt-3 .gap-3 .q-btn {
-        flex: 1;
+        flex: 1 1 auto;
     }
 }
 
 /* ── 超小屏 ≤480px ── */
 @media (max-width: 480px) {
-    .vctable {
-        font-size: 11px;
-    }
-    .vcth {
-        padding: 4px 2px;
-        font-size: 10px;
-    }
-    .vctd-inp,
-    .vctd-sel {
-        font-size: 11px !important;
-        padding: 2px !important;
-    }
     .vc-doc-title {
         font-size: 16px !important;
         letter-spacing: 2px !important;
-    }
-    .vc-vno-badge {
-        font-size: 11px !important;
-        padding: 2px 6px !important;
     }
 }

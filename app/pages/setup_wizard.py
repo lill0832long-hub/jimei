@@ -1,8 +1,7 @@
 from datetime import datetime
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main
+from app.components.ui_helpers import show_toast, refresh_main
 from app.services import LedgerService, AccountService, AuthService
 
 
@@ -42,12 +41,14 @@ def render_setup_wizard():
     content_ref = [None]
 
     def _refresh_wizard():
+        """清空并重新渲染初始化向导当前步骤内容区。"""
         if content_ref[0] is None:
             return
         content_ref[0].clear()
         _render_step_content()
 
     def _render_step_content():
+        """按当前步骤索引渲染初始化向导各阶段配置界面。"""
         step = wizard_state["step"]
 
         if step == 0:
@@ -108,6 +109,7 @@ def render_setup_wizard():
                         ).props("outlined").classes("w-32")
 
                     def _next_step_1():
+                        """校验第一步账套基本信息并进入下一步向导。"""
                         if not name_input.value or not name_input.value.strip():
                             show_toast("请输入账套名称", "warning")
                             return
@@ -186,6 +188,7 @@ def render_setup_wizard():
                                 })
 
                     def _recalc_balance():
+                        """实时汇总初始化期初余额表中所有借方与贷方合计金额。"""
                         td = sum(r["debit_input"].value or 0 for r in balance_rows)
                         tc = sum(r["credit_input"].value or 0 for r in balance_rows)
                         return td, tc
@@ -202,6 +205,7 @@ def render_setup_wizard():
                             ui.label(f"❌ 差额：¥{diff:,.2f}").classes("text-sm font-semibold").style("color:var(--c-danger);")
 
                     def _next_step_3():
+                        """暂存录入的期初余额明细并进入最后确认步骤。"""
                         for r in balance_rows:
                             dr = r["debit_input"].value or 0
                             cr = r["credit_input"].value or 0
@@ -235,10 +239,12 @@ def render_setup_wizard():
                     ui.button("进入系统", color="primary", on_click=_finish_wizard).props("rounded").classes("mt-6 px-8").style("height:44px; font-size:16px;")
 
     def _go_step(n):
+        """跳转到初始化向导指定步骤并重绘界面。"""
         wizard_state["step"] = n
         _refresh_wizard()
 
     def _import_accounts(accounts):
+        """校验全局管理员权限并批量导入标准行业会计科目模板。"""
         if _require_wizard_admin() is None:
             show_toast("⛔ 仅全局管理员可执行账套初始化与公共科目导入", "error")
             return
@@ -259,6 +265,7 @@ def render_setup_wizard():
             show_toast(f"❌ 导入失败：{e}", "error")
 
     def _finish_wizard():
+        """校验权限并执行账套创建、科目配置与期初余额落库完成初始化。"""
         if _require_wizard_admin() is None:
             show_toast("⛔ 仅全局管理员可完成账套初始化", "error")
             return

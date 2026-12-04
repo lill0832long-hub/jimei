@@ -1,26 +1,6 @@
 /* ============================================================
-   Components — SectionHeader、动画 & 微交互
+   Components — 动画、微交互与统一业务网格体系
    ============================================================ */
-
-/* ===== SectionHeader — 分组标题栏 ===== */
-.section-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 0;
-}
-.section-header-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--c-text-primary);
-}
-.section-header-icon {
-    font-size: 16px;
-    color: var(--c-primary);
-}
 
 /* ===== 页面淡入 ===== */
 @keyframes fadeIn {
@@ -56,15 +36,6 @@
 @keyframes notifIn {
     from { opacity: 0; transform: translateX(40px); }
     to   { opacity: 1; transform: translateX(0); }
-}
-
-/* ===== 数值变化闪烁 ===== */
-@keyframes numFlash {
-    0%   { color: var(--c-primary); }
-    100% { color: inherit; }
-}
-.num-flash {
-    animation: numFlash 1s ease-out;
 }
 
 /* ===== Tab 切换过渡 ===== */
@@ -194,4 +165,32 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* 布局隔离，减少滚动与局部更新重排波及范围 */
+.panel-grid-2 > .q-card,
+.panel-grid-3 > .q-card,
+.panel-grid-4 > .q-card,
+.panel-split-1-2 > .q-card,
+.panel-split-2-1 > .q-card,
+.kpi-grid-3 > .q-card,
+.kpi-grid-4 > .q-card,
+.kpi-grid-5 > .q-card,
+.asset-card-grid > .q-card {
+    contain: layout style;
+}
+
+/* 低算力平板与手机端关闭全站卡片/切页挂载动画，消除 GPU 图层抖动与 300ms 点击延迟 */
+@media (max-width: 1199px), (hover: none) {
+    .main-content-area > *,
+    .q-card,
+    .q-dialog .q-card,
+    .q-tab-panel {
+        animation: none;
+    }
+    .q-btn,
+    .q-tab,
+    .q-chip {
+        touch-action: manipulation;
+    }
 }

@@ -1,14 +1,20 @@
 """工资仓库：员工、月度记录和部门统计。"""
 from sqlalchemy import case, func, select
 
-from app.models.base import get_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from app.models.payroll import Employee, PayrollRecord
 
 
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
+
+
 class PayrollRepository:
+    """员工档案与月度工资发放明细数据访问仓储。"""
     async def get_employees(self, ledger_id: int, active_only: bool = True):
         """按账套查询员工档案列表（支持仅返回在职员工）。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Employee).where(Employee.ledger_id == ledger_id)
             if active_only:
                 stmt = stmt.where(Employee.status == "active")
@@ -70,7 +76,7 @@ class PayrollRepository:
         end_period: str,
     ) -> list:
         """按期间区间统计各部门应发、实发与企业承担成本汇总。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             department = func.coalesce(func.nullif(Employee.department, ""), "未分配部门")
             stmt = (
                 select(
@@ -108,7 +114,7 @@ class PayrollRepository:
 
     async def get_periods(self, ledger_id: int) -> list:
         """查询账套下已存在工资记录的全部 YYYYMM 期间列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = (
                 select(PayrollRecord.period)
                 .where(PayrollRecord.ledger_id == ledger_id)

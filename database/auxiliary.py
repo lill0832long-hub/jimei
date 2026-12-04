@@ -1,4 +1,4 @@
-"""Database module: auxiliary domain"""
+"""底层数据库模块：辅助核算分类与明细查询域。"""
 
 from .connection import get_conn, release_conn, transaction, DB_PATH, clear_query_cache
 

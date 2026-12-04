@@ -6,9 +6,10 @@ def resolve_commercial_safe_cjk_font() -> str:
     """注册并返回可安全商用的开源中文字体名称。
 
     查找顺序（仅允许开源免费可商用字库，严禁加载 Windows 专有商业字体）：
-    1. 仓库内置 `app/static/fonts/LXGWNeoXiHeiPlus.ttf`（霞鹜新晰黑 Plus v1.309，
+    1. 仓库后端私有字体目录 `app/assets/fonts/LXGWNeoXiHeiPlus.ttf`（霞鹜新晰黑 Plus v1.309，
        IPA Font License v1.0，免费可商用，总计 33,520 个 Unicode 映射（其中 31,765 个位于 BMP 平面 U+0000–U+FFFF），
-       支持 ReportLab 子集嵌入，彻底消除 `STSong-Light` 遭遇扩展字后截断后续文本的缺陷；授权全文见 `app/static/fonts/licenses/`）；
+       支持 ReportLab 子集嵌入，彻底消除 `STSong-Light` 遭遇扩展字后截断后续文本的缺陷；
+       物理隔离于 `app/static/` 之外避免暴露给前端，授权全文见 `app/assets/fonts/licenses/`）；
     2. 宿主机已安装的开源 CJK 字体（Noto Sans SC / Source Han Sans SC / WenQuanYi）；
     3. 兜底回退至 ReportLab 内置非嵌入 CID 字体 `STSong-Light`（不打包商业字库字节流）。
 
@@ -21,7 +22,7 @@ def resolve_commercial_safe_cjk_font() -> str:
 
     project_fonts = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "static",
+        "assets",
         "fonts",
     )
     font_candidates = [

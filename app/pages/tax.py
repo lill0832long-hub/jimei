@@ -3,7 +3,7 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.components.ui_components import SectionHeader
-from app.services import TaxService, AccountService, LedgerService
+from app.services import TaxService, LedgerService
 
 
 def render_tax():
@@ -25,11 +25,11 @@ def render_tax():
                 SectionHeader("纳税人信息", icon="receipt", action=lambda: _save_tax_config(lid, tp_type.value, tp_rate.value), action_icon="保存")
             with ui.card_section().classes("py-2 px-3"):
                 config = TaxService.get_config(lid)
-                with ui.row().classes("gap-3"):
+                with ui.row().classes("gap-3 flex-wrap"):
                     tp_type = ui.select(
                         options={"general": "一般纳税人", "small": "小规模纳税人"},
                         label="纳税人类型", value=config.get("taxpayer_type","general") if config else "general"
-                    ).props("outlined dense").classes("w-48")
+                    ).props("outlined dense").classes("w-48 max-w-full")
                     tp_rate = ui.number(
                         label="默认税率 (0-1)", value=config.get("default_tax_rate", 0.13) if config else 0.13,
                         min=0, max=1, format="%.2f", step=0.01
@@ -92,15 +92,22 @@ def render_tax():
         with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
             ui.label("📋 税额明细").classes("text-sm font-semibold")
 
-        with ui.tabs().classes("w-full") as tabs:
+        from app.pages.hubs import bind_lazy_tab_panels
+
+        with ui.tabs(value="进项税额明细").props("inline-label outside-arrows mobile-arrows align=left").classes("w-full") as tabs:
             ui.tab("进项税额明细")
             ui.tab("销项税额明细")
 
-        with ui.tab_panels(tabs, value="进项税额明细").classes("w-full"):
-            with ui.tab_panel("进项税额明细"):
-                _render_tax_detail(lid, year, month, "input")
-            with ui.tab_panel("销项税额明细"):
-                _render_tax_detail(lid, year, month, "output")
+        bind_lazy_tab_panels(
+            tabs,
+            "进项税额明细",
+            {
+                "进项税额明细": lambda: _render_tax_detail(lid, year, month, "input"),
+                "销项税额明细": lambda: _render_tax_detail(lid, year, month, "output"),
+            },
+            panels_classes="w-full",
+            panel_classes="",
+        )
 
 
 def _render_tax_detail(ledger_id: int, year: int, month: int, tax_type: str):
@@ -135,6 +142,7 @@ def _render_tax_detail(ledger_id: int, year: int, month: int, tax_type: str):
 
 
 def _save_tax_config(ledger_id, taxpayer_type, default_rate):
+    """保存当前账套的纳税人身份与默认增值税率配置。"""
     try:
         TaxService.set_config(ledger_id, taxpayer_type, float(default_rate if default_rate is not None else 0.13))
         show_toast("✅ 增值税配置已保存", "success")
@@ -146,7 +154,7 @@ def _save_tax_config(ledger_id, taxpayer_type, default_rate):
 def _show_add_rate_dialog(ledger_id):
     """添加税率对话框"""
     d = ui.dialog()
-    with d, ui.card().classes("w-96"):
+    with d, ui.card().classes("w-96 max-w-[95vw]"):
         with ui.card_section():
             ui.label("➕ 添加税率").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2"):
@@ -161,6 +169,7 @@ def _show_add_rate_dialog(ledger_id):
 
 
 def _do_add_rate(d, ledger_id, name, rate, desc):
+    """校验并新增自定义增值税率条目。"""
     if not name:
         show_toast("请输入税率名称", "warning")
         return

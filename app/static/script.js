@@ -23,10 +23,16 @@
     var LS_OPEN_GROUP = 'nivo_sidebar_open_group';
     var LS_ORDER      = 'nivo_sidebar_order_v1';
 
-    var DEFAULT_WIDTH   = 224;
-    var MIN_WIDTH       = 180;
-    var MAX_WIDTH       = 340;
-    var COLLAPSED_WIDTH = 64;
+    var DEFAULT_WIDTH        = 224;
+    var TABLET_SIDEBAR_WIDTH = 192;
+    var MIN_WIDTH            = 180;
+    var MAX_WIDTH            = 340;
+    var COLLAPSED_WIDTH      = 64;
+
+    // ── 移动端 / 平板端响应式断点常量 ──
+    var BP_MOBILE_MAX          = 767;
+    var BP_TABLET_PORTRAIT_MAX = 900;
+    var BP_TABLET_LANDSCAPE_MAX = 1199;
 
     var _lastCapsuleTop = null;
     var _stretchTimer = null;
@@ -36,33 +42,216 @@
     var _dragState = null;
     var _lastDragEndAt = 0;
     var _defaultOrder = null;
+    var _lastViewportMode = null;
+    var _lastDrawerOpenAt = 0;
+    var _clientNavSeq = 0;
+    var _inflightClientNavSeq = 0;
+    var _inflightClientNavAt = 0;
+    var _pendingNavSeqBeforeDrawer = 0;
+    var _resizeTimer = null;
+
+    // 标记前端触发的新一轮 SPA 导航序号，用于防抽屉竞态误关
+    function _markClientNavStart() {
+        _clientNavSeq += 1;
+        _inflightClientNavSeq = _clientNavSeq;
+        _inflightClientNavAt = Date.now();
+        _lastDrawerOpenAt = 0;
+        _pendingNavSeqBeforeDrawer = 0;
+    }
+    var _chartResizeTimer = null;
+    var _chartResizeSettleTimer = null;
 
     // 悬浮二级菜单 & 折叠态工具提示状态
     var _flyoutEl = null;
     var _flyoutHideTimer = null;
-    var _flyoutGroupKey = null;
     var _tooltipEl = null;
 
+    // 根据当前视口宽度判定响应式断点模式（mobile / tablet-portrait / tablet-landscape / desktop）
+    function _getViewportMode() {
+        var w = window.innerWidth || document.documentElement.clientWidth || 1280;
+        if (w <= BP_MOBILE_MAX) return 'mobile';
+        if (w <= BP_TABLET_PORTRAIT_MAX) return 'tablet-portrait';
+        if (w <= BP_TABLET_LANDSCAPE_MAX) return 'tablet-landscape';
+        return 'desktop';
+    }
+
+    // 判断当前视口是否处于侧边抽屉模式（≤900px 手机端与竖屏平板）
+    function _isDrawerMode() {
+        var w = window.innerWidth || document.documentElement.clientWidth || 1280;
+        return w <= BP_TABLET_PORTRAIT_MAX;
+    }
+
+    // 检测当前设备是否为粗指针触控屏，用于跳过桌面悬停/拖拽/光斑监听
+    function _isCoarsePointer() {
+        if (!window.matchMedia) return false;
+        return window.matchMedia('(hover: none)').matches || window.matchMedia('(pointer: coarse)').matches;
+    }
+
+    // 同步 body 上的 vp-* 响应式断点类名
+    function _syncViewportClasses() {
+        var mode = _getViewportMode();
+        if (document.body && _lastViewportMode !== mode) {
+            document.body.classList.remove('vp-mobile', 'vp-tablet-portrait', 'vp-tablet-landscape', 'vp-desktop');
+            document.body.classList.add('vp-' + mode);
+        }
+        return mode;
+    }
+
+    // 获取移动端/竖屏平板侧边抽屉 DOM 元素
+    function _getDrawer() {
+        return document.getElementById('drawerSidebar') || document.querySelector('.drawer-sidebar') || _getSidebar();
+    }
+
+    // 获取移动端抽屉半透明遮罩层 DOM 元素
+    function _getOverlay() {
+        return document.getElementById('drawerOverlay') || document.querySelector('.drawer-overlay');
+    }
+
+    // 同步手机端底部快捷导航栏的选中高亮态与无障碍当前页标记
+    function _syncBottomNavActive(pageKey) {
+        if (!pageKey) return;
+        var items = document.querySelectorAll('#bottomNav .bottom-nav-item, .bottom-nav .bottom-nav-item');
+        for (var i = 0; i < items.length; i++) {
+            var item = items[i];
+            var isMatch = item.getAttribute('data-page') === pageKey;
+            item.classList.toggle('active', isMatch);
+            if (isMatch) {
+                item.setAttribute('aria-current', 'page');
+            } else {
+                item.removeAttribute('aria-current');
+            }
+        }
+    }
+
+    var _chartResizeRaf = null;
+
+    // 合并单帧触发页面内所有可见 ECharts 图表实例自适应重绘（按尺寸缓存跳过无变化图表）
+    function _resizeAllCharts(force) {
+        if (_chartResizeRaf && window.cancelAnimationFrame) {
+            window.cancelAnimationFrame(_chartResizeRaf);
+            _chartResizeRaf = null;
+        }
+        var run = function() {
+            _chartResizeRaf = null;
+            var nodes = document.querySelectorAll('[_echarts_instance_]');
+            for (var i = 0; i < nodes.length; i++) {
+                var el = nodes[i];
+                if (!el || el.offsetParent === null) continue;
+                var curW = el.clientWidth || 0;
+                var curH = el.clientHeight || 0;
+                if (!force && curW > 0 && curH > 0 && el.__nivoW === curW && el.__nivoH === curH) {
+                    continue;
+                }
+                el.__nivoW = curW;
+                el.__nivoH = curH;
+                var resized = false;
+                try {
+                    if (typeof window.getElement === 'function' && el.id) {
+                        var comp = window.getElement(el);
+                        if (comp && comp.chart && typeof comp.chart.resize === 'function') {
+                            comp.chart.resize();
+                            resized = true;
+                        }
+                    }
+                } catch (e1) {}
+                if (!resized) {
+                    try {
+                        var vpc = el.__vueParentComponent;
+                        if (vpc && vpc.proxy && vpc.proxy.chart && typeof vpc.proxy.chart.resize === 'function') {
+                            vpc.proxy.chart.resize();
+                            resized = true;
+                        }
+                    } catch (e2) {}
+                }
+                if (!resized && window.echarts && typeof window.echarts.getInstanceByDom === 'function') {
+                    try {
+                        var inst = window.echarts.getInstanceByDom(el);
+                        if (inst && typeof inst.resize === 'function') {
+                            inst.resize();
+                        }
+                    } catch (e3) {}
+                }
+            }
+        };
+        if (window.requestAnimationFrame) {
+            _chartResizeRaf = window.requestAnimationFrame(run);
+        } else {
+            run();
+        }
+    }
+
+    // 顶部页面标签栏横向溢出时将当前激活标签平滑滚入可视区域
+    function _scrollActiveTabIntoView() {
+        var run = function() {
+            var row = document.querySelector('.tab-bar-row');
+            var activeTab = row ? row.querySelector('.tab-item--active') : null;
+            if (!row || !activeTab) return;
+            if (row.scrollWidth <= row.clientWidth + 1) return;
+            var rRect = row.getBoundingClientRect();
+            var aRect = activeTab.getBoundingClientRect();
+            if (aRect.left < rRect.left || aRect.right > rRect.right) {
+                try {
+                    if (activeTab.scrollIntoView) {
+                        activeTab.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+                    }
+                } catch (e) {}
+            }
+        };
+        if (window.requestAnimationFrame) {
+            window.requestAnimationFrame(run);
+        } else {
+            run();
+        }
+    }
+
+    // 防抖调度全局图表重绘，屏幕旋转或断点切换时额外补发一次稳定态校准
+    function _scheduleChartResize(delayMs, withSettle) {
+        if (_chartResizeTimer) {
+            clearTimeout(_chartResizeTimer);
+            _chartResizeTimer = null;
+        }
+        _chartResizeTimer = setTimeout(function() {
+            _chartResizeTimer = null;
+            _resizeAllCharts(Boolean(withSettle));
+        }, delayMs == null ? 120 : delayMs);
+        if (withSettle) {
+            if (_chartResizeSettleTimer) {
+                clearTimeout(_chartResizeSettleTimer);
+                _chartResizeSettleTimer = null;
+            }
+            _chartResizeSettleTimer = setTimeout(function() {
+                _chartResizeSettleTimer = null;
+                _resizeAllCharts(true);
+            }, 400);
+        }
+    }
+
+    // 安全读取 localStorage 键值（兼容隐私模式异常）
     function _lsGet(key) {
         try { return localStorage.getItem(key); } catch (e) { return null; }
     }
+    // 安全写入 localStorage 键值
     function _lsSet(key, val) {
         try { localStorage.setItem(key, val); } catch (e) {}
     }
+    // 安全删除 localStorage 键值
     function _lsRemove(key) {
         try { localStorage.removeItem(key); } catch (e) {}
     }
 
+    // 获取左侧导航主容器元素
     function _getSidebar() {
         return document.querySelector('.sidebar-nav');
     }
 
+    // 获取侧边栏中部可滚动主体容器
     function _getScrollBody(sidebar) {
         if (!sidebar) return null;
         return sidebar.querySelector('#sidebarScrollBody') || sidebar;
     }
 
     // ── 1. 滑动式选中指示器 ──
+    // 确保侧边栏滑动瓷白胶囊节点存在并返回其引用
     function _ensureCapsule(scrollBody) {
         if (!scrollBody) return null;
         var cap = scrollBody.querySelector('#sidebarGlassCapsule');
@@ -76,6 +265,7 @@
         return cap;
     }
 
+    // 更新侧边栏各一级分组的 has-active-child 激活标记
     function _updateActiveGroupMarkers(sidebar, activeEl) {
         if (!sidebar) return;
         var activeBlock = activeEl ? activeEl.closest('.sidebar-group-block') : null;
@@ -84,6 +274,7 @@
         });
     }
 
+    // 解析滑动胶囊应贴合的目标节点（折叠态或分组收起时回落至所属一级分组头）
     function _resolveCapsuleTarget(sidebar, scrollBody, activeEl) {
         if (!activeEl) return { el: null, isGroup: false };
         var isCollapsed = sidebar.classList.contains('sidebar-collapsed');
@@ -95,6 +286,7 @@
         return { el: activeEl, isGroup: false };
     }
 
+    // 同步滑动选中胶囊的高度与位置（含可选弹性拉伸过渡动画）
     function _syncSidebarCapsule(animate) {
         var sidebar = _getSidebar();
         if (!sidebar) return;
@@ -103,6 +295,14 @@
 
         var activeEl = scrollBody.querySelector('.sidebar-menu-item.sidebar-menu-active');
         _updateActiveGroupMarkers(sidebar, activeEl);
+
+        // 抽屉模式（≤900px）跳过滑动胶囊几何测算与强制回流，直接采用 CSS 轻量高亮态
+        if (_isDrawerMode()) {
+            sidebar.classList.remove('has-capsule');
+            var existingCap = scrollBody.querySelector('#sidebarGlassCapsule');
+            if (existingCap) existingCap.classList.remove('is-visible');
+            return;
+        }
 
         var cap = _ensureCapsule(scrollBody);
         if (!cap) return;
@@ -159,6 +359,7 @@
         }, 115);
     }
 
+    // 延迟二次校准滑动胶囊位置（等待侧边栏折展过渡结束）
     function _scheduleCapsuleSettle(delayMs, animate) {
         if (_settleTimer) clearTimeout(_settleTimer);
         _settleTimer = setTimeout(function() {
@@ -168,6 +369,7 @@
     }
 
     // ── 2. 悬浮式二级导航面板 & 折叠态工具提示 ──
+    // 懒创建并返回悬浮二级导航面板容器，同时绑定鼠标桥接与点击路由代理
     function _ensureFlyout() {
         if (_flyoutEl && document.body.contains(_flyoutEl)) return _flyoutEl;
         _flyoutEl = document.createElement('div');
@@ -193,6 +395,7 @@
         return _flyoutEl;
     }
 
+    // 懒创建并返回折叠态工具提示气泡节点
     function _ensureTooltip() {
         if (_tooltipEl && document.body.contains(_tooltipEl)) return _tooltipEl;
         _tooltipEl = document.createElement('div');
@@ -203,8 +406,9 @@
         return _tooltipEl;
     }
 
+    // 在折叠态桌面侧边栏右侧展示指定锚点的中文名称气泡
     function _showTooltip(anchorEl, text) {
-        if (!anchorEl || !text) return;
+        if (!anchorEl || !text || _isDrawerMode() || _isCoarsePointer()) return;
         var sidebar = _getSidebar();
         if (!sidebar || !sidebar.classList.contains('sidebar-collapsed')) return;
         var tip = _ensureTooltip();
@@ -216,10 +420,12 @@
         tip.classList.add('is-open');
     }
 
+    // 隐藏折叠态工具提示气泡
     function _hideTooltip() {
         if (_tooltipEl) _tooltipEl.classList.remove('is-open');
     }
 
+    // 取消延迟隐藏悬浮二级菜单的计时器
     function _cancelFlyoutHide() {
         if (_flyoutHideTimer) {
             clearTimeout(_flyoutHideTimer);
@@ -227,6 +433,7 @@
         }
     }
 
+    // 延迟关闭悬浮二级导航面板以支持鼠标跨缝移动
     function _scheduleFlyoutHide(delay) {
         _cancelFlyoutHide();
         _flyoutHideTimer = setTimeout(function() {
@@ -234,20 +441,21 @@
         }, delay == null ? 180 : delay);
     }
 
+    // 立即关闭悬浮二级导航面板并清理分组高亮标记
     function _hideFlyout(immediate) {
         _cancelFlyoutHide();
         if (_flyoutEl) {
             _flyoutEl.classList.remove('is-open');
         }
-        _flyoutGroupKey = null;
         document.querySelectorAll('.sidebar-group-block.is-flyout-open').forEach(function(b) {
             b.classList.remove('is-flyout-open');
         });
         if (immediate) _hideTooltip();
     }
 
+    // 为收起态或折叠态的一级分组头定位并展示悬浮二级导航面板
     function _openFlyoutForHeader(headerEl) {
-        if (!headerEl || _dragState || _isResizing) return;
+        if (!headerEl || _dragState || _isResizing || _isDrawerMode() || _isCoarsePointer()) return;
         var sidebar = _getSidebar();
         var block = headerEl.closest('.sidebar-group-block');
         if (!sidebar || !block) return;
@@ -263,7 +471,6 @@
         _cancelFlyoutHide();
         _hideTooltip();
 
-        var gkey = block.getAttribute('data-group') || '';
         var glabel = block.getAttribute('data-group-label') || '';
         var iconEl = headerEl.querySelector('.sidebar-group-icon');
         var itemButtons = block.querySelectorAll('.sidebar-group-body-inner .sidebar-menu-item');
@@ -297,7 +504,6 @@
             if (b !== block) b.classList.remove('is-flyout-open');
         });
         block.classList.add('is-flyout-open');
-        _flyoutGroupKey = gkey;
 
         // 定位并防止超出视口底部
         var sbRect = sidebar.getBoundingClientRect();
@@ -310,25 +516,36 @@
         pop.classList.add('is-open');
     }
 
-    // ── 3. 平滑折叠侧边栏 ──
+    // ── 3. 平滑折叠侧边栏（按桌面 / 平板横屏 / 抽屉模式自适应宽度） ──
+    // 应用侧边栏有效宽度（抽屉模式清除内联宽度由 CSS 接管）
     function _applyWidth(sidebar, px, animate) {
         if (!sidebar) return;
+        if (_isDrawerMode()) {
+            // 抽屉模式（≤900px）完全交由 responsive.css 控制固定抽屉宽，严禁内联宽度覆盖
+            sidebar.style.width = '';
+            sidebar.style.minWidth = '';
+            return;
+        }
+        var mode = _getViewportMode();
+        var isCol = sidebar.classList.contains('sidebar-collapsed');
+        var effectivePx = isCol ? COLLAPSED_WIDTH : (mode === 'tablet-landscape' ? TABLET_SIDEBAR_WIDTH : px);
         var prevTrans = sidebar.style.transition;
         if (!animate) sidebar.style.transition = 'none';
-        sidebar.style.width = px + 'px';
-        sidebar.style.minWidth = px + 'px';
+        sidebar.style.width = effectivePx + 'px';
+        sidebar.style.minWidth = effectivePx + 'px';
         if (!animate) {
             sidebar.offsetWidth; // force reflow
             sidebar.style.transition = prevTrans || '';
         }
     }
 
-    function _setCollapsed(collapsed, animate) {
+    // 切换侧边栏展开/收起状态并同步按钮文案、持久化键与图表宽度
+    function _setCollapsed(collapsed, animate, persist) {
         var sidebar = _getSidebar();
         if (!sidebar) return;
         _hideFlyout(true);
 
-        var isCol = Boolean(collapsed);
+        var isCol = _isDrawerMode() ? false : Boolean(collapsed);
         sidebar.classList.toggle('sidebar-collapsed', isCol);
         _applyWidth(sidebar, isCol ? COLLAPSED_WIDTH : _savedWidth, animate);
 
@@ -340,12 +557,16 @@
             if (lbl) lbl.textContent = isCol ? '展开菜单' : '收起菜单';
         }
 
-        _lsSet(LS_COLLAPSED, isCol ? '1' : '0');
+        if (persist !== false && !_isDrawerMode()) {
+            _lsSet(LS_COLLAPSED, isCol ? '1' : '0');
+        }
         _syncSidebarCapsule(Boolean(animate));
         if (animate) _scheduleCapsuleSettle(335, false);
+        _scheduleChartResize(340, false);
     }
 
     // ── 4. 手风琴式子菜单 ──
+    // 设置手风琴唯一展开的一级分组并同步持久化状态
     function _setOpenGroup(gkey, animate, persist) {
         var sidebar = _getSidebar();
         if (!sidebar) return;
@@ -367,6 +588,7 @@
         if (animate) _scheduleCapsuleSettle(300, false);
     }
 
+    // 切换指定一级分组的展开/收起状态
     function _toggleGroup(gkey) {
         var sidebar = _getSidebar();
         if (!sidebar || !gkey) return;
@@ -377,8 +599,10 @@
         _setOpenGroup(wasOpen ? null : gkey, true, true);
     }
 
-    // ── 5. 可调整宽度的侧边栏 ──
+    // ── 5. 可调整宽度的侧边栏（触控设备跳过绑定） ──
+    // 绑定桌面端侧边栏右缘拖拽调宽与双击复位事件
     function _bindResizeHandle(sidebar) {
+        if (_isCoarsePointer()) return;
         var handle = sidebar.querySelector('#sidebarResizeHandle');
         if (!handle || handle.__resizeBound) return;
         handle.__resizeBound = true;
@@ -387,6 +611,7 @@
         var startX = 0;
         var startW = DEFAULT_WIDTH;
 
+        // 实时刷新拖拽过程中的像素宽度提示标签
         function updateBadge(w) {
             if (!badge) return;
             badge.textContent = w + 'px';
@@ -418,6 +643,7 @@
             updateBadge(clamped);
         });
 
+        // 结束拖拽调宽、释放指针捕获并持久化最终宽度
         function finishResize(e) {
             if (!_isResizing) return;
             _isResizing = false;
@@ -443,6 +669,7 @@
     }
 
     // ── 6. 菜单拖拽排序（分组级 + 子菜单项级 + 底部工具项级） ──
+    // 读取当前侧边栏 DOM 中分组、子项与底部工具项的排序快照
     function _readCurrentOrder(sidebar) {
         var order = { groups: [], items: {}, utilities: [] };
         if (!sidebar) return order;
@@ -463,17 +690,20 @@
         return order;
     }
 
+    // 比较两份菜单排序快照是否完全一致
     function _ordersEqual(a, b) {
         if (!a || !b) return true;
         return JSON.stringify(a) === JSON.stringify(b);
     }
 
+    // 根据当前排序与默认排序的差异更新重置按钮显示标记
     function _updateCustomOrderFlag(sidebar) {
         if (!sidebar || !_defaultOrder) return;
         var current = _readCurrentOrder(sidebar);
         sidebar.classList.toggle('has-custom-order', !_ordersEqual(current, _defaultOrder));
     }
 
+    // 将指定的排序快照原位应用到真实侧边栏 DOM 节点
     function _applyOrder(sidebar, order) {
         if (!sidebar || !order) return;
         var groupsContainer = sidebar.querySelector('#sidebarGroupsContainer');
@@ -504,6 +734,7 @@
         _updateCustomOrderFlag(sidebar);
     }
 
+    // 持久化当前菜单排序并在恢复默认时清理存储键
     function _saveOrder(sidebar) {
         var order = _readCurrentOrder(sidebar);
         if (_defaultOrder && _ordersEqual(order, _defaultOrder)) {
@@ -514,6 +745,7 @@
         _updateCustomOrderFlag(sidebar);
     }
 
+    // 清理拖拽排序过程中的插入线与半透明状态类
     function _clearDragIndicators(sidebar) {
         if (!sidebar) return;
         sidebar.querySelectorAll('.drag-over-before, .drag-over-after, .is-dragging').forEach(function(el) {
@@ -521,14 +753,16 @@
         });
     }
 
+    // 绑定桌面端原生 HTML5 拖拽排序事件（触控设备跳过）
     function _bindDragAndDrop(sidebar) {
-        if (sidebar.__dndBound) return;
+        if (_isCoarsePointer() || sidebar.__dndBound) return;
         sidebar.__dndBound = true;
 
         var currentDropTarget = null;
         var dropBefore = true;
 
         sidebar.addEventListener('dragstart', function(e) {
+            if (_isDrawerMode() || _getViewportMode() === 'tablet-landscape') return;
             // 优先识别子菜单项/底部工具项，避免误触外层分组块拖拽
             var menuItem = e.target && e.target.closest ? e.target.closest('.sidebar-menu-item') : null;
             if (menuItem && sidebar.contains(menuItem)) {
@@ -655,9 +889,12 @@
             _savedWidth = DEFAULT_WIDTH;
         }
 
-        // 3. 恢复折叠态（首屏无动画瞬时落位）
+        // 3. 恢复折叠态（抽屉模式下临时保持展开文字态，不覆写桌面持久化偏好）
         var savedCollapsed = _lsGet(LS_COLLAPSED) === '1';
-        _setCollapsed(savedCollapsed, false);
+        _setCollapsed(savedCollapsed, false, false);
+
+        // 同步视口模式标记
+        _lastViewportMode = _syncViewportClasses();
 
         // 4. 恢复手风琴展开分组（确保当前激活页所属分组优先可见）
         var activeEl = scrollBody.querySelector('.sidebar-menu-item.sidebar-menu-active');
@@ -670,16 +907,25 @@
         } else if (activeBlock) {
             _setOpenGroup(activeBlock.getAttribute('data-group'), false, false);
         }
+        if (activeEl) {
+            _syncBottomNavActive(activeEl.getAttribute('data-page'));
+        }
 
         // 5. 绑定事件（幂等防重复）
         if (!sidebar.__v3Bound) {
             sidebar.__v3Bound = true;
 
-            // 点击手风琴分组头 / 折叠按钮 / 重置排序按钮
+            // 点击手风琴分组头 / 折叠按钮 / 重置排序按钮 / 抽屉关闭按钮 / 抽屉菜单项自动收起
             sidebar.addEventListener('click', function(e) {
                 if (Date.now() - _lastDragEndAt < 180) {
                     e.preventDefault();
                     e.stopPropagation();
+                    return;
+                }
+                var drawerCloseBtn = e.target.closest('#sidebarDrawerCloseBtn');
+                if (drawerCloseBtn) {
+                    e.preventDefault();
+                    window.sidebarCtrl.closeDrawer();
                     return;
                 }
                 var collapseBtn = e.target.closest('#sidebarCollapseBtn');
@@ -697,11 +943,20 @@
                 var hdr = e.target.closest('.sidebar-group-header');
                 if (hdr) {
                     e.preventDefault();
-                    if (sidebar.classList.contains('sidebar-collapsed')) {
+                    if (!_isDrawerMode() && sidebar.classList.contains('sidebar-collapsed')) {
                         _openFlyoutForHeader(hdr);
                     } else {
                         _toggleGroup(hdr.getAttribute('data-group'));
                     }
+                    return;
+                }
+                var menuBtn = e.target.closest('.sidebar-menu-item');
+                if (menuBtn && _isDrawerMode()) {
+                    // 抽屉模式下点击菜单项立即归零开启时间戳并同步收起抽屉（不阻塞 NiceGUI 按钮事件）
+                    var targetPg = menuBtn.getAttribute('data-page');
+                    if (targetPg) _syncBottomNavActive(targetPg);
+                    _markClientNavStart();
+                    window.sidebarCtrl.closeDrawer();
                 }
             });
 
@@ -718,42 +973,46 @@
                 }
             });
 
-            // 悬浮二级导航（折叠态全部主菜单 + 展开态已收起分组）与折叠态工具提示
-            sidebar.addEventListener('mouseover', function(e) {
-                var hdr = e.target.closest('.sidebar-group-header');
-                if (hdr && sidebar.contains(hdr)) {
-                    _openFlyoutForHeader(hdr);
-                    return;
-                }
-                if (sidebar.classList.contains('sidebar-collapsed')) {
-                    var utilBtn = e.target.closest('.sidebar-utility-item');
-                    if (utilBtn) {
-                        _hideFlyout(false);
-                        _showTooltip(utilBtn, utilBtn.getAttribute('data-label'));
+            // 悬浮二级导航（仅桌面指针设备生效，触控/抽屉模式零 DOM 扫描开销）
+            if (!_isCoarsePointer()) {
+                sidebar.addEventListener('mouseover', function(e) {
+                    if (_isDrawerMode()) return;
+                    var hdr = e.target.closest('.sidebar-group-header');
+                    if (hdr && sidebar.contains(hdr)) {
+                        _openFlyoutForHeader(hdr);
                         return;
                     }
-                    var colBtn = e.target.closest('#sidebarCollapseBtn');
-                    if (colBtn) {
-                        _hideFlyout(false);
-                        _showTooltip(colBtn, '展开菜单');
-                        return;
+                    if (sidebar.classList.contains('sidebar-collapsed')) {
+                        var utilBtn = e.target.closest('.sidebar-utility-item');
+                        if (utilBtn) {
+                            _hideFlyout(false);
+                            _showTooltip(utilBtn, utilBtn.getAttribute('data-label'));
+                            return;
+                        }
+                        var colBtn = e.target.closest('#sidebarCollapseBtn');
+                        if (colBtn) {
+                            _hideFlyout(false);
+                            _showTooltip(colBtn, '展开菜单');
+                            return;
+                        }
                     }
-                }
-            });
+                });
 
-            sidebar.addEventListener('mouseout', function(e) {
-                var fromHdr = e.target.closest('.sidebar-group-header');
-                if (fromHdr) {
-                    var toEl = e.relatedTarget;
-                    if (!toEl || (!fromHdr.contains(toEl) && !(_flyoutEl && _flyoutEl.contains(toEl)))) {
-                        _scheduleFlyoutHide(180);
+                sidebar.addEventListener('mouseout', function(e) {
+                    if (_isDrawerMode()) return;
+                    var fromHdr = e.target.closest('.sidebar-group-header');
+                    if (fromHdr) {
+                        var toEl = e.relatedTarget;
+                        if (!toEl || (!fromHdr.contains(toEl) && !(_flyoutEl && _flyoutEl.contains(toEl)))) {
+                            _scheduleFlyoutHide(180);
+                        }
                     }
-                }
-                var fromUtil = e.target.closest('.sidebar-utility-item, #sidebarCollapseBtn');
-                if (fromUtil && (!e.relatedTarget || !fromUtil.contains(e.relatedTarget))) {
-                    _hideTooltip();
-                }
-            });
+                    var fromUtil = e.target.closest('.sidebar-utility-item, #sidebarCollapseBtn');
+                    if (fromUtil && (!e.relatedTarget || !fromUtil.contains(e.relatedTarget))) {
+                        _hideTooltip();
+                    }
+                });
+            }
 
             // 滚动主体滚动时隐藏悬浮面板，避免漂浮错位
             scrollBody.addEventListener('scroll', function() {
@@ -789,9 +1048,11 @@
 
     // ── 对外暴露 Sidebar 控制器 ──
     window.sidebarCtrl = {
+        // 初始化侧边栏交互状态与持久化偏好
         init: function(force) {
             return _initSidebar(Boolean(force));
         },
+        // 同步侧边栏、底栏与顶部标签页的当前激活页面状态
         setActiveItem: function(pageKey) {
             if (!pageKey) return;
             var sidebar = _getSidebar();
@@ -805,36 +1066,46 @@
                 var ownerBlock = activeEl.closest('.sidebar-group-block');
                 if (sidebar && ownerBlock && !sidebar.classList.contains('sidebar-collapsed') && !ownerBlock.classList.contains('is-expanded')) {
                     _setOpenGroup(ownerBlock.getAttribute('data-group'), true, true);
+                    _syncBottomNavActive(pageKey);
+                    _scrollActiveTabIntoView();
                     return;
                 }
             }
+            _syncBottomNavActive(pageKey);
             _syncSidebarCapsule(true);
+            _scrollActiveTabIntoView();
         },
+        // 重新计算并对齐滑动选中胶囊位置
         syncCapsule: function(animate) {
             _syncSidebarCapsule(Boolean(animate));
         },
+        // 切换指定一级手风琴分组展开/收起状态
         toggleGroup: function(gkey) {
             _toggleGroup(gkey);
         },
+        // 强制展开指定一级手风琴分组
         openGroup: function(gkey) {
             _setOpenGroup(gkey, true, true);
         },
+        // 切换桌面端侧边栏展开/折叠模式
         toggleCollapse: function() {
             var sidebar = _getSidebar();
-            if (!sidebar) return;
-            _setCollapsed(!sidebar.classList.contains('sidebar-collapsed'), true);
+            if (!sidebar || _isDrawerMode()) return;
+            _setCollapsed(!sidebar.classList.contains('sidebar-collapsed'), true, true);
         },
+        // 按像素值设置并持久化桌面端侧边栏宽度
         setWidth: function(px) {
             var sidebar = _getSidebar();
             if (!sidebar) return;
             var clamped = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(Number(px) || DEFAULT_WIDTH)));
             _savedWidth = clamped;
             _lsSet(LS_WIDTH, String(clamped));
-            if (!sidebar.classList.contains('sidebar-collapsed')) {
+            if (!_isDrawerMode() && !sidebar.classList.contains('sidebar-collapsed')) {
                 _applyWidth(sidebar, clamped, true);
                 _scheduleCapsuleSettle(335, false);
             }
         },
+        // 一键恢复侧边栏默认分组与子项排序
         resetOrder: function() {
             var sidebar = _getSidebar();
             if (!sidebar || !_defaultOrder) return;
@@ -843,25 +1114,80 @@
             _updateCustomOrderFlag(sidebar);
             _syncSidebarCapsule(true);
         },
+        // 读取当前侧边栏排序快照
         getOrder: function() {
             return _readCurrentOrder(_getSidebar());
         },
+        // 移动端/竖屏平板打开侧边抽屉并锁定背景滚动
         openDrawer: function() {
-            var overlay = document.querySelector('.drawer-overlay');
-            var drawer = document.querySelector('.drawer-sidebar');
-            if (overlay) overlay.classList.add('active');
-            if (drawer) drawer.classList.add('open');
-            document.body.style.overflow = 'hidden';
+            if (!_isDrawerMode()) return;
+            var overlay = _getOverlay();
+            var drawer = _getDrawer();
+            if (!drawer) return;
+            _hideFlyout(true);
+            drawer.classList.remove('sidebar-collapsed');
+            drawer.style.width = '';
+            drawer.style.minWidth = '';
+            // 打开抽屉时确保当前激活页面所属分组处于展开态
+            var activeEl = drawer.querySelector('.sidebar-menu-item.sidebar-menu-active');
+            var ownerBlock = activeEl ? activeEl.closest('.sidebar-group-block') : null;
+            if (ownerBlock && !ownerBlock.classList.contains('is-expanded')) {
+                _setOpenGroup(ownerBlock.getAttribute('data-group'), false, false);
+            }
+            if (overlay) {
+                overlay.classList.add('active');
+                overlay.setAttribute('aria-hidden', 'false');
+            }
+            drawer.classList.add('open', 'is-drawer-open');
+            var now = Date.now();
+            _lastDrawerOpenAt = now;
+            // 仅当打开抽屉前已有尚未回包的前端导航请求时，记录待消费的过期序号，绝不误吞新导航关闭
+            if (_inflightClientNavSeq > 0 && (now - _inflightClientNavAt) < 1500) {
+                _pendingNavSeqBeforeDrawer = _inflightClientNavSeq;
+            } else {
+                _pendingNavSeqBeforeDrawer = 0;
+            }
+            if (document.body) {
+                document.body.classList.add('drawer-open');
+                document.body.style.overflow = 'hidden';
+            }
+            var ham = document.querySelector('.hamburger-btn');
+            if (ham) ham.setAttribute('aria-expanded', 'true');
+            if (!_isDrawerMode()) {
+                setTimeout(function() { _syncSidebarCapsule(false); }, 60);
+            }
         },
-        closeDrawer: function() {
-            var overlay = document.querySelector('.drawer-overlay');
-            var drawer = document.querySelector('.drawer-sidebar');
-            if (overlay) overlay.classList.remove('active');
-            if (drawer) drawer.classList.remove('open');
-            document.body.style.overflow = '';
+        // 关闭侧边抽屉并支持基于导航序号过滤迟到的旧路由回包
+        closeDrawer: function(opts) {
+            if (opts && opts.fromNav) {
+                _inflightClientNavSeq = 0;
+                _inflightClientNavAt = 0;
+                if (_pendingNavSeqBeforeDrawer > 0 && (Date.now() - _lastDrawerOpenAt) < 400) {
+                    _pendingNavSeqBeforeDrawer = 0;
+                    return;
+                }
+            }
+            _lastDrawerOpenAt = 0;
+            _pendingNavSeqBeforeDrawer = 0;
+            var overlay = _getOverlay();
+            var drawer = _getDrawer();
+            if (overlay) {
+                overlay.classList.remove('active');
+                overlay.setAttribute('aria-hidden', 'true');
+            }
+            if (drawer) {
+                drawer.classList.remove('open', 'is-drawer-open');
+            }
+            if (document.body) {
+                document.body.classList.remove('drawer-open');
+                document.body.style.overflow = '';
+            }
+            var ham = document.querySelector('.hamburger-btn');
+            if (ham) ham.setAttribute('aria-expanded', 'false');
         },
+        // 切换移动端侧边抽屉的开/关状态
         toggleDrawer: function() {
-            var drawer = document.querySelector('.drawer-sidebar');
+            var drawer = _getDrawer();
             if (drawer && drawer.classList.contains('open')) {
                 window.sidebarCtrl.closeDrawer();
             } else {
@@ -870,7 +1196,45 @@
         }
     };
 
+    // ── 对外暴露响应式壳层控制器（视口切换 / 抽屉复位 / 全局 ECharts 自适应） ──
+    // 响应视口变化或屏幕旋转，复位抽屉/侧栏模式并调度全局 ECharts 重绘
+    function _syncResponsiveLayout(isOrientationChange) {
+        var prevMode = _lastViewportMode;
+        var mode = _syncViewportClasses();
+        var modeChanged = prevMode !== null && prevMode !== mode;
+        _lastViewportMode = mode;
+
+        _hideFlyout(true);
+        if (isOrientationChange || modeChanged || !_isDrawerMode()) {
+            window.sidebarCtrl.closeDrawer();
+        }
+
+        var sidebar = _getSidebar();
+        if (sidebar) {
+            if (_isDrawerMode()) {
+                sidebar.classList.remove('sidebar-collapsed');
+                sidebar.style.width = '';
+                sidebar.style.minWidth = '';
+            } else {
+                var savedCollapsed = _lsGet(LS_COLLAPSED) === '1';
+                _setCollapsed(savedCollapsed, false, false);
+            }
+            _syncSidebarCapsule(false);
+        }
+
+        _scheduleChartResize(isOrientationChange ? 150 : 110, Boolean(isOrientationChange || modeChanged));
+    }
+
+    window.nivoResponsive = {
+        getMode: _getViewportMode,
+        isDrawerMode: _isDrawerMode,
+        resizeAllCharts: _resizeAllCharts,
+        scheduleChartResize: _scheduleChartResize,
+        syncLayout: _syncResponsiveLayout
+    };
+
     // ── 凭证录入表格全局交互引擎（置于全局 script.js，杜绝 SPA 切页后 v5collectEntries 未定义） ──
+    // 查找当前页面或弹窗中可见的凭证录入表格节点
     function _getActiveVcTable() {
         var dlgTable = document.querySelector('.q-dialog #vcTable');
         if (dlgTable && dlgTable.offsetParent !== null) return dlgTable;
@@ -881,6 +1245,7 @@
         return tables[0] || null;
     }
 
+    // 转义 HTML 属性特殊字符，防止凭证摘要注入破坏表格模板
     function _escHtmlAttr(str) {
         return String(str == null ? '' : str)
             .replace(/&/g, '&amp;')
@@ -891,6 +1256,7 @@
 
     window.v5init = true;
 
+    // 实时重算凭证分录表格的借贷方合计金额、行序号与借贷平衡提示
     window.v5calcTotals = function(scopeTable) {
         var table = scopeTable || _getActiveVcTable();
         if (!table) return;
@@ -926,6 +1292,7 @@
         }
     };
 
+    // 删除指定凭证分录行（至少保留两行）并重新汇总借贷平衡
     window.v5delRow = function(btn) {
         var row = btn && btn.closest ? btn.closest('tr') : null;
         var tbody = row ? row.closest('tbody') : null;
@@ -936,6 +1303,7 @@
         }
     };
 
+    // 向当前凭证录入表格末尾追加一行空白分录
     window.v5addRow = function(acctOpts) {
         var table = _getActiveVcTable();
         var tbody = table ? table.querySelector('tbody') : document.getElementById('vcBody');
@@ -953,6 +1321,7 @@
         window.v5calcTotals(table);
     };
 
+    // 按模板或待编辑分录列表重建整个凭证录入表格内容
     window.v5rebuildTable = function(acctOpts, entries) {
         var table = _getActiveVcTable();
         var tbody = table ? table.querySelector('tbody') : document.getElementById('vcBody');
@@ -976,6 +1345,7 @@
         window.v5calcTotals(table);
     };
 
+    // 采集当前凭证录入表格中的所有分录数据并序列化为 JSON 字符串
     window.v5collectEntries = function() {
         var table = _getActiveVcTable();
         if (!table) return JSON.stringify([]);
@@ -1006,20 +1376,26 @@
         }
     });
 
-    // ── 手机端导航函数 ──
+    // ── 手机端快捷导航函数（优先触发 NiceGUI 真实 SPA 路由按钮，零整页刷新） ──
     window.navigateTo = function(page) {
-        document.querySelectorAll('.bottom-nav-item').forEach(function(el) {
-            el.classList.toggle('active', el.dataset.page === page);
-        });
+        if (!page) return;
+        _syncBottomNavActive(page);
+        _markClientNavStart();
         window.sidebarCtrl.closeDrawer();
-        window.location.href = '/?page=' + page;
+        var realBtn = document.querySelector('.sidebar-nav .sidebar-menu-item[data-page="' + page + '"]');
+        if (realBtn) {
+            realBtn.click();
+            return;
+        }
+        window.location.href = '/?page=' + encodeURIComponent(page);
     };
 
-    // ── KPI 卡片克制光标光斑 + 边框提亮 + ≤2.2° 轻微 3D 倾斜 ──
+    // ── KPI 卡片克制光标光斑 + 边框提亮 + ≤2.2° 轻微 3D 倾斜（触控设备自动跳过） ──
     var _activeTiltCard = null;
     var _tiltRaf = null;
     var _pendingEvt = null;
 
+    // 按当前指针坐标在动画帧中更新桌面 KPI 卡片光斑坐标与微倾变换
     function _applyKpiTilt() {
         _tiltRaf = null;
         if (!_pendingEvt || !_activeTiltCard) return;
@@ -1043,45 +1419,74 @@
         }
     }
 
+    // 复位指定 KPI 卡片的 3D 倾斜样式
     function _resetKpiCard(card) {
         if (!card) return;
         card.classList.remove('is-tilting');
         card.style.transform = '';
     }
 
-    document.addEventListener('pointermove', function(e) {
-        var card = e.target && e.target.closest ? e.target.closest('.kpi-card, .kpi-hero-card') : null;
-        if (_activeTiltCard && _activeTiltCard !== card) {
-            _resetKpiCard(_activeTiltCard);
-        }
-        _activeTiltCard = card;
-        if (!card) return;
-        _pendingEvt = e;
-        if (!_tiltRaf) {
-            _tiltRaf = window.requestAnimationFrame(_applyKpiTilt);
-        }
-    }, { passive: true });
+    if (!_isCoarsePointer() && !REDUCED_MOTION) {
+        document.addEventListener('pointermove', function(e) {
+            if (e.pointerType === 'touch' || _getViewportMode() !== 'desktop') return;
+            var card = e.target && e.target.closest ? e.target.closest('.kpi-card, .kpi-hero-card') : null;
+            if (_activeTiltCard && _activeTiltCard !== card) {
+                _resetKpiCard(_activeTiltCard);
+            }
+            _activeTiltCard = card;
+            if (!card) return;
+            _pendingEvt = e;
+            if (!_tiltRaf) {
+                _tiltRaf = window.requestAnimationFrame(_applyKpiTilt);
+            }
+        }, { passive: true });
 
-    document.addEventListener('pointerleave', function() {
-        if (_activeTiltCard) {
-            _resetKpiCard(_activeTiltCard);
-            _activeTiltCard = null;
-        }
-    }, { passive: true });
+        document.addEventListener('pointerleave', function() {
+            if (_activeTiltCard) {
+                _resetKpiCard(_activeTiltCard);
+                _activeTiltCard = null;
+            }
+        }, { passive: true });
+    }
 
-    // ── Ctrl+K / ⌘K 聚焦快捷搜索 + Esc 关闭浮层 ──
+    // ── 纯前端 0ms 即时委托：汉堡按钮开关抽屉 & 底部导航点击即时收起抽屉（杜绝高负载 WebSocket 延迟） ──
+    document.addEventListener('click', function(e) {
+        var ham = e.target && e.target.closest ? e.target.closest('.hamburger-btn') : null;
+        if (ham) {
+            e.preventDefault();
+            e.stopPropagation();
+            window.sidebarCtrl.toggleDrawer();
+            return;
+        }
+        var navBtn = e.target && e.target.closest ? e.target.closest('#bottomNav .bottom-nav-item') : null;
+        if (navBtn) {
+            var pg = navBtn.getAttribute('data-page');
+            if (pg) _syncBottomNavActive(pg);
+            _markClientNavStart();
+            window.sidebarCtrl.closeDrawer();
+        }
+    });
+
+    // ── Ctrl+K / ⌘K 聚焦快捷搜索 + Esc 关闭浮层与移动抽屉 ──
     document.addEventListener('keydown', function(e) {
-        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key && e.key.toLowerCase() === 'k') {
             var inp = document.querySelector('.header-search-input input');
-            if (inp) {
+            if (inp && inp.offsetParent !== null) {
                 e.preventDefault();
                 inp.focus();
                 inp.select();
+            } else {
+                var mobileSearchBtn = document.querySelector('.header-mobile-search-btn');
+                if (mobileSearchBtn && mobileSearchBtn.offsetParent !== null) {
+                    e.preventDefault();
+                    mobileSearchBtn.click();
+                }
             }
             return;
         }
         if (e.key === 'Escape') {
             _hideFlyout(true);
+            window.sidebarCtrl.closeDrawer();
             var active = document.activeElement;
             if (active && active.closest && active.closest('.header-search-input')) {
                 active.blur();
@@ -1089,89 +1494,63 @@
         }
     });
 
+    // ── 绑定遮罩层点击关闭（幂等，复用 ui_helpers 渲染的真实遮罩层） ──
+    function _bindDrawerOverlay() {
+        var overlay = _getOverlay();
+        if (!overlay) {
+            overlay = document.createElement('div');
+            overlay.id = 'drawerOverlay';
+            overlay.className = 'drawer-overlay';
+            overlay.setAttribute('aria-hidden', 'true');
+            document.body.appendChild(overlay);
+        }
+        if (!overlay.__drawerClickBound) {
+            overlay.__drawerClickBound = true;
+            overlay.addEventListener('click', function() {
+                window.sidebarCtrl.closeDrawer();
+            });
+        }
+    }
+
     // ── DOMContentLoaded 初始化 ──
     document.addEventListener('DOMContentLoaded', function() {
-        // 1. 初始化手机端底部导航栏
-        if (!document.getElementById('bottomNav')) {
-            var nav = document.createElement('div');
-            nav.id = 'bottomNav';
-            nav.className = 'bottom-nav';
-            nav.innerHTML =
-                '<div class="bottom-nav-item active" data-page="dashboard" onclick="navigateTo(\'dashboard\')">' +
-                    '<span class="q-icon">🏠</span><span>首页</span>' +
-                '</div>' +
-                '<div class="bottom-nav-item" data-page="journal" onclick="navigateTo(\'journal\')">' +
-                    '<span class="q-icon">📝</span><span>凭证</span>' +
-                '</div>' +
-                '<div class="bottom-nav-item" data-page="reports_center" onclick="navigateTo(\'reports_center\')">' +
-                    '<span class="q-icon">📊</span><span>报表</span>' +
-                '</div>' +
-                '<div class="bottom-nav-item" data-page="ai_assistant" onclick="navigateTo(\'ai_assistant\')">' +
-                    '<span class="q-icon">🤖</span><span>AI</span>' +
-                '</div>' +
-                '<div class="bottom-nav-item" data-page="settings" onclick="navigateTo(\'settings\')">' +
-                    '<span class="q-icon">⚙️</span><span>设置</span>' +
-                '</div>';
-            document.body.appendChild(nav);
-        }
+        _syncViewportClasses();
+        _bindDrawerOverlay();
 
-        // 2. 初始化手机端抽屉
-        if (!document.getElementById('drawerSidebar')) {
-            var overlay = document.createElement('div');
-            overlay.className = 'drawer-overlay';
-            overlay.addEventListener('click', function() { window.sidebarCtrl.closeDrawer(); });
-            document.body.appendChild(overlay);
-
-            var drawer = document.createElement('div');
-            drawer.id = 'drawerSidebar';
-            drawer.className = 'drawer-sidebar';
-            drawer.innerHTML =
-                '<div style="padding:16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #D8DFE9">' +
-                    '<img src="/static/icons/finance-logo.svg" style="width:24px;height:24px" alt="">' +
-                    '<span style="font-size:17px;font-weight:700;color:#121721">AI财务系统</span>' +
-                '</div>' +
-                '<div id="drawerMenuContent" style="padding:8px"></div>';
-            document.body.appendChild(drawer);
-        }
-
-        // 3. 同步 sidebar 菜单到手机抽屉 + 初始化 Sidebar v3（兼容 NiceGUI Vue 异步挂载）
+        // 初始化 Sidebar v3 与移动端底栏高亮（兼容 NiceGUI Vue 异步挂载）
         var _initRetries = 0;
+        // 轮询等待 NiceGUI 异步渲染出侧边栏菜单项后完成壳层首屏初始化
         function bootSidebar() {
+            _bindDrawerOverlay();
             var sb = _getSidebar();
             var hasItems = sb && sb.querySelector('.sidebar-menu-item');
             if (!sb || !hasItems) {
-                if (_initRetries++ < 30) setTimeout(bootSidebar, 110);
+                if (_initRetries++ < 35) setTimeout(bootSidebar, 110);
                 return;
             }
             _initSidebar(false);
-
-            var drawerMenu = document.getElementById('drawerMenuContent');
-            if (drawerMenu && drawerMenu.children.length === 0) {
-                sb.querySelectorAll('.sidebar-group-header, .sidebar-menu-item').forEach(function(item) {
-                    var clone = item.cloneNode(true);
-                    clone.style.display = '';
-                    clone.style.width = '100%';
-                    drawerMenu.appendChild(clone);
-                });
-                drawerMenu.addEventListener('click', function(e) {
-                    var btn = e.target.closest('.sidebar-menu-item');
-                    if (!btn) return;
-                    var page = btn.dataset.page;
-                    if (!page) return;
-                    window.sidebarCtrl.closeDrawer();
-                    window.location.href = '/?page=' + page;
-                });
-            }
+            _syncResponsiveLayout(false);
         }
         bootSidebar();
 
-        window.addEventListener('load', function() {
-            _initSidebar(false);
-            _syncSidebarCapsule(false);
-        });
-        window.addEventListener('resize', function() {
-            _hideFlyout(false);
-            _syncSidebarCapsule(false);
-        });
+        if (!window.__nivoViewportEventsBound) {
+            window.__nivoViewportEventsBound = true;
+            window.addEventListener('load', function() {
+                _bindDrawerOverlay();
+                _initSidebar(false);
+                _syncResponsiveLayout(false);
+            });
+            window.addEventListener('orientationchange', function() {
+                _syncResponsiveLayout(true);
+            });
+            window.addEventListener('resize', function() {
+                _hideFlyout(false);
+                if (_resizeTimer) clearTimeout(_resizeTimer);
+                _resizeTimer = setTimeout(function() {
+                    _resizeTimer = null;
+                    _syncResponsiveLayout(false);
+                }, 95);
+            });
+        }
     });
 })();

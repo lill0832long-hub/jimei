@@ -169,6 +169,7 @@ def _export_balance_sheet_pdf(filepath=None):
             pdf_data.extend(report.get(section_key, []))
 
         def _row_formatter(r):
+            """将资产负债表单行数据格式化为 PDF 表格导出列数组。"""
             code, name, open_val, end_val, change_val, change_pct = _extract_balance_sheet_row(r)
             return [
                 code,

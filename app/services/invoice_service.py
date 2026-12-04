@@ -3,11 +3,19 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 
+from app.repository import invoice_repository as _inv_repo_mod
 from app.repository.invoice_repository import InvoiceRepository
+from app.services._cache import (
+    begin_cache_read,
+    get_ledger_cached,
+    run_async_write,
+    set_ledger_cached,
+)
 from app.services._utils import run_async, to_dict
 
 
 _invoice_repo = InvoiceRepository()
+_INV_MODS = (_inv_repo_mod,)
 _MONEY_QUANT = Decimal("0.01")
 _STANDARD_TAX_RATES = (Decimal("0"), Decimal("1"), Decimal("3"), Decimal("5"), Decimal("6"), Decimal("9"), Decimal("13"))
 _SEVERITY_SCORE = {"high": 40, "medium": 15, "low": 5}
@@ -59,6 +67,7 @@ class InvoiceService:
         issues = []
 
         def add_issue(code: str, severity: str, message: str, field: str = None):
+            """向发票规则检查结果列表追加一条结构化异常提示。"""
             issues.append({
                 "code": code,
                 "severity": severity,
@@ -152,18 +161,35 @@ class InvoiceService:
 
     @staticmethod
     def get_all(ledger_id: int, **filters):
-        """按筛选条件查询指定账套的进项/销项发票列表。"""
-        return to_dict(run_async(_invoice_repo.get_by_ledger(ledger_id, **filters)))
+        """按筛选条件查询指定账套的进项/销项发票列表（Core 投影 + 按账套隔离缓存）。"""
+        key = tuple(sorted((k, v) for k, v in filters.items()))
+        hit, val = get_ledger_cached(ledger_id, "invoice_list", key, repo_modules=_INV_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_invoice_repo.get_dicts_by_ledger(ledger_id, **filters))
+        set_ledger_cached(ledger_id, "invoice_list", key, res, repo_modules=_INV_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_summary(ledger_id: int, year: int = None, month: int = None):
-        """汇总指定账套及期间内的进销项发票张数、金额与税额统计。"""
-        return run_async(_invoice_repo.get_summary(ledger_id, year=year, month=month))
+        """汇总指定账套及期间内的进销项发票张数、金额与税额统计（按账套隔离缓存）。"""
+        key = (year, month)
+        hit, val = get_ledger_cached(ledger_id, "invoice_summary", key, repo_modules=_INV_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_invoice_repo.get_summary(ledger_id, year=year, month=month))
+        set_ledger_cached(ledger_id, "invoice_summary", key, res, repo_modules=_INV_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def link_voucher(ledger_id: int, invoice_id: int, voucher_no: str):
-        """建立发票记录与对应记账凭证号的业务关联。"""
-        return run_async(_invoice_repo.link_voucher(ledger_id, invoice_id, voucher_no))
+        """建立发票记录与对应记账凭证号的业务关联并失效该账套缓存。"""
+        return run_async_write(
+            _invoice_repo.link_voucher(ledger_id, invoice_id, voucher_no),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def get_vouchers(ledger_id: int, invoice_id: int):
@@ -172,7 +198,7 @@ class InvoiceService:
 
     @staticmethod
     def create(ledger_id: int, invoice_type: str, invoice_no: str, **kwargs):
-        """校验并登记新发票，自动计算价税合计与校验规则。"""
+        """校验并登记新发票，自动计算价税合计与校验规则并在落库后精准失效该账套缓存。"""
         payload = InvoiceService._normalize_payload({
             **kwargs,
             "invoice_type": invoice_type,
@@ -187,7 +213,10 @@ class InvoiceService:
         blocking_issues = [item["message"] for item in analysis["issues"] if item["severity"] == "high"]
         if blocking_issues:
             raise ValueError("；".join(blocking_issues))
-        return to_dict(run_async(_invoice_repo.create(ledger_id=ledger_id, **payload)))
+        return to_dict(run_async_write(
+            _invoice_repo.create(ledger_id=ledger_id, **payload),
+            ledger_id=ledger_id,
+        ))
 
     @staticmethod
     def analyze(ledger_id: int, invoice_id: int):
@@ -210,14 +239,13 @@ class InvoiceService:
 
     @staticmethod
     def verify(ledger_id: int, invoice_id: int):
-        """执行发票核验流程并根据规则检查结果更新核验状态。"""
+        """执行发票核验流程并根据规则检查结果更新核验状态并失效该账套缓存。"""
         analysis = InvoiceService.analyze(ledger_id, invoice_id)
         if analysis["passed"]:
-            updated = run_async(_invoice_repo.update_fields(
-                ledger_id,
-                invoice_id,
-                status="verified",
-            ))
+            updated = run_async_write(
+                _invoice_repo.update_fields(ledger_id, invoice_id, status="verified"),
+                ledger_id=ledger_id,
+            )
             if updated is None:
                 raise FileNotFoundError(f"发票 {invoice_id} 不存在")
         return {
@@ -354,13 +382,16 @@ class InvoiceService:
         if counterparty:
             description += f" - {counterparty}"
 
-        voucher = run_async(_invoice_repo.create_voucher_and_link(
+        voucher = run_async_write(
+            _invoice_repo.create_voucher_and_link(
+                ledger_id=ledger_id,
+                invoice_id=invoice_id,
+                voucher_date=invoice.get("invoice_date") or date.today().isoformat(),
+                description=description,
+                entries=entries,
+            ),
             ledger_id=ledger_id,
-            invoice_id=invoice_id,
-            voucher_date=invoice.get("invoice_date") or date.today().isoformat(),
-            description=description,
-            entries=entries,
-        ))
+        )
         voucher_no = voucher.voucher_no
 
         return {

@@ -1,4 +1,4 @@
-"""Classification repository — bank CSV parsing, transaction classification, and rule management."""
+"""银行流水与交易分类仓储 — 提供银行 CSV 解析、智能分类引擎与分类规则管理。"""
 import csv
 import io
 from sqlalchemy import select, and_, func, text
@@ -25,7 +25,7 @@ DEFAULT_CLASSIFICATION_RULES = [
 
 
 class ClassificationRepository(BaseRepository):
-    """Transaction classification and bank CSV parsing."""
+    """银行流水 CSV 解析与智能交易分类规则数据访问仓储。"""
 
     # ── Pure functions (no DB) ──
 
@@ -51,6 +51,7 @@ class ClassificationRepository(BaseRepository):
         }
 
         def find_col(row, candidates):
+            """按候选表头名称在银行流水 CSV 行中匹配对应列键名。"""
             for c in candidates:
                 for key in row.keys():
                     if c in key.strip():

@@ -4,13 +4,19 @@ from typing import Optional
 
 from sqlalchemy import and_, func, select, text
 
-from app.models.base import get_db, get_read_db, get_write_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db, get_write_db
+
+
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
 from app.models.counterparty import ArApBill, Counterparty
 from app.models.document import Document
 from app.models.portal import PortalMessage, PortalTicket, StatementConfirmation
 from app.models.registration import PortalRegistrationRequest
 from app.models.user import User
 from app.repository.base import BaseRepository
+from app.repository.cash_flow_repository import NOT_CLOSING_SQL_COND
 from app.repository.counterparty_repository import ArApRepository
 
 VALID_DOC_CATEGORIES = {"invoice", "bank_slip", "contract", "other"}
@@ -27,6 +33,7 @@ def _now_iso() -> str:
 
 
 class PortalRepository(BaseRepository):
+    """外部客户自助门户账号、票据流转、对账确认与协同工单数据访问仓储。"""
     model = PortalTicket
 
     # ═══════════════════════════════════════
@@ -166,7 +173,7 @@ class PortalRepository(BaseRepository):
 
     async def get_user_with_hash(self, user_id: int) -> Optional[dict]:
         """按用户 ID 查询包含密码哈希的账号记录（供自助改密核验）。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             user = (await session.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
             if user is None:
                 return None
@@ -371,8 +378,8 @@ class PortalRepository(BaseRepository):
         bill_type: Optional[str] = None,
         status: Optional[str] = None,
     ) -> list[dict]:
-        """查询对外部客户门户可见的应收/应付账单列表。"""
-        async with get_db() as session:
+        """查询对外部客户门户可见的应收/应付账单列表（只读会话）。"""
+        async with _read_db() as session:
             cond = [ArApBill.ledger_id == ledger_id, ArApBill.portal_visible == 1]
             if counterparty_id is not None:
                 cond.append(ArApBill.counterparty_id == int(counterparty_id))
@@ -526,8 +533,8 @@ class PortalRepository(BaseRepository):
         counterparty_id: Optional[int] = None,
         limit: int = 50,
     ) -> list[dict]:
-        """查询历史往来对账单签认记录列表。"""
-        async with get_db() as session:
+        """查询历史往来对账单签认记录列表（只读会话）。"""
+        async with _read_db() as session:
             cond = [StatementConfirmation.ledger_id == ledger_id]
             if counterparty_id is not None:
                 cond.append(StatementConfirmation.counterparty_id == int(counterparty_id))
@@ -907,8 +914,8 @@ class PortalRepository(BaseRepository):
         message_id: int,
         counterparty_id: Optional[int] = None,
     ) -> Optional[dict]:
-        """按行级隔离权限查询工单消息附件下载所需路径与文件名。"""
-        async with get_db() as session:
+        """按行级隔离权限查询工单消息附件下载所需路径与文件名（只读会话）。"""
+        async with _read_db() as session:
             msg = (
                 await session.execute(
                     select(PortalMessage).where(
@@ -1122,18 +1129,16 @@ class PortalRepository(BaseRepository):
             fin = (
                 await session.execute(
                     text(
-                        """
+                        f"""
                         SELECT
                             COALESCE(SUM(CASE
                                 WHEN v.date >= :mstart AND a.category = '收入'
-                                     AND (v.description IS NULL OR v.description NOT LIKE '%结转%')
-                                     AND (v.voucher_no IS NULL OR v.voucher_no NOT LIKE '%-CLOSE')
+                                     AND {NOT_CLOSING_SQL_COND}
                                 THEN COALESCE(je.credit, 0) - COALESCE(je.debit, 0)
                                 ELSE 0 END), 0) AS revenue,
                             COALESCE(SUM(CASE
                                 WHEN v.date >= :mstart AND a.category = '费用'
-                                     AND (v.description IS NULL OR v.description NOT LIKE '%结转%')
-                                     AND (v.voucher_no IS NULL OR v.voucher_no NOT LIKE '%-CLOSE')
+                                     AND {NOT_CLOSING_SQL_COND}
                                 THEN COALESCE(je.debit, 0) - COALESCE(je.credit, 0)
                                 ELSE 0 END), 0) AS expense,
                             COALESCE(SUM(CASE
@@ -1186,6 +1191,7 @@ class PortalRepository(BaseRepository):
             ).all()
 
             def _dedup_prefix_ob(prefix: str) -> float:
+                """按科目编码前缀汇总截至目标月份的最新期初余额（优先使用一级科目期初）。"""
                 latest_by_code: dict[str, tuple[int, float]] = {}
                 for r in ob_rows:
                     code = str(r[0] or "")
@@ -1230,51 +1236,63 @@ class PortalRepository(BaseRepository):
         ledger_id: int,
         counterparty_id: Optional[int] = None,
     ) -> dict:
-        """汇总客户门户待审票据、未读工单与待确认账单计数。"""
+        """单条索引聚合 SQL 汇总客户门户待审票据、未读工单与待确认账单计数。"""
         today_str = date.today().isoformat()
-        async with get_db() as session:
-            # 票据审核统计
-            d_cond = [Document.ledger_id == ledger_id]
-            if counterparty_id is not None:
-                d_cond.append(Document.counterparty_id == int(counterparty_id))
-            docs = list((await session.execute(select(Document).where(and_(*d_cond)))).scalars().all())
-            doc_stats = {
-                "total": len(docs),
-                "pending": sum(1 for d in docs if (d.review_status or "pending") == "pending"),
-                "booked": sum(1 for d in docs if d.review_status == "booked"),
-                "rejected": sum(1 for d in docs if d.review_status == "rejected"),
-            }
-
-            # 工单统计
-            t_cond = [PortalTicket.ledger_id == ledger_id]
-            if counterparty_id is not None:
-                t_cond.append(PortalTicket.counterparty_id == int(counterparty_id))
-            tks = list((await session.execute(select(PortalTicket).where(and_(*t_cond)))).scalars().all())
-            ticket_stats = {
-                "total": len(tks),
-                "open": sum(1 for t in tks if t.status in ("open", "in_progress")),
-                "resolved": sum(1 for t in tks if t.status in ("resolved", "closed")),
-            }
-
-            # 往来账单统计
-            b_cond = [ArApBill.ledger_id == ledger_id, ArApBill.portal_visible == 1]
-            if counterparty_id is not None:
-                b_cond.append(ArApBill.counterparty_id == int(counterparty_id))
-            bills = list((await session.execute(select(ArApBill).where(and_(*b_cond)))).scalars().all())
-            open_bills = [b for b in bills if b.status in ("open", "partial")]
-            bill_stats = {
-                "open_count": len(open_bills),
-                "unconfirmed_count": sum(1 for b in bills if b.status in ("open", "partial", "settled") and not b.portal_confirmed_at),
-                "receivable_remaining_fen": sum(int(b.remaining_amount_fen or 0) for b in open_bills if b.bill_type == "receivable"),
-                "payable_remaining_fen": sum(int(b.remaining_amount_fen or 0) for b in open_bills if b.bill_type == "payable"),
-                "overdue_fen": sum(int(b.remaining_amount_fen or 0) for b in open_bills if (b.due_date or "") < today_str),
-            }
+        lid = int(ledger_id)
+        cp_id = int(counterparty_id) if counterparty_id is not None else None
+        async with _read_db() as session:
+            if cp_id is not None:
+                agg = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND counterparty_id = :cpid) AS doc_total,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND counterparty_id = :cpid AND COALESCE(review_status, 'pending') = 'pending') AS doc_pending,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND counterparty_id = :cpid AND review_status = 'booked') AS doc_booked,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND counterparty_id = :cpid AND review_status = 'rejected') AS doc_rejected,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND counterparty_id = :cpid) AS tk_total,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND counterparty_id = :cpid AND status IN ('open', 'in_progress')) AS tk_open,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND counterparty_id = :cpid AND status IN ('resolved', 'closed')) AS tk_resolved,
+                                (SELECT COUNT(id) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial')) AS bill_open_cnt,
+                                (SELECT COUNT(id) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial', 'settled') AND (portal_confirmed_at IS NULL OR portal_confirmed_at = '')) AS bill_unconf_cnt,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial') AND bill_type = 'receivable') AS bill_ar_fen,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial') AND bill_type = 'payable') AS bill_ap_fen,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND counterparty_id = :cpid AND status IN ('open', 'partial') AND COALESCE(due_date, '') < :today) AS bill_overdue_fen
+                            """
+                        ),
+                        {"lid": lid, "cpid": cp_id, "today": today_str},
+                    )
+                ).mappings().one()
+            else:
+                agg = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid) AS doc_total,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND COALESCE(review_status, 'pending') = 'pending') AS doc_pending,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND review_status = 'booked') AS doc_booked,
+                                (SELECT COUNT(id) FROM documents WHERE ledger_id = :lid AND review_status = 'rejected') AS doc_rejected,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid) AS tk_total,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND status IN ('open', 'in_progress')) AS tk_open,
+                                (SELECT COUNT(id) FROM portal_tickets WHERE ledger_id = :lid AND status IN ('resolved', 'closed')) AS tk_resolved,
+                                (SELECT COUNT(id) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial')) AS bill_open_cnt,
+                                (SELECT COUNT(id) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial', 'settled') AND (portal_confirmed_at IS NULL OR portal_confirmed_at = '')) AS bill_unconf_cnt,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial') AND bill_type = 'receivable') AS bill_ar_fen,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial') AND bill_type = 'payable') AS bill_ap_fen,
+                                (SELECT COALESCE(SUM(remaining_amount_fen), 0) FROM ar_ap_bills WHERE ledger_id = :lid AND portal_visible = 1 AND status IN ('open', 'partial') AND COALESCE(due_date, '') < :today) AS bill_overdue_fen
+                            """
+                        ),
+                        {"lid": lid, "today": today_str},
+                    )
+                ).mappings().one()
 
             cp_info = None
-            if counterparty_id is not None:
+            if cp_id is not None:
                 cp = (
                     await session.execute(
-                        select(Counterparty).where(and_(Counterparty.ledger_id == ledger_id, Counterparty.id == int(counterparty_id)))
+                        select(Counterparty).where(and_(Counterparty.ledger_id == lid, Counterparty.id == cp_id))
                     )
                 ).scalar_one_or_none()
                 if cp:
@@ -1290,7 +1308,22 @@ class PortalRepository(BaseRepository):
 
             return {
                 "counterparty": cp_info,
-                "documents": doc_stats,
-                "tickets": ticket_stats,
-                "bills": bill_stats,
+                "documents": {
+                    "total": int(agg["doc_total"] or 0),
+                    "pending": int(agg["doc_pending"] or 0),
+                    "booked": int(agg["doc_booked"] or 0),
+                    "rejected": int(agg["doc_rejected"] or 0),
+                },
+                "tickets": {
+                    "total": int(agg["tk_total"] or 0),
+                    "open": int(agg["tk_open"] or 0),
+                    "resolved": int(agg["tk_resolved"] or 0),
+                },
+                "bills": {
+                    "open_count": int(agg["bill_open_cnt"] or 0),
+                    "unconfirmed_count": int(agg["bill_unconf_cnt"] or 0),
+                    "receivable_remaining_fen": int(agg["bill_ar_fen"] or 0),
+                    "payable_remaining_fen": int(agg["bill_ap_fen"] or 0),
+                    "overdue_fen": int(agg["bill_overdue_fen"] or 0),
+                },
             }

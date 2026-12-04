@@ -1,4 +1,4 @@
-"""Database module: dashboard domain"""
+"""底层数据库模块：仪表盘指标与趋势汇总查询域。"""
 
 from .connection import get_conn, transaction, DB_PATH
 

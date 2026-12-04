@@ -2,8 +2,7 @@
 import html as _html
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import format_amount, show_toast, refresh_main, navigate, render_kpi_cards
-from app.components.ui_components import SectionHeader, KpiCard
+from app.components.ui_helpers import format_amount, show_toast, navigate, render_kpi_cards
 from app.services import LedgerService, ReportService
 from app.pages.reports_export import _export_balance_sheet, _export_balance_sheet_pdf
 
@@ -49,15 +48,10 @@ def render_balance_sheet():
                     on_change=lambda e: _refresh_report()
                 ).props("dense")
 
-    # ── Loading ──
-    loading_area = ui.column().classes("w-full items-center py-10")
-    with loading_area:
-        ui.spinner("dots", size="lg", color="primary")
-        ui.label("正在生成报表...").classes("text-sm mt-3").style("color:var(--c-text-muted)")
-
     report_area = ui.column().classes("w-full gap-3")
 
     def _do_export_with_loading(fmt):
+        """按所选格式执行资产负债表 Excel 或 PDF 导出。"""
         try:
             if fmt == "excel":
                 _export_balance_sheet()
@@ -67,7 +61,7 @@ def render_balance_sheet():
             show_toast(f"导出失败: {e}", "error")
 
     def _refresh_report():
-        loading_area.set_visibility(True)
+        """清空报表容器并按当前期间与同比设置重新渲染资产负债表。"""
         report_area.clear()
         try:
             _render_report_data(report_area, compare_mode.value)
@@ -77,10 +71,9 @@ def render_balance_sheet():
                     with ui.column().classes("report-empty"):
                         ui.label("⚠️").classes("report-empty__icon")
                         ui.label(f"加载失败: {e}").classes("report-empty__text").style("color:var(--c-danger)")
-        finally:
-            loading_area.set_visibility(False)
 
     def _on_period_change():
+        """切换资产负债表会计期间并刷新报表展示。"""
         state.selected_year = int(year_sel.value)
         state.selected_month = int(month_sel.value)
         state._dashboard_cache = None
@@ -90,6 +83,7 @@ def render_balance_sheet():
 
 
 def _render_report_data(container, compare_mom):
+    """查询资产负债表数据并在容器内渲染 KPI、平衡校验与双栏报表。"""
     lid = state.selected_ledger_id
     bs = ReportService.get_balance_sheet(lid, state.selected_year, state.selected_month)
     if not bs:
@@ -100,20 +94,6 @@ def _render_report_data(container, compare_mom):
                     ui.label("暂无资产负债表数据").classes("report-empty__text")
                     ui.label("请检查所选期间是否有凭证数据").classes("report-empty__hint")
         return
-
-    # 对比期间
-    if compare_mom == "mom":
-        prev_month = state.selected_month - 1
-        prev_year = state.selected_year
-        if prev_month < 1:
-            prev_month = 12
-            prev_year -= 1
-    else:
-        prev_year = state.selected_year - 1
-        prev_month = state.selected_month
-    bs_prev = ReportService.get_balance_sheet(lid, prev_year, prev_month)
-    if not bs_prev:
-        bs_prev = {"assets": [], "liabilities": [], "equity": [], "total_assets": 0, "total_liab": 0, "total_equity": 0}
 
     ta = bs.get("total_assets", 0) if isinstance(bs, dict) else 0
     tl = bs.get("total_liab", 0) if isinstance(bs, dict) else 0
@@ -135,6 +115,7 @@ def _render_report_data(container, compare_mom):
 
         # ── 表格构建 ──
         def _build_bs_table(title, items, icon, color_var):
+            """将资产或负债及权益明细行组装为防 XSS 转义的报表 HTML 表格。"""
             rows_html = ""
             safe_title = _html.escape(str(title or ""), quote=True)
             for item in items:
@@ -153,13 +134,13 @@ def _render_report_data(container, compare_mom):
                     <td class="tb-td tb-td-num">{format_amount(open_val)}</td>
                 </tr>'''
 
-            return f'''<table class="tb-table">
+            return f'''<div class="report-table-scroll"><table class="tb-table">
             <thead><tr>
                 <th class="tb-th">{safe_title}</th>
                 <th class="tb-th tb-th-num">期末余额</th>
                 <th class="tb-th tb-th-num">年初余额</th>
             </tr></thead>
-            <tbody>{rows_html}</tbody></table>'''
+            <tbody>{rows_html}</tbody></table></div>'''
 
         date_str = bs.get("date", "") if isinstance(bs, dict) else ""
         assets_items = bs.get("assets", [])
@@ -205,7 +186,7 @@ def _render_report_data(container, compare_mom):
             with ui.row().classes(f"report-footer__status {'report-footer__status--ok' if is_balanced else 'report-footer__status--error'}"):
                 ui.label("✓" if is_balanced else "✗").classes("text-base")
                 ui.label("资产 = 负债 + 所有者权益" if is_balanced else "不平衡")
-            with ui.row().classes("gap-6 report-footer__detail"):
+            with ui.row().classes("gap-4 flex-wrap report-footer__detail"):
                 ui.label(f"资产：{format_amount(ta)}")
                 ui.label(f"负债：{format_amount(tl)}")
                 ui.label(f"权益：{format_amount(te)}")

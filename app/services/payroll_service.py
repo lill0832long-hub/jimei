@@ -2,6 +2,7 @@
 import re
 
 from app.repository.payroll_repository import PayrollRepository
+from app.services._cache import run_async_write
 from app.services._utils import run_async, to_dict
 
 
@@ -9,6 +10,7 @@ _payroll_repo = PayrollRepository()
 
 
 class PayrollService:
+    """工资核算与员工薪酬档案服务层（金额统一按分存储）。"""
     @staticmethod
     def _validate_period(period: str) -> str:
         """校验工资期间格式必须为合法的 6 位 YYYYMM 字符串。"""
@@ -29,12 +31,15 @@ class PayrollService:
         name = str(name or "").strip()
         if not employee_no or not name:
             raise ValueError("员工编号和姓名不能为空")
-        return to_dict(run_async(_payroll_repo.create_employee(
-            ledger_id,
-            employee_no=employee_no,
-            name=name,
-            department=str(department or "未分配部门").strip(),
-        )))
+        return to_dict(run_async_write(
+            _payroll_repo.create_employee(
+                ledger_id,
+                employee_no=employee_no,
+                name=name,
+                department=str(department or "未分配部门").strip(),
+            ),
+            ledger_id=ledger_id,
+        ))
 
     @staticmethod
     def save_record(
@@ -64,17 +69,20 @@ class PayrollService:
         if net_salary < 0:
             raise ValueError("实发工资不能为负数")
         employee_cost = gross_salary + employer_contributions
-        return to_dict(run_async(_payroll_repo.save_record(
-            ledger_id,
-            employee_id,
-            period,
-            gross_salary=gross_salary,
-            employee_deductions=employee_deductions,
-            employer_contributions=employer_contributions,
-            individual_income_tax=individual_income_tax,
-            net_salary=net_salary,
-            employee_cost=employee_cost,
-        )))
+        return to_dict(run_async_write(
+            _payroll_repo.save_record(
+                ledger_id,
+                employee_id,
+                period,
+                gross_salary=gross_salary,
+                employee_deductions=employee_deductions,
+                employer_contributions=employer_contributions,
+                individual_income_tax=individual_income_tax,
+                net_salary=net_salary,
+                employee_cost=employee_cost,
+            ),
+            ledger_id=ledger_id,
+        ))
 
     @staticmethod
     def get_department_summary(ledger_id, start_period, end_period):

@@ -1,7 +1,7 @@
 """报表 — 科目余额表"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import format_amount, render_kpi_cards
+from app.components.ui_helpers import render_kpi_cards
 from app.services import LedgerService, ReportService
 
 
@@ -78,7 +78,7 @@ def render_accounts():
     ]
 
     with ui.card().classes("report-card"):
-        tbl = ui.table(columns=cols, rows=rows, row_key="name", pagination={"rowsPerPage": 50}).classes("w-full")
+        tbl = ui.table(columns=cols, rows=rows, row_key="name", pagination={"rowsPerPage": 20}).classes("w-full")
 
         for col_name in ["opening", "debit", "credit", "closing"]:
             slot_template = (

@@ -104,7 +104,7 @@ def _show_add_budget_dialog(ledger_id: int, year: int, month: int):
     accounts = AccountService.get_all()
     account_options = {f"{a['code']} {a['name']}": a for a in accounts}
 
-    with d, ui.card().classes("w-[480px]"):
+    with d, ui.card().classes("w-[480px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("➕ 添加预算科目").classes("text-lg font-bold")
         with ui.card_section().classes("gap-3"):
@@ -131,6 +131,7 @@ def _show_add_budget_dialog(ledger_id: int, year: int, month: int):
 
 
 def _do_save_budget(d, ledger_id, year, month, account, amount, desc):
+    """校验预算金额与科目后保存预算设置记录。"""
     if not account:
         show_toast("请选择科目", "warning")
         return

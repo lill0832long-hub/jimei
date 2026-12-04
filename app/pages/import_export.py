@@ -2,13 +2,13 @@
 import os, tempfile
 from datetime import datetime
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
+from app.components.ui_components import SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
-from app.utils.pdf import build_pdf
 from app.services import LedgerService, VoucherService, ReportService
 
 def render_import():
+    """渲染凭证批量导入页面，支持模板下载与 Excel 上传导入。"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -60,6 +60,7 @@ def render_import():
 
 
 async def do_import(upload_event):
+    """异步读取上传的 Excel 文件并批量导入记账凭证数据。"""
     import tempfile, os
     lid = state.selected_ledger_id
     if not lid:
@@ -90,12 +91,13 @@ async def do_import(upload_event):
         errors = result.get("errors", [])
 
         if imported > 0:
+            state._dashboard_cache = None
             msg = f"✅ 成功导入 {imported} 张凭证"
             if errors:
                 msg += f"（{len(errors)} 行有误）"
             show_toast(msg, "success" if not errors else "warning")
             if errors:
-                with ui.dialog() as err_dlg, ui.card().classes("w-[500px]"):
+                with ui.dialog() as err_dlg, ui.card().classes("w-[500px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
                     ui.label("⚠️ 导入错误详情").classes("text-base font-bold mb-2")
                     with ui.card_section().classes("max-h-[300px] overflow-y-auto"):
                         for err in errors[:20]:
@@ -120,16 +122,19 @@ def _generate_template():
     """生成 Excel 模板文件"""
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment
-    import tempfile
+    from app.pages.reports_export import _apply_default_workbook_font
 
     wb = openpyxl.Workbook()
+    _apply_default_workbook_font(wb)
     ws = wb.active
     ws.title = "凭证导入模板"
 
     headers = ["日期", "摘要", "科目代码", "科目名称", "借方金额", "贷方金额"]
     ws.append(headers)
+    header_font = Font(name="LXGW Neo XiHei Plus", bold=True, color="FFFFFF")
+    body_font = Font(name="LXGW Neo XiHei Plus", size=10)
     for cell in ws[1]:
-        cell.font = Font(bold=True, color="FFFFFF")
+        cell.font = header_font
         cell.fill = PatternFill(start_color="2196F3", end_color="2196F3", fill_type="solid")
         cell.alignment = Alignment(horizontal="center")
 
@@ -142,6 +147,8 @@ def _generate_template():
     ]
     for row in examples:
         ws.append(row)
+        for cell in ws[ws.max_row]:
+            cell.font = body_font
 
     ws.column_dimensions["A"].width = 12
     ws.column_dimensions["B"].width = 20
@@ -153,32 +160,6 @@ def _generate_template():
     tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
     wb.save(tmp.name)
     return tmp.name
-
-
-# ===== 5. 期末结转 =====
-
-def _get_voucher_entry_rows(lid, year, month):
-    """展开当月凭证分录行供 Excel/PDF 导出，避免导出空列或全零"""
-    from app.services import AccountService
-    entries = AccountService.get_general_ledger(lid, year=year, month=month) or []
-    if entries:
-        return entries
-    vouchers = VoucherService.get_all(lid, year, month, limit=500) or []
-    flat = []
-    for v in vouchers:
-        detail = VoucherService.get_detail(lid, v.get("voucher_no", ""))
-        for e in (detail.get("entries", []) if detail else []):
-            flat.append({
-                "voucher_no": v.get("voucher_no", ""),
-                "date": v.get("date", ""),
-                "summary": e.get("summary") or v.get("description", ""),
-                "account_code": e.get("account_code", ""),
-                "account_name": e.get("account_name", ""),
-                "debit": e.get("debit", 0) or 0,
-                "credit": e.get("credit", 0) or 0,
-                "status": v.get("status", ""),
-            })
-    return flat
 
 
 _FORMULA_PREFIX_CHARS = ("=", "+", "-", "@", "\t", "\r")
@@ -196,223 +177,8 @@ def sanitize_spreadsheet_cell(value):
     return value
 
 
-def _export_vouchers_excel():
-    """导出凭证列表为 Excel"""
-    try:
-        lid = state.selected_ledger_id
-        export_dir = os.path.join(os.path.dirname(__file__), "exports")
-        os.makedirs(export_dir, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"凭证列表_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
-        fpath = os.path.join(export_dir, fname)
-        vouchers = _get_voucher_entry_rows(lid, state.selected_year, state.selected_month)
-        if not vouchers:
-            show_toast("当月无凭证数据", "warning")
-            return
-        import openpyxl
-        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "凭证列表"
-        headers = ["凭证号", "日期", "摘要", "科目代码", "科目名称", "借方", "贷方", "状态"]
-        ws.append(headers)
-        for cell in ws[1]:
-            cell.font = Font(bold=True, color="FFFFFF", size=11)
-            cell.fill = PatternFill(start_color="C8102E", end_color="C8102E", fill_type="solid")
-            cell.alignment = Alignment(horizontal="center")
-        thin = Side(style="thin", color="E5E7EB")
-        border = Border(left=thin, right=thin, top=thin, bottom=thin)
-        for v in vouchers:
-            row = [
-                sanitize_spreadsheet_cell(v.get("voucher_no", "")),
-                sanitize_spreadsheet_cell(v.get("date", "")),
-                sanitize_spreadsheet_cell(v.get("summary", "") or v.get("voucher_desc", "")),
-                sanitize_spreadsheet_cell(v.get("account_code", "")),
-                sanitize_spreadsheet_cell(v.get("account_name", "")),
-                float(v.get("debit", 0) or 0),
-                float(v.get("credit", 0) or 0),
-                sanitize_spreadsheet_cell(v.get("status", "posted")),
-            ]
-            ws.append(row)
-            for cell in ws[ws.max_row]:
-                cell.border = border
-                cell.alignment = Alignment(horizontal="center")
-        for col, width in zip("ABCDEFGH", [14, 12, 24, 12, 16, 14, 14, 10]):
-            ws.column_dimensions[col].width = width
-        wb.save(fpath)
-        show_toast(f"✅ 凭证列表已导出 → {fname}", "success")
-        refresh_main()
-    except Exception as e:
-        show_toast(f"❌ Excel导出失败: {e}", "error")
-
-def _export_vouchers_pdf():
-    """导出凭证列表为 PDF"""
-    try:
-        lid = state.selected_ledger_id
-        export_dir = os.path.join(os.path.dirname(__file__), "exports")
-        os.makedirs(export_dir, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"凭证列表_{state.selected_year}{state.selected_month:02d}_{ts}.pdf"
-        fpath = os.path.join(export_dir, fname)
-        vouchers = _get_voucher_entry_rows(lid, state.selected_year, state.selected_month)
-        if not vouchers:
-            show_toast("当月无凭证数据", "warning")
-            return
-        build_pdf(fpath, "凭证列表", vouchers,
-                  ["凭证号", "日期", "摘要", "科目代码", "科目名称", "借方", "贷方", "状态"],
-                  lambda v: [v.get("voucher_no", ""), v.get("date", ""), v.get("summary", "") or v.get("voucher_desc", ""),
-                             v.get("account_code", ""), v.get("account_name", ""),
-                             f'¥{float(v.get("debit", 0) or 0):,.2f}', f'¥{float(v.get("credit", 0) or 0):,.2f}', v.get("status", "posted")])
-        show_toast(f"✅ 凭证列表PDF已导出 → {fname}", "success")
-        refresh_main()
-    except Exception as e:
-        show_toast(f"❌ PDF导出失败: {e}", "error")
-
-def _export_account_balances_excel():
-    """导出科目余额表为 Excel"""
-    try:
-        lid = state.selected_ledger_id
-        export_dir = os.path.join(os.path.dirname(__file__), "exports")
-        os.makedirs(export_dir, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"科目余额表_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
-        fpath = os.path.join(export_dir, fname)
-        balances = ReportService.get_account_balances(lid, state.selected_year, state.selected_month)
-        if not balances:
-            show_toast("无科目余额数据", "warning")
-            return
-        import openpyxl
-        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "科目余额表"
-        headers = ["科目代码", "科目名称", "类别", "期初余额", "本期借方", "本期贷方", "期末余额"]
-        ws.append(headers)
-        for cell in ws[1]:
-            cell.font = Font(bold=True, color="FFFFFF", size=11)
-            cell.fill = PatternFill(start_color="C8102E", end_color="C8102E", fill_type="solid")
-            cell.alignment = Alignment(horizontal="center")
-        thin = Side(style="thin", color="E5E7EB")
-        border = Border(left=thin, right=thin, top=thin, bottom=thin)
-        for b in balances:
-            row = [
-                sanitize_spreadsheet_cell(b.get("code", "")),
-                sanitize_spreadsheet_cell(b.get("name", "")),
-                sanitize_spreadsheet_cell(b.get("category", "")),
-                float(b.get("opening_balance", 0) or 0),
-                float(b.get("period_debit", b.get("debit", 0)) or 0),
-                float(b.get("period_credit", b.get("credit", 0)) or 0),
-                float(b.get("closing_balance", b.get("balance", 0)) or 0),
-            ]
-            ws.append(row)
-            for cell in ws[ws.max_row]:
-                cell.border = border
-                cell.alignment = Alignment(horizontal="center")
-        for col, width in zip("ABCDEFG", [12, 16, 10, 14, 14, 14, 14]):
-            ws.column_dimensions[col].width = width
-        wb.save(fpath)
-        show_toast(f"✅ 科目余额表已导出 → {fname}", "success")
-        refresh_main()
-    except Exception as e:
-        show_toast(f"❌ Excel导出失败: {e}", "error")
-
-def _export_account_balances_pdf():
-    """导出科目余额表为 PDF"""
-    try:
-        lid = state.selected_ledger_id
-        export_dir = os.path.join(os.path.dirname(__file__), "exports")
-        os.makedirs(export_dir, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"科目余额表_{state.selected_year}{state.selected_month:02d}_{ts}.pdf"
-        fpath = os.path.join(export_dir, fname)
-        balances = ReportService.get_account_balances(lid, state.selected_year, state.selected_month)
-        if not balances:
-            show_toast("无科目余额数据", "warning")
-            return
-        build_pdf(fpath, "科目余额表", balances,
-                  ["科目代码", "科目名称", "类别", "期初余额", "本期借方", "本期贷方", "期末余额"],
-                  lambda b: [b.get("code", ""), b.get("name", ""), b.get("category", ""),
-                             f'¥{float(b.get("opening_balance", 0) or 0):,.2f}',
-                             f'¥{float(b.get("period_debit", b.get("debit", 0)) or 0):,.2f}',
-                             f'¥{float(b.get("period_credit", b.get("credit", 0)) or 0):,.2f}',
-                             f'¥{float(b.get("closing_balance", b.get("balance", 0)) or 0):,.2f}'])
-        show_toast(f"✅ 科目余额表PDF已导出 → {fname}", "success")
-        refresh_main()
-    except Exception as e:
-        show_toast(f"❌ PDF导出失败: {e}", "error")
-
-def _export_journal_excel():
-    """导出凭证分录为 Excel"""
-    try:
-        lid = state.selected_ledger_id
-        export_dir = os.path.join(os.path.dirname(__file__), "exports")
-        os.makedirs(export_dir, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"凭证分录_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
-        fpath = os.path.join(export_dir, fname)
-        vouchers = _get_voucher_entry_rows(lid, state.selected_year, state.selected_month)
-        if not vouchers:
-            show_toast("当月无凭证数据", "warning")
-            return
-        import openpyxl
-        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "凭证分录"
-        headers = ["凭证号", "日期", "摘要", "科目代码", "科目名称", "借方金额", "贷方金额"]
-        ws.append(headers)
-        for cell in ws[1]:
-            cell.font = Font(bold=True, color="FFFFFF", size=11)
-            cell.fill = PatternFill(start_color="0F766E", end_color="0F766E", fill_type="solid")
-            cell.alignment = Alignment(horizontal="center")
-        thin = Side(style="thin", color="E5E7EB")
-        border = Border(left=thin, right=thin, top=thin, bottom=thin)
-        for v in vouchers:
-            row = [
-                sanitize_spreadsheet_cell(v.get("voucher_no", "")),
-                sanitize_spreadsheet_cell(v.get("date", "")),
-                sanitize_spreadsheet_cell(v.get("summary", "") or v.get("voucher_desc", "")),
-                sanitize_spreadsheet_cell(v.get("account_code", "")),
-                sanitize_spreadsheet_cell(v.get("account_name", "")),
-                float(v.get("debit", 0) or 0),
-                float(v.get("credit", 0) or 0),
-            ]
-            ws.append(row)
-            for cell in ws[ws.max_row]:
-                cell.border = border
-                cell.alignment = Alignment(horizontal="center")
-        for col, width in zip("ABCDEFG", [14, 12, 24, 12, 16, 14, 14]):
-            ws.column_dimensions[col].width = width
-        wb.save(fpath)
-        show_toast(f"✅ 凭证分录已导出 → {fname}", "success")
-        refresh_main()
-    except Exception as e:
-        show_toast(f"❌ Excel导出失败: {e}", "error")
-
-def _export_journal_pdf():
-    """导出凭证分录为 PDF"""
-    try:
-        lid = state.selected_ledger_id
-        export_dir = os.path.join(os.path.dirname(__file__), "exports")
-        os.makedirs(export_dir, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"凭证分录_{state.selected_year}{state.selected_month:02d}_{ts}.pdf"
-        fpath = os.path.join(export_dir, fname)
-        vouchers = _get_voucher_entry_rows(lid, state.selected_year, state.selected_month)
-        if not vouchers:
-            show_toast("当月无凭证数据", "warning")
-            return
-        build_pdf(fpath, "凭证分录", vouchers,
-                  ["凭证号", "日期", "摘要", "科目代码", "科目名称", "借方金额", "贷方金额"],
-                  lambda v: [v.get("voucher_no", ""), v.get("date", ""), v.get("summary", "") or v.get("voucher_desc", ""),
-                             v.get("account_code", ""), v.get("account_name", ""),
-                             f'¥{float(v.get("debit", 0) or 0):,.2f}', f'¥{float(v.get("credit", 0) or 0):,.2f}'])
-        show_toast(f"✅ 凭证分录PDF已导出 → {fname}", "success")
-        refresh_main()
-    except Exception as e:
-        show_toast(f"❌ PDF导出失败: {e}", "error")
-
 def render_export():
+    """渲染数据导出工作台及最近导出文件列表。"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -441,7 +207,9 @@ def render_export():
                             ui.label(desc).classes("text-xs mt-0.5").style("color:var(--c-text-muted)")
                         with ui.card_section().classes("py-1.5 px-3"):
                             def _make_export_handler(t, btn_ref):
+                                """为指定导出类型构造带按钮加载态保护的点击回调。"""
                                 def _handler():
+                                    """触发对应数据导出并在执行完毕后恢复按钮加载态。"""
                                     btn_ref.props("loading")
                                     try:
                                         _do_export_by_type(t)
@@ -468,12 +236,7 @@ def render_export():
         else:
             with ui.card_section().classes("py-6 px-4"):
                 ui.label("暂无导出文件").classes("text-sm text-center").style("color:var(--c-text-muted)")
-def do_export(export_type):
-    """导出入口（兼容旧调用）"""
-    try:
-        _do_export_by_type(export_type)
-    except Exception as e:
-        show_toast(f"❌ 导出失败: {e}", "error")
+
 
 def _do_export_by_type(export_type):
     """执行导出（无 loading 状态，供 loading 包装器调用）"""

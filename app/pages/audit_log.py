@@ -1,12 +1,13 @@
 """审计日志 — 独立页面"""
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
+from app.components.ui_components import SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast
 from app.services import AuthService
 
 
 def _resolve_audit_ledger_id(requested_lid=None):
+    """按当前用户角色与审计权限解析可查询的账套范围。"""
     actor = state.current_user if isinstance(state.current_user, dict) else None
     if not actor or not AuthService.check_permission(actor, "view_audit_log"):
         return None, False
@@ -21,6 +22,7 @@ def _resolve_audit_ledger_id(requested_lid=None):
 
 
 def render_audit_log():
+    """渲染操作审计日志页面，支持按模块、动作与日期区间筛选查询。"""
     lid, allowed = _resolve_audit_ledger_id(state.selected_ledger_id)
     if not allowed:
         with ui.card().classes("w-full"):
@@ -39,7 +41,7 @@ def render_audit_log():
 
         # ── 筛选区 ──
         with ui.card_section().classes("py-2 px-4 border-b border-grey-1"):
-            with ui.row().classes("gap-2 items-end"):
+            with ui.row().classes("gap-2 items-end flex-wrap"):
                 module_sel = ui.select(
                     options={
                         "": "全部模块",
@@ -129,6 +131,7 @@ def _do_query(ledger_id, module, action, start_date, end_date):
 def _make_query_handler(lid, module_sel, action_in, date_start, date_end):
     """生成查询按钮的 handler（闭包捕获 element 引用）"""
     def handler():
+        """响应查询按钮点击，按当前筛选条件重新加载审计日志表格。"""
         new_rows = _do_query(
             lid,
             module_sel.value,
@@ -147,6 +150,7 @@ def _make_query_handler(lid, module_sel, action_in, date_start, date_end):
 def _make_reset_handler(lid, module_sel, action_in, date_start, date_end):
     """生成重置按钮的 handler"""
     def handler():
+        """重置审计日志筛选条件并重新加载默认列表。"""
         module_sel.value = ""
         action_in.value = ""
         date_start.value = ""

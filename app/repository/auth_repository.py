@@ -1,34 +1,50 @@
-"""Auth repository — users and audit logs."""
+"""认证与审计仓储 — 管理用户账号、角色状态及系统操作审计日志。"""
 from sqlalchemy import select, and_
 from app.models.user import User
 from app.models.audit_log import AuditLog
-from app.models.base import get_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from .base import BaseRepository
 
 
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
+
+
 class AuthRepository(BaseRepository):
+    """用户账号认证与角色权限数据访问仓储。"""
     model = User
 
     async def get_by_username(self, username: str):
         """按用户名异步查询用户 ORM 记录。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(User).where(User.username == username)
             result = await session.execute(stmt)
             return result.scalar_one_or_none()
 
     async def get_by_id(self, user_id: int):
         """按用户 ID 异步查询用户 ORM 记录。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             return await session.get(User, user_id)
 
     async def get_all(self, ledger_id: int = None):
         """查询全部用户或按账套 ID 筛选内部成员列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(User)
             if ledger_id is not None:
                 stmt = stmt.where(User.ledger_id == ledger_id)
             result = await session.execute(stmt)
             return result.scalars().all()
+
+    async def get_all_dicts(self, ledger_id: int = None) -> list[dict]:
+        """以只读 Core 投影查询用户字典列表，跳过全量 ORM 转换。"""
+        tbl = User.__table__
+        async with _read_db() as session:
+            stmt = select(tbl)
+            if ledger_id is not None:
+                stmt = stmt.where(tbl.c.ledger_id == ledger_id)
+            res = await session.execute(stmt)
+            return [dict(r) for r in res.mappings().all()]
 
     async def create(self, username: str, password_hash: str, role: str = "user", ledger_id: int = None, **kwargs):
         """持久化新建系统用户账号记录。"""
@@ -71,11 +87,12 @@ class AuthRepository(BaseRepository):
 
 
 class AuditRepository(BaseRepository):
+    """系统操作审计日志数据访问仓储。"""
     model = AuditLog
 
     async def get_logs(self, ledger_id: int, limit: int = 50, module: str = None, action: str = None):
         """按账套、模块、动作与日期区间查询操作审计日志。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(AuditLog).where(AuditLog.ledger_id == ledger_id)
             if module:
                 stmt = stmt.where(AuditLog.module == module)

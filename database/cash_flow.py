@@ -1,4 +1,4 @@
-"""Database module: cash_flow domain"""
+"""底层数据库模块：现金流量分类与现金流量表计算域。"""
 
 from .connection import get_conn, transaction, DB_PATH, clear_query_cache
 

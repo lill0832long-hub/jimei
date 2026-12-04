@@ -93,7 +93,6 @@ def search_vouchers(keyword, limit=10):
 def search_accounts_by_kw(keyword, limit=10):
     """按科目编码或名称关键词模糊检索会计科目。"""
     return AccountService.search(keyword, limit)
-# show_voucher_detail imported locally in open_global_search to avoid circular import
 
 def format_amount(value, show_currency=True):
     """统一金额格式化：¥1,234.56 或 —"""
@@ -219,6 +218,18 @@ _MERGED_PAGE_ALIASES = {
 }
 
 
+def _sync_shell_after_nav(page: str, close_drawer: bool = True, resize_charts: bool = True):
+    """导航或切换标签后合并单次轻量 JS 同步侧边栏/底栏/标签滚位、按需收起抽屉并触发图表自适应。"""
+    import json as _json
+    pg_js = _json.dumps(str(page or ""))
+    js_parts = [f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem({pg_js})"]
+    if close_drawer:
+        js_parts.append("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer({fromNav:true})")
+    if resize_charts:
+        js_parts.append("window.nivoResponsive&&window.nivoResponsive.scheduleChartResize(120)")
+    ui.run_javascript(";".join(js_parts))
+
+
 def navigate(page):
     """页面导航 — 每客户端独立 Tab 架构（支持合并板块自动定位子标签页）"""
     alias = _MERGED_PAGE_ALIASES.get(page)
@@ -236,7 +247,7 @@ def navigate(page):
         and state.active_tab_idx < len(state.tabs)
     ):
         if state.tabs[state.active_tab_idx]["key"] == page:
-            ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem('{page}')")
+            _sync_shell_after_nav(page, close_drawer=True, resize_charts=False)
             return
 
     # 查找是否已有该页面的 tab
@@ -259,8 +270,8 @@ def navigate(page):
     if page not in _PAGES_KEEPING_VOUCHER:
         state.selected_voucher_no = None
 
-    # 先同步 sidebar active 状态（避免内容区按钮触发导航后被 _rebuild_tabs 清理导致脚本丢弃）
-    ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem('{page}')")
+    # 先同步 sidebar / bottom-nav active 状态并收起移动抽屉（避免 _rebuild_tabs 清理触发源导致脚本丢弃）
+    _sync_shell_after_nav(page, close_drawer=True)
 
     # 同步即时重建 tab 栏与内容区（不再在按钮 slot 内创建泄漏的 ui.timer）
     _rebuild_tabs()
@@ -310,7 +321,7 @@ def do_inline_search(search_input):
     vouchers = search_vouchers(kw)
     accounts = search_accounts_by_kw(kw)
     
-    with ui.dialog() as dialog, ui.card().style("width: 600px; max-width: 90vw;"):
+    with ui.dialog() as dialog, ui.card().style("width: 600px; max-width: 95vw;"):
         ui.label("搜索结果: %s" % kw).classes("text-lg font-bold mb-3")
         
         with ui.column().style("max-height: 500px; overflow-y: auto;"):
@@ -323,18 +334,20 @@ def do_inline_search(search_input):
                     vtotal = v.get("total_debit", 0)
                     
                     def make_click(vno=vno):
+                        """构造凭证搜索结果行的点击跳转回调。"""
                         def handler():
+                            """关闭搜索弹窗并跳转到指定凭证详情页。"""
                             dialog.close()
                             state.selected_voucher_no = vno
                             navigate("voucher_detail")
                         return handler
                     
-                    with ui.row().classes("items-center gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
+                    with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
                             .on_click(make_click()):
                         ui.icon("receipt", size="18px").style("color: var(--c-warning)")
-                        ui.label(vno).classes("text-sm font-mono").style("color: var(--c-primary); min-width: 100px;")
-                        ui.label(vdate).classes("text-xs").style("color: var(--c-text-muted); min-width: 80px;")
-                        ui.label(vdesc[:35]).classes("text-sm flex-1").style("color: var(--c-text-secondary)")
+                        ui.label(vno).classes("text-sm font-mono").style("color: var(--c-primary); min-width: 92px;")
+                        ui.label(vdate).classes("text-xs").style("color: var(--c-text-muted); min-width: 76px;")
+                        ui.label(vdesc[:35]).classes("text-sm flex-1 min-w-0").style("color: var(--c-text-secondary)")
                         ui.label("CNY {:,.2f}".format(vtotal)).classes("text-sm font-mono").style("color: var(--c-text-primary)")
             
             if accounts:
@@ -344,13 +357,15 @@ def do_inline_search(search_input):
                     name = a.get("name", "")
                     
                     def make_acct_click(c=code):
+                        """构造科目搜索结果行的点击跳转回调。"""
                         def handler():
+                            """关闭搜索弹窗并钻取到指定科目明细账。"""
                             dialog.close()
                             state.drill_down_account_code = c
                             navigate("account_ledger")
                         return handler
                     
-                    with ui.row().classes("items-center gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
+                    with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
                             .on_click(make_acct_click()):
                         ui.icon("account_tree", size="18px").style("color: var(--c-success)")
                         ui.label(code).classes("text-sm font-mono").style("color: var(--c-success); min-width: 80px;")
@@ -366,7 +381,7 @@ def do_inline_search(search_input):
 
 def open_global_search():
     """全局搜索弹窗"""
-    with ui.dialog() as dialog, ui.card().style("width: 650px; max-width: 90vw;"):
+    with ui.dialog() as dialog, ui.card().style("width: 650px; max-width: 95vw;"):
         ui.label("全局搜索").classes("text-lg font-bold mb-3")
         
         search_input = ui.input(placeholder="输入凭证号、摘要、科目名称...", icon="search") \
@@ -375,6 +390,7 @@ def open_global_search():
         results_container = ui.column().classes("mt-3").style("max-height: 400px; overflow-y: auto;")
         
         def do_search(e=None):
+            """根据输入关键词实时检索凭证与科目并刷新结果列表。"""
             results_container.clear()
             kw = search_input.value
             if not kw or not kw.strip():
@@ -393,18 +409,20 @@ def open_global_search():
                         vtotal = v.get("total_debit", 0)
                         
                         def make_click(vno=vno):
+                            """构造全局搜索凭证行的点击跳转回调。"""
                             def handler():
+                                """关闭全局搜索弹窗并跳转到凭证中心定位指定凭证。"""
                                 dialog.close()
                                 state.selected_voucher_no = vno
                                 navigate("journal")
                             return handler
                         
-                        with ui.row().classes("items-center gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
+                        with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
                                 .on_click(make_click()):
                             ui.icon("receipt", size="18px").style("color: var(--c-primary)")
-                            ui.label(vno).classes("text-sm font-mono").style("color: var(--c-primary); min-width: 100px;")
-                            ui.label(vdate).classes("text-xs").style("color: var(--c-text-muted); min-width: 80px;")
-                            ui.label(vdesc[:35]).classes("text-sm flex-1").style("color: var(--c-text-primary)")
+                            ui.label(vno).classes("text-sm font-mono").style("color: var(--c-primary); min-width: 92px;")
+                            ui.label(vdate).classes("text-xs").style("color: var(--c-text-muted); min-width: 76px;")
+                            ui.label(vdesc[:35]).classes("text-sm flex-1 min-w-0").style("color: var(--c-text-primary)")
                             ui.label("¥{:,.2f}".format(vtotal)).classes("text-sm font-mono").style("color: var(--c-text-primary)")
                 
                 # Search accounts
@@ -416,13 +434,15 @@ def open_global_search():
                         name = a.get("name", "")
                         
                         def make_acct_click(c=code):
+                            """构造全局搜索科目行的点击跳转回调。"""
                             def handler():
+                                """关闭全局搜索弹窗并钻取到账簿查询页筛选指定科目。"""
                                 dialog.close()
                                 state.drill_down_account_code = c
                                 navigate("general_ledger")
                             return handler
                         
-                        with ui.row().classes("items-center gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
+                        with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
                                 .on_click(make_acct_click()):
                             ui.icon("account_tree", size="18px").style("color: var(--c-success)")
                             ui.label(code).classes("text-sm font-mono").style("color: var(--c-success); min-width: 80px;")
@@ -476,7 +496,7 @@ def _rebuild_tabs():
 
 
 def _rebuild_tab_bar():
-    """重渲染 tab 栏（仅 tab 标签部分，单行横向滚动不遮挡内容）"""
+    """更新顶部 tab 栏（已有 tab 集合未变时仅原位切换 active 类，零重建、零 WebSocket 销毁开销）。"""
     container = state.tab_bar_container
     if container is None:
         return
@@ -484,30 +504,55 @@ def _rebuild_tab_bar():
         _ = container.client
     except RuntimeError:
         state.tab_bar_container = None
+        state._tab_bar_elements = None
         return
     # 在 clear() 之前先快照 tabs 与 active_idx，避免删除触发事件的按钮后丢失引用
     tabs = list(state.tabs)
     active_idx = state.active_tab_idx
+    tab_keys = [t["key"] for t in tabs]
+
+    # 快路径：仅切换已打开的 Tab 时原位切换样式类，不触发容器 clear()/重建与客户端 Tailwind JIT 复扫
+    cached = getattr(state, "_tab_bar_elements", None)
+    if (
+        isinstance(cached, list)
+        and len(cached) == len(tabs)
+        and all(cached[i][0] == tab_keys[i] for i in range(len(tabs)))
+    ):
+        try:
+            for i, (_k, el, was_active) in enumerate(cached):
+                _ = el.client
+                is_active = (i == active_idx)
+                if is_active != was_active:
+                    if is_active:
+                        el.classes(add="tab-item--active", remove="tab-item--inactive")
+                    else:
+                        el.classes(add="tab-item--inactive", remove="tab-item--active")
+                    cached[i] = (_k, el, is_active)
+            return
+        except Exception:
+            state._tab_bar_elements = None
+
     try:
         container.clear()
+        new_cached = []
         with container:
             for i, tab in enumerate(tabs):
                 is_active = (i == active_idx)
                 tab_label = tab["label"]
                 tab_classes = "tab-item tab-item--active" if is_active else "tab-item tab-item--inactive"
 
-                with ui.element("div").classes(f"{tab_classes} row no-wrap items-center cursor-pointer").on(
+                tab_el = ui.element("div").classes(f"{tab_classes} row no-wrap items-center cursor-pointer").on(
                     "click", lambda _i=i: switch_tab(_i)
-                ):
+                )
+                with tab_el:
                     ui.label(tab_label).classes("tab-label")
                     ui.button(icon="close", color=None).on(
                         "click.stop", lambda _i=i: close_tab(_i)
                     ).props("flat dense round size=xs").classes("tab-close-btn").style("min-width:22px;min-height:22px;")
-        ui.run_javascript(
-            "var a=document.querySelector('.tab-bar-row .tab-item--active');"
-            "if(a&&a.scrollIntoView)a.scrollIntoView({inline:'nearest',block:'nearest'});"
-        )
+                new_cached.append((tab["key"], tab_el, is_active))
+        state._tab_bar_elements = new_cached
     except Exception as _err:
+        state._tab_bar_elements = None
         print(f"[_rebuild_tab_bar] error: {_err}")
 
 
@@ -544,7 +589,7 @@ def switch_tab(idx):
     state.active_tab_idx = idx
     state.current_page = state.tabs[idx]["key"]
     _rebuild_tabs()
-    ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem('{state.current_page}')")
+    _sync_shell_after_nav(state.current_page, close_drawer=False)
 
 
 def close_tab(idx):
@@ -565,20 +610,310 @@ def close_tab(idx):
         elif idx < state.active_tab_idx:
             state.active_tab_idx -= 1
     _rebuild_tabs()
-    ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem('{state.current_page}')")
+    _sync_shell_after_nav(state.current_page, close_drawer=False)
 
 
-# ===== Header =====
+# ===== Header & Mobile Shell =====
+
+
+_ROLE_LABELS = {
+    "admin": "平台管理员",
+    "tenant_admin": "企业管理员",
+    "accountant": "会计",
+    "reviewer": "复核员",
+    "poster": "记账员",
+}
+
+_PERIOD_MIN_YEAR = 2020
+_PERIOD_MAX_YEAR = 2030
+
+
+def _period_year_options():
+    """返回可选会计年份列表（固定覆盖 2020–2030，防止下拉框出现越界 None）。"""
+    return list(range(_PERIOD_MIN_YEAR, _PERIOD_MAX_YEAR + 1))
+
+
+def _clamp_period(year, month):
+    """将会计期间 (year, month) 钳制在有效可选区间 [2020-01, 2030-12] 内。"""
+    y = int(year)
+    m = int(month)
+    if m < 1:
+        m = 12
+        y -= 1
+    elif m > 12:
+        m = 1
+        y += 1
+    if y < _PERIOD_MIN_YEAR:
+        return _PERIOD_MIN_YEAR, 1
+    if y > _PERIOD_MAX_YEAR:
+        return _PERIOD_MAX_YEAR, 12
+    return y, m
+
+
+def _get_shell_sync():
+    """获取当前客户端会话的顶栏与移动端上下文条双向同步注册表。"""
+    sync = getattr(state, "_shell_sync", None)
+    if not isinstance(sync, dict):
+        sync = {
+            "ledger_selects": [],
+            "year_selects": [],
+            "month_selects": [],
+        }
+        state._shell_sync = sync
+    return sync
+
+
+def _get_shell_global_cache_version():
+    """读取仓储层全局缓存写代数（优先使用 get_global_cache_version，异常时返回 None 以防误命中旧缓存）。"""
+    try:
+        from app.repository import _cache as _repo_cache
+        fn = getattr(_repo_cache, "get_global_cache_version", None)
+        if callable(fn):
+            return fn()
+        sig_fn = getattr(_repo_cache, "_current_db_signature", None)
+        if callable(sig_fn):
+            return sig_fn()
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_authorized_ledgers(use_session_cache: bool = False):
+    """按当前登录用户权限解析可见账套列表（联动全局缓存写代数防旧账套滞留，未绑定非管理员严格返回空列表）。"""
+    _u_cur = state.current_user if isinstance(state.current_user, dict) else None
+    if not _u_cur:
+        state.selected_ledger_id = None
+        return []
+    global_ver = _get_shell_global_cache_version()
+    cache_sig = (
+        _u_cur.get("id"),
+        _u_cur.get("role"),
+        _u_cur.get("ledger_id"),
+        global_ver,
+    )
+    sync = _get_shell_sync()
+    if use_session_cache and global_ver is not None:
+        cached = sync.get("ledgers_cache")
+        if cached is not None and cached[0] == cache_sig:
+            return cached[1]
+    if _u_cur.get("role") == "admin":
+        result = get_ledgers() or []
+    elif _u_cur.get("ledger_id") is not None:
+        _bound_lid = int(_u_cur["ledger_id"])
+        _own_ledger = LedgerService.get_by_id(_bound_lid)
+        state.selected_ledger_id = _bound_lid
+        result = [_own_ledger] if _own_ledger else []
+    else:
+        # 未绑定账套的非管理员：默认拒绝，严禁读取或渲染任何其他账套名称
+        state.selected_ledger_id = None
+        result = []
+    sync["ledgers_cache"] = (cache_sig, result)
+    return result
+
+
+def _sync_select_list(selects, target_val):
+    """安全同步一组双向绑定的下拉选择器值（自动过滤失效控件，并拒绝写入不在 options 中的值以防置 None）。"""
+    alive = []
+    for sel in selects:
+        try:
+            _ = sel.client
+            opts = getattr(sel, "options", None)
+            if isinstance(opts, (list, tuple, set)) and target_val not in opts:
+                alive.append(sel)
+                continue
+            if isinstance(opts, dict) and target_val not in opts:
+                alive.append(sel)
+                continue
+            if sel.value != target_val:
+                sel.set_value(target_val)
+            alive.append(sel)
+        except Exception:
+            continue
+    selects[:] = alive
+
+
+def _apply_ledger_change(new_ledger_id):
+    """统一处理账套切换：校验权限、自动定位最新有数据期间并同步桌面顶栏与手机上下文条。"""
+    if getattr(state, "_syncing_shell", False):
+        return
+    _cur = state.current_user if isinstance(state.current_user, dict) else None
+    if not _cur or (_cur.get("role") != "admin" and str(new_ledger_id) != str(_cur.get("ledger_id"))):
+        return
+    if new_ledger_id == state.selected_ledger_id:
+        return
+    sync = _get_shell_sync()
+    state._syncing_shell = True
+    try:
+        state.selected_ledger_id = new_ledger_id
+        state._dashboard_cache = None
+        _auto_set_period(new_ledger_id)
+        _sync_select_list(sync["ledger_selects"], state.selected_ledger_id)
+        _sync_select_list(sync["year_selects"], state.selected_year)
+        _sync_select_list(sync["month_selects"], state.selected_month)
+    finally:
+        state._syncing_shell = False
+    refresh_main()
+
+
+def _apply_period_shift(delta):
+    """按月步进切换会计期间（±1月，钳制在 2020-01 至 2030-12），并双向同步桌面顶栏与手机上下文条选择器。"""
+    if getattr(state, "_syncing_shell", False):
+        return
+    y, m = _clamp_period(state.selected_year, state.selected_month + int(delta))
+    if y == state.selected_year and m == state.selected_month:
+        return
+    sync = _get_shell_sync()
+    state._syncing_shell = True
+    try:
+        state.selected_year = y
+        state.selected_month = m
+        state._dashboard_cache = None
+        _sync_select_list(sync["year_selects"], y)
+        _sync_select_list(sync["month_selects"], m)
+    finally:
+        state._syncing_shell = False
+    refresh_main()
+
+
+def _apply_year_change(new_year):
+    """统一处理年份下拉变更并双向同步桌面顶栏与手机上下文条。"""
+    if getattr(state, "_syncing_shell", False) or new_year is None:
+        return
+    y = max(_PERIOD_MIN_YEAR, min(_PERIOD_MAX_YEAR, int(new_year)))
+    if y == state.selected_year:
+        return
+    sync = _get_shell_sync()
+    state._syncing_shell = True
+    try:
+        state.selected_year = y
+        state._dashboard_cache = None
+        _sync_select_list(sync["year_selects"], y)
+    finally:
+        state._syncing_shell = False
+    refresh_main()
+
+
+def _apply_month_change(new_month):
+    """统一处理月份下拉变更并双向同步桌面顶栏与手机上下文条。"""
+    if getattr(state, "_syncing_shell", False) or new_month is None:
+        return
+    m = max(1, min(12, int(new_month)))
+    if m == state.selected_month:
+        return
+    sync = _get_shell_sync()
+    state._syncing_shell = True
+    try:
+        state.selected_month = m
+        state._dashboard_cache = None
+        _sync_select_list(sync["month_selects"], m)
+    finally:
+        state._syncing_shell = False
+    refresh_main()
+
+
+def _open_notification_center():
+    """打开实时财务与客户待办提醒中心弹窗（桌面顶栏与手机端抽屉共用）。"""
+    from app.services import PortalService as _PortalSvc
+    _cur_lid = state.selected_ledger_id
+    if not _cur_lid:
+        show_toast("请先选择账套", "warning")
+        return
+    prev_dlg = getattr(state, "_notif_dialog", None)
+    if prev_dlg is not None:
+        try:
+            prev_dlg.close()
+            prev_dlg.delete()
+        except Exception:
+            pass
+    data = _PortalSvc.get_accountant_notifications(int(_cur_lid))
+    counts = data.get("counts") or {}
+    items = data.get("items") or []
+
+    dlg = ui.dialog()
+    state._notif_dialog = dlg
+
+    def _close_dlg():
+        """关闭当前待办提醒弹窗。"""
+        try:
+            dlg.close()
+        except Exception:
+            pass
+
+    with dlg, ui.card().classes("w-[520px] max-w-full"):
+        with ui.card_section().classes("row items-center justify-between pb-2"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("notifications_active", color="primary", size="22px")
+                ui.label("实时财务与客户待办中心").classes("text-base font-bold")
+            ui.badge(f"{data.get('total_badge', 0)} 项待办", color="primary" if data.get("total_badge") else "positive")
+        with ui.card_section().classes("pt-0 gap-2"):
+            with ui.row().classes("w-full gap-2 flex-wrap text-xs"):
+                ui.badge(f"待审票据 {counts.get('pending_docs_count', 0)}", color="orange").props("outline")
+                ui.badge(f"待回工单 {counts.get('open_tickets_count', 0)}", color="blue").props("outline")
+                ui.badge(f"待审注册 {counts.get('pending_registrations_count', 0)}", color="teal").props("outline")
+                ui.badge(f"对账异议 {counts.get('disputed_statements_count', 0)}", color="negative").props("outline")
+                ui.badge(f"逾期应收 {counts.get('overdue_bills_count', 0)}", color="negative").props("outline")
+                ui.badge(f"超授信 {counts.get('over_credit_count', 0)}", color="purple").props("outline")
+            ui.separator()
+            if not items:
+                with ui.column().classes("w-full items-center py-6 gap-1"):
+                    ui.icon("verified", color="positive", size="32px")
+                    ui.label("全部待办已清空").classes("text-sm font-semibold")
+                    ui.label("当前账套无待审客户票据、未回工单、对账异议或逾期催收预警。").classes("text-xs text-grey-6")
+            else:
+                for it in items:
+                    sev_col = {"negative": "negative", "warning": "orange", "info": "blue"}.get(it.get("severity"), "primary")
+
+                    def _jump(_e=None, pg=it["page"], st=it["subtab"]):
+                        """点击待办条目后定位对应工作台子标签并关闭待办弹窗。"""
+                        if getattr(state, "_hub_tabs", None) is None:
+                            state._hub_tabs = {}
+                        state._hub_tabs[pg] = st
+                        dlg.close()
+                        navigate(pg)
+
+                    with ui.row().classes("w-full items-center justify-between p-2.5 rounded border cursor-pointer hover:bg-grey-1").style("border-color:#E2E8F0").on("click", _jump):
+                        with ui.column().classes("gap-0 flex-1 min-w-0"):
+                            ui.label(it["title"]).classes("text-sm font-semibold")
+                            ui.label(it["detail"]).classes("text-xs text-grey-6")
+                        ui.badge("去处理 →", color=sev_col).props("outline")
+        with ui.card_section().classes("row justify-between items-center flex-wrap gap-2 pt-0"):
+            with ui.row().classes("gap-1"):
+                def _go_aging():
+                    """快捷跳转至客户与往来的账龄分析及催收子标签页。"""
+                    if getattr(state, "_hub_tabs", None) is None:
+                        state._hub_tabs = {}
+                    state._hub_tabs["counterparties"] = "aging"
+                    dlg.close()
+                    navigate("counterparties")
+
+                def _go_portal_tab():
+                    """快捷跳转至客户与往来的客户自助协同子标签页。"""
+                    if getattr(state, "_hub_tabs", None) is None:
+                        state._hub_tabs = {}
+                    state._hub_tabs["counterparties"] = "portal"
+                    dlg.close()
+                    navigate("counterparties")
+
+                ui.button("账龄与催收", on_click=_go_aging).props("flat dense no-caps size=sm color=primary")
+                ui.button("客户自助协同", on_click=_go_portal_tab).props("flat dense no-caps size=sm color=primary")
+            ui.button("关闭", on_click=_close_dlg).props("flat dense no-caps")
+    dlg.open()
+
+
+def _do_shell_logout():
+    """执行统一登出并收起移动端抽屉。"""
+    from app.pages.auth import do_logout
+    ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
+    do_logout()
 
 
 def _auto_set_period(ledger_id):
     """切换账套时自动设置到有数据的年月"""
+    conn = None
     try:
-        import sqlite3, os
-        db_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'finance_v2.db')
-        if not os.path.exists(db_path):
-            db_path = 'finance_v2.db'
-        conn = sqlite3.connect(db_path)
+        import sqlite3
+        from database.connection import DB_PATH
+        conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
         c.execute(
             "SELECT DISTINCT substr(v.date,1,4) as yr, substr(v.date,6,2) as mn "
@@ -587,124 +922,80 @@ def _auto_set_period(ledger_id):
             (ledger_id,)
         )
         row = c.fetchone()
-        conn.close()
         if row:
-            state.selected_year = int(row[0])
-            state.selected_month = int(row[1])
+            state.selected_year, state.selected_month = _clamp_period(int(row[0]), int(row[1]))
     except Exception:
         pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
 
 def render_header():
-    """顶部导航栏（Phase 2：曜石金融终端风 + 磨砂玻璃 Logo + 胶囊控件 + Ctrl+K 搜索）"""
+    """顶部导航栏（适配桌面/平板/手机：汉堡抽屉入口 + 磨砂 Logo + 账套期间胶囊 + 全局搜索/待办/用户菜单）"""
+    sync = _get_shell_sync()
+    ledgers = _resolve_authorized_ledgers()
+    ledger_options = {l["id"]: l["name"] for l in ledgers}
     with ui.header().props("elevated").classes("header-bar"):
         with ui.element("div").classes("header-grid"):
             with ui.row(wrap=False).classes("header-left items-center"):
-                # 汉堡菜单按钮（手机端显示）
-                ui.button(icon="menu", color=None, on_click=lambda: ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.toggleDrawer()")) \
-                    .props("flat dense").classes("hamburger-btn")
+                # 汉堡菜单按钮（手机端与竖屏平板显示；由 script.js 纯前端 0ms 即时委托开关抽屉，避免高负载 WebSocket 延迟）
+                ui.button(
+                    icon="menu",
+                    color=None,
+                ).props('flat dense round aria-label="打开导航菜单" aria-expanded="false"').classes("hamburger-btn").tooltip("展开导航菜单")
                 from app.version import BRAND_NAME, VERSION_NAME
                 ui.html('<img src="/static/icons/finance-logo.svg?v=nivo" class="header-brand-svg" alt="Nivo">', sanitize=False)
                 ui.label(BRAND_NAME).classes("header-title")
                 ui.label(VERSION_NAME).classes("header-version")
                 with ui.element("div").classes("header-divider"):
                     pass
-                _u_cur = state.current_user if isinstance(state.current_user, dict) else None
-                if not _u_cur:
-                    ledgers = []
-                    state.selected_ledger_id = None
-                elif _u_cur.get("role") == "admin":
-                    ledgers = get_ledgers() or []
-                elif _u_cur.get("ledger_id") is not None:
-                    _bound_lid = int(_u_cur["ledger_id"])
-                    _own_ledger = LedgerService.get_by_id(_bound_lid)
-                    ledgers = [_own_ledger] if _own_ledger else []
-                    state.selected_ledger_id = _bound_lid
-                else:
-                    # 未绑定账套的非管理员：默认拒绝，严禁读取或渲染任何其他账套名称
-                    ledgers = []
-                    state.selected_ledger_id = None
-                ledger_options = {l["id"]: l['name'] for l in ledgers}
-                _period_refs = {}
                 if ledger_options:
-                    def _on_ledger_change(e):
-                        _cur = state.current_user if isinstance(state.current_user, dict) else None
-                        if not _cur or (_cur.get("role") != "admin" and str(e.value) != str(_cur.get("ledger_id"))):
-                            return
-                        state.selected_ledger_id = e.value
-                        state._dashboard_cache = None
-                        _auto_set_period(e.value)
-                        if "year" in _period_refs:
-                            _period_refs["year"].set_value(state.selected_year)
-                        if "month" in _period_refs:
-                            _period_refs["month"].set_value(state.selected_month)
-                        refresh_main()
-
-                    with ui.row(wrap=False).classes("header-pill-group items-center"):
+                    with ui.row(wrap=False).classes("header-pill-group header-ledger-pill items-center"):
                         with ui.element("span").classes("header-live-dot").tooltip("账套在线"):
                             pass
-                        ui.select(
+                        header_ledger_sel = ui.select(
                             options=ledger_options,
                             value=state.selected_ledger_id or (ledgers[0]["id"] if ledgers else None),
-                            on_change=_on_ledger_change,
+                            on_change=lambda e: _apply_ledger_change(e.value),
                         ).props("dense borderless").classes("header-select")
+                        sync["ledger_selects"].append(header_ledger_sel)
 
             with ui.row(wrap=False).classes("header-center header-pill-group header-period-pill items-center"):
-                def _header_shift_month(delta):
-                    m = state.selected_month + delta
-                    y = state.selected_year
-                    if m < 1:
-                        m = 12
-                        y -= 1
-                    elif m > 12:
-                        m = 1
-                        y += 1
-                    state.selected_year = y
-                    state.selected_month = m
-                    state._dashboard_cache = None
-                    year_select.set_value(y)
-                    month_select.set_value(m)
-                    refresh_main()
-
-                def _on_year_change(e):
-                    if e.value == state.selected_year:
-                        return
-                    state.selected_year = e.value
-                    state._dashboard_cache = None
-                    refresh_main()
-
-                def _on_month_change(e):
-                    if e.value == state.selected_month:
-                        return
-                    state.selected_month = e.value
-                    state._dashboard_cache = None
-                    refresh_main()
-
-                ui.button(icon="chevron_left", color=None, on_click=lambda: _header_shift_month(-1)) \
-                    .props("flat dense round size=xs").classes("header-period-step").tooltip("上一月")
+                ui.button(icon="chevron_left", color=None, on_click=lambda: _apply_period_shift(-1)) \
+                    .props('flat dense round size=xs aria-label="上一月"').classes("header-period-step").tooltip("上一月")
                 year_select = ui.select(
-                    list(range(2020,2031)), value=state.selected_year,
-                    on_change=_on_year_change,
+                    _period_year_options(),
+                    value=max(_PERIOD_MIN_YEAR, min(_PERIOD_MAX_YEAR, int(state.selected_year))),
+                    on_change=lambda e: _apply_year_change(e.value),
                 ).props("dense borderless").classes("header-year-select")
                 ui.label("年").classes("header-period-label")
                 month_select = ui.select(
-                    list(range(1,13)), value=state.selected_month,
-                    on_change=_on_month_change,
+                    list(range(1, 13)),
+                    value=state.selected_month,
+                    on_change=lambda e: _apply_month_change(e.value),
                 ).props("dense borderless").classes("header-month-select")
-                _period_refs["year"] = year_select
-                _period_refs["month"] = month_select
+                sync["year_selects"].append(year_select)
+                sync["month_selects"].append(month_select)
                 ui.label("月").classes("header-period-label")
-                ui.button(icon="chevron_right", color=None, on_click=lambda: _header_shift_month(1)) \
-                    .props("flat dense round size=xs").classes("header-period-step").tooltip("下一月")
+                ui.button(icon="chevron_right", color=None, on_click=lambda: _apply_period_shift(1)) \
+                    .props('flat dense round size=xs aria-label="下一月"').classes("header-period-step").tooltip("下一月")
 
             with ui.row(wrap=False).classes("header-right items-center"):
-                # Inline search box + Ctrl K hint + Enter trigger
+                # 宽屏内联搜索框 + Ctrl K 提示
                 with ui.row(wrap=False).classes("header-search-box items-center"):
                     search_inline = ui.input(placeholder="搜索凭证、科目...") \
                         .props("dense borderless clearable").classes("header-search-input")
                     search_inline.on("keydown.enter", lambda: do_inline_search(search_inline))
                     ui.label("Ctrl K").classes("header-kbd-hint")
                     ui.button(icon="search", color=None, on_click=lambda: do_inline_search(search_inline)) \
-                        .props("flat dense round").classes("header-search-icon-btn")
+                        .props('flat dense round aria-label="执行搜索"').classes("header-search-icon-btn")
+                # 手机端与窄平板一键全局搜索按钮（≥44px 触控热区，完整替代内联搜索框）
+                ui.button(icon="search", color=None, on_click=open_global_search) \
+                    .props('flat dense round aria-label="全局搜索"').classes("header-mobile-search-btn").tooltip("全局搜索")
                 if state.current_user:
                     _notif_cnt = 0
                     try:
@@ -715,109 +1006,71 @@ def render_header():
                     except Exception:
                         _notif_cnt = 0
 
-                    def _open_notif_center():
-                        from app.services import PortalService as _PortalSvc
-                        _cur_lid = state.selected_ledger_id
-                        if not _cur_lid:
-                            show_toast("请先选择账套", "warning")
-                            return
-                        prev_dlg = getattr(state, "_notif_dialog", None)
-                        if prev_dlg is not None:
-                            try:
-                                prev_dlg.close()
-                                prev_dlg.delete()
-                            except Exception:
-                                pass
-                        data = _PortalSvc.get_accountant_notifications(int(_cur_lid))
-                        counts = data.get("counts") or {}
-                        items = data.get("items") or []
-
-                        dlg = ui.dialog()
-                        state._notif_dialog = dlg
-                        def _close_dlg():
-                            try:
-                                dlg.close()
-                            except Exception:
-                                pass
-                        with dlg, ui.card().classes("w-[520px] max-w-full"):
-                            with ui.card_section().classes("row items-center justify-between pb-2"):
-                                with ui.row().classes("items-center gap-2"):
-                                    ui.icon("notifications_active", color="primary", size="22px")
-                                    ui.label("实时财务与客户待办中心").classes("text-base font-bold")
-                                ui.badge(f"{data.get('total_badge', 0)} 项待办", color="primary" if data.get("total_badge") else "positive")
-                            with ui.card_section().classes("pt-0 gap-2"):
-                                with ui.row().classes("w-full gap-2 flex-wrap text-xs"):
-                                    ui.badge(f"待审票据 {counts.get('pending_docs_count', 0)}", color="orange").props("outline")
-                                    ui.badge(f"待回工单 {counts.get('open_tickets_count', 0)}", color="blue").props("outline")
-                                    ui.badge(f"待审注册 {counts.get('pending_registrations_count', 0)}", color="teal").props("outline")
-                                    ui.badge(f"对账异议 {counts.get('disputed_statements_count', 0)}", color="negative").props("outline")
-                                    ui.badge(f"逾期应收 {counts.get('overdue_bills_count', 0)}", color="negative").props("outline")
-                                    ui.badge(f"超授信 {counts.get('over_credit_count', 0)}", color="purple").props("outline")
-                                ui.separator()
-                                if not items:
-                                    with ui.column().classes("w-full items-center py-6 gap-1"):
-                                        ui.icon("verified", color="positive", size="32px")
-                                        ui.label("全部待办已清空").classes("text-sm font-semibold")
-                                        ui.label("当前账套无待审客户票据、未回工单、对账异议或逾期催收预警。").classes("text-xs text-grey-6")
-                                else:
-                                    for it in items:
-                                        sev_col = {"negative": "negative", "warning": "orange", "info": "blue"}.get(it.get("severity"), "primary")
-                                        def _jump(_e=None, pg=it["page"], st=it["subtab"]):
-                                            if getattr(state, "_hub_tabs", None) is None:
-                                                state._hub_tabs = {}
-                                            state._hub_tabs[pg] = st
-                                            dlg.close()
-                                            navigate(pg)
-                                        with ui.row().classes("w-full items-center justify-between p-2.5 rounded border cursor-pointer hover:bg-grey-1").style("border-color:#E2E8F0").on("click", _jump):
-                                            with ui.column().classes("gap-0 flex-1"):
-                                                ui.label(it["title"]).classes("text-sm font-semibold")
-                                                ui.label(it["detail"]).classes("text-xs text-grey-6")
-                                            ui.badge("去处理 →", color=sev_col).props("outline")
-                            with ui.card_section().classes("row justify-between items-center pt-0"):
-                                with ui.row().classes("gap-1"):
-                                    def _go_aging():
-                                        if getattr(state, "_hub_tabs", None) is None:
-                                            state._hub_tabs = {}
-                                        state._hub_tabs["counterparties"] = "aging"
-                                        dlg.close()
-                                        navigate("counterparties")
-                                    def _go_portal_tab():
-                                        if getattr(state, "_hub_tabs", None) is None:
-                                            state._hub_tabs = {}
-                                        state._hub_tabs["counterparties"] = "portal"
-                                        dlg.close()
-                                        navigate("counterparties")
-                                    ui.button("账龄与催收", on_click=_go_aging).props("flat dense no-caps size=sm color=primary")
-                                    ui.button("客户自助协同", on_click=_go_portal_tab).props("flat dense no-caps size=sm color=primary")
-                                ui.button("关闭", on_click=_close_dlg).props("flat dense no-caps")
-                        dlg.open()
-
                     with ui.element("div").classes("header-notif-wrapper"):
-                        ui.button(icon="notifications", color=None, on_click=_open_notif_center) \
-                            .props("flat dense round").classes("header-icon-btn").tooltip("实时待办与催收提醒中心")
+                        ui.button(icon="notifications", color=None, on_click=_open_notification_center) \
+                            .props('flat dense round aria-label="实时待办提醒"').classes("header-icon-btn").tooltip("实时待办与催收提醒中心")
                         if _notif_cnt > 0:
                             lbl_cnt = "99+" if _notif_cnt > 99 else str(_notif_cnt)
                             ui.badge(lbl_cnt, color="negative").props("floating rounded").classes("text-[10px]")
-                    with ui.row(wrap=False).classes("items-center").style("gap: 8px;"):
-                        _username = state.current_user.get('username', '') if state.current_user else ''
-                        first_letter = _username[0].upper() if _username else "U"
-                        with ui.element("div").classes("header-avatar"):
+
+                    _username = state.current_user.get("username", "") if state.current_user else ""
+                    first_letter = _username[0].upper() if _username else "U"
+                    _r_code = (state.current_user or {}).get("role")
+                    role_text = _ROLE_LABELS.get(_r_code, "操作员")
+                    with ui.row(wrap=False).classes("header-user-box items-center"):
+                        with ui.element("div").classes("header-avatar").props('aria-label="当前账号菜单"'):
                             ui.label(first_letter)
-                        with ui.column().classes("gap-0 leading-tight"):
+                        with ui.column().classes("header-user-meta gap-0 leading-tight"):
                             ui.label(_username).classes("header-username")
-                            _r_code = (state.current_user or {}).get("role")
-                            role_text = {
-                                "admin": "平台管理员",
-                                "tenant_admin": "企业管理员",
-                                "accountant": "会计",
-                                "reviewer": "复核员",
-                                "poster": "记账员",
-                            }.get(_r_code, "操作员")
                             ui.label(role_text).classes("header-role")
-                    def _logout():
-                        from app.pages.auth import do_logout
-                        do_logout()
-                    ui.button(icon="logout", color=None, on_click=_logout).props("flat dense round").classes("header-icon-btn").tooltip("退出登录")
+                        with ui.menu().classes("header-user-menu"):
+                            with ui.column().classes("header-user-menu-head gap-0"):
+                                ui.label(_username or "操作员").classes("header-user-menu-name")
+                                ui.label(role_text).classes("header-user-menu-role")
+                            if can_access_page(state.current_user, "settings"):
+                                ui.menu_item("系统设置", on_click=lambda: navigate("settings"))
+                            ui.menu_item("待办提醒", on_click=_open_notification_center)
+                            ui.separator()
+                            ui.menu_item("退出登录", on_click=_do_shell_logout)
+                    ui.button(icon="logout", color=None, on_click=_do_shell_logout) \
+                        .props('flat dense round aria-label="退出登录"').classes("header-icon-btn header-logout-btn").tooltip("退出登录")
+
+
+def render_mobile_context_bar():
+    """渲染手机端（≤767px）账套与会计期间快捷切换上下文条，复用顶栏已解析账套并双向实时同步。"""
+    sync = _get_shell_sync()
+    ledgers = _resolve_authorized_ledgers(use_session_cache=True)
+    ledger_options = {l["id"]: l["name"] for l in ledgers}
+    with ui.element("div").props('id="mobileContextBar" aria-label="账套与会计期间切换"').classes("mobile-context-bar"):
+        if ledger_options:
+            with ui.row(wrap=False).classes("mobile-context-pill mobile-ledger-pill items-center"):
+                with ui.element("span").classes("header-live-dot"):
+                    pass
+                mobile_ledger_sel = ui.select(
+                    options=ledger_options,
+                    value=state.selected_ledger_id or (ledgers[0]["id"] if ledgers else None),
+                    on_change=lambda e: _apply_ledger_change(e.value),
+                ).props("dense borderless").classes("header-select mobile-ledger-select")
+                sync["ledger_selects"].append(mobile_ledger_sel)
+        with ui.row(wrap=False).classes("mobile-context-pill mobile-period-pill items-center"):
+            ui.button(icon="chevron_left", color=None, on_click=lambda: _apply_period_shift(-1)) \
+                .props('flat dense round aria-label="上一月"').classes("mobile-period-step")
+            mobile_year_sel = ui.select(
+                _period_year_options(),
+                value=max(_PERIOD_MIN_YEAR, min(_PERIOD_MAX_YEAR, int(state.selected_year))),
+                on_change=lambda e: _apply_year_change(e.value),
+            ).props("dense borderless").classes("header-year-select mobile-year-select")
+            ui.label("年").classes("mobile-period-label")
+            mobile_month_sel = ui.select(
+                list(range(1, 13)),
+                value=state.selected_month,
+                on_change=lambda e: _apply_month_change(e.value),
+            ).props("dense borderless").classes("header-month-select mobile-month-select")
+            sync["year_selects"].append(mobile_year_sel)
+            sync["month_selects"].append(mobile_month_sel)
+            ui.label("月").classes("mobile-period-label")
+            ui.button(icon="chevron_right", color=None, on_click=lambda: _apply_period_shift(1)) \
+                .props('flat dense round aria-label="下一月"').classes("mobile-period-step")
 
 
 # ===== Sidebar v3 — 瑞士私行交互旗舰侧边栏 =====
@@ -886,10 +1139,6 @@ _bottom_items = [
     ("import_export", "数据中心", "import_export"),
     ("settings", "系统设置", "settings"),
 ]
-
-_ITEM_SVG_ICONS = {
-    "ai_assistant": "/static/icons/nav-ai.svg",
-}
 
 # ── 瑞士精工单线矢量图标库（currentColor 自适应曜石墨 / 瑞士正红焦点态） ──
 def _svg(paths: str, size: int = 18, stroke: float = 1.8) -> str:
@@ -975,6 +1224,16 @@ _GRIP_SVG = (
 _CHEVRON_SVG = _svg('<polyline points="9 6 15 12 9 18"/>', 14, 2.0)
 _COLLAPSE_SVG = _svg('<polyline points="11 7 6 12 11 17"/><polyline points="17 7 12 12 17 17"/>', 15, 1.9)
 _RESET_SVG = _svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3.5 3 8 7.5 8"/>', 13, 1.9)
+_CLOSE_SVG = _svg('<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>', 18, 2.0)
+
+_BOTTOM_NAV_SVGS = {
+    "dashboard": _svg('<rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/>', 19, 1.8),
+    "journal": _svg('<path d="M14 2.5H6.5A2 2 0 0 0 4.5 4.5v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><polyline points="14 2.5 14 8 19.5 8"/><line x1="8.5" y1="13" x2="15.5" y2="13"/><line x1="8.5" y1="17" x2="13" y2="17"/>', 19, 1.8),
+    "reports_center": _svg('<line x1="4" y1="20" x2="20" y2="20"/><rect x="5.5" y="11" width="3" height="6.5" rx="0.8"/><rect x="10.5" y="7" width="3" height="10.5" rx="0.8"/><rect x="15.5" y="4" width="3" height="13.5" rx="0.8"/>', 19, 1.8),
+    "ai_assistant": _svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>', 19, 1.8),
+    "settings": _svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 19, 1.7),
+    "general_ledger": _svg('<path d="M2.5 5.5A2.5 2.5 0 0 1 5 3h5.5A1.5 1.5 0 0 1 12 4.5V20a2 2 0 0 0-2-2H5a2.5 2.5 0 0 1-2.5-2.5z"/><path d="M21.5 5.5A2.5 2.5 0 0 0 19 3h-5.5A1.5 1.5 0 0 0 12 4.5V20a2 2 0 0 1 2-2h5a2.5 2.5 0 0 0 2.5-2.5z"/>', 19, 1.8),
+}
 
 
 def _get_item_svg(key: str) -> str:
@@ -992,8 +1251,23 @@ def _find_owner_group(page_key: str) -> str:
 
 
 def _build_sidebar_content(sidebar_el):
-    """构建稳定、免重建的语义化侧边栏 DOM（手风琴分组 + 矢量主图标 + 底部工具区 + 固定折展底栏 + 拖拽调宽柄）"""
+    """构建稳定、免重建的语义化侧边栏 DOM（桌面手风琴 + 平板/手机抽屉品牌头与账号快捷操作区）"""
     active_group = _find_owner_group(state.current_page)
+    from app.version import BRAND_NAME, VERSION_NAME
+
+    # ── 移动端/竖屏平板抽屉顶部品牌栏（桌面端隐藏） ──
+    ui.html(
+        '<div class="sidebar-drawer-header">'
+        '<div class="sidebar-drawer-brand">'
+        '<img src="/static/icons/finance-logo.svg?v=nivo" class="sidebar-drawer-logo" alt="Nivo">'
+        f'<span class="sidebar-drawer-title">{BRAND_NAME}</span>'
+        f'<span class="sidebar-drawer-ver">{VERSION_NAME}</span>'
+        '</div>'
+        '<button type="button" id="sidebarDrawerCloseBtn" class="sidebar-drawer-close" '
+        f'title="关闭导航菜单" aria-label="关闭导航菜单">{_CLOSE_SVG}</button>'
+        '</div>',
+        sanitize=False,
+    ).classes("sidebar-contents")
 
     # ── 中部可滚动主体（承载 5 个手风琴分组 + 底部工具入口 + 滑动瓷白胶囊） ──
     with ui.element("div").props('id="sidebarScrollBody"').classes("sidebar-scroll-body"):
@@ -1071,6 +1345,37 @@ def _build_sidebar_content(sidebar_el):
                             sanitize=False,
                         ).classes("sidebar-menu-item-inner")
 
+            # 手机端抽屉内用户身份与快捷操作区（搜索 / 待办 / 退出完整可达）
+            if isinstance(state.current_user, dict):
+                _u_name = state.current_user.get("username", "") or "操作员"
+                _u_first = _u_name[0].upper() if _u_name else "U"
+                _u_role = _ROLE_LABELS.get(state.current_user.get("role"), "操作员")
+
+                def _drawer_open_search():
+                    """收起抽屉后打开全局搜索弹窗。"""
+                    ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
+                    open_global_search()
+
+                def _drawer_open_notif():
+                    """收起抽屉后打开实时待办中心。"""
+                    ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
+                    _open_notification_center()
+
+                with ui.element("div").classes("sidebar-drawer-account"):
+                    with ui.element("div").classes("sidebar-drawer-user-row"):
+                        with ui.element("div").classes("sidebar-drawer-avatar"):
+                            ui.label(_u_first)
+                        with ui.element("div").classes("sidebar-drawer-user-info"):
+                            ui.label(_u_name).classes("sidebar-drawer-user-name")
+                            ui.label(_u_role).classes("sidebar-drawer-user-role")
+                    with ui.element("div").classes("sidebar-drawer-actions"):
+                        ui.button("搜索", icon="search", on_click=_drawer_open_search) \
+                            .props("outline dense no-caps color=secondary").classes("sidebar-drawer-action-btn")
+                        ui.button("待办", icon="notifications", on_click=_drawer_open_notif) \
+                            .props("outline dense no-caps color=secondary").classes("sidebar-drawer-action-btn")
+                        ui.button("退出", icon="logout", on_click=_do_shell_logout) \
+                            .props("outline dense no-caps color=negative").classes("sidebar-drawer-action-btn")
+
     # ── 固定底部折展栏（始终全宽贴底可见 + 恢复默认排序按钮） ──
     ui.html(
         '<div class="sidebar-footer">'
@@ -1099,7 +1404,7 @@ def _build_sidebar_content(sidebar_el):
 
 
 def render_sidebar():
-    """左侧导航菜单 — 创建 sidebar 容器并填充内容（幂等：重复调用时刷新而非重建）"""
+    """左侧导航菜单 — 创建 sidebar 容器并填充内容（幂等；≤900px 复用为固定滑出式抽屉）"""
     _init_sidebar_state()
     if state._sidebar_container is not None:
         try:
@@ -1110,13 +1415,50 @@ def render_sidebar():
             return
         except RuntimeError:
             state._sidebar_container = None
-    sidebar_classes = "sidebar-nav h-full"
+    sidebar_classes = "sidebar-nav drawer-sidebar h-full"
     if state.sidebar_collapsed:
         sidebar_classes += " sidebar-collapsed"
-    state._sidebar_container = ui.column().classes(sidebar_classes)
+    state._sidebar_container = ui.column().props('id="drawerSidebar"').classes(sidebar_classes)
     sidebar_el = state._sidebar_container
     with sidebar_el:
         _build_sidebar_content(sidebar_el)
+
+
+def render_mobile_shell():
+    """渲染移动端抽屉遮罩层与固定底部快捷导航栏（真实 NiceGUI SPA 导航，零整页重载，适配安全区）。"""
+    # 全屏半透明遮罩（点击外部自动收起抽屉，点击事件由 script.js 幂等绑定）
+    ui.html('<div id="drawerOverlay" class="drawer-overlay" aria-hidden="true"></div>', sanitize=False)
+
+    # 手机端底部 5 项核心快捷导航（按权限动态判定第 5 项：有设置权显示“设置”，否则显示“账簿”）
+    last_item = (
+        ("settings", "设置")
+        if can_access_page(state.current_user, "settings")
+        else ("general_ledger", "账簿")
+    )
+    bottom_entries = [
+        ("dashboard", "首页"),
+        ("journal", "凭证"),
+        ("reports_center", "报表"),
+        ("ai_assistant", "AI"),
+        last_item,
+    ]
+    cur_page = state.current_page
+    with ui.element("nav").props('id="bottomNav" role="navigation" aria-label="移动端快捷导航"').classes("bottom-nav"):
+        for key, label in bottom_entries:
+            is_active = (cur_page == key)
+            item_cls = "bottom-nav-item active" if is_active else "bottom-nav-item"
+            aria_cur = ' aria-current="page"' if is_active else ""
+            btn = ui.element("button").props(
+                f'type="button" data-page="{key}" aria-label="{label}"{aria_cur}'
+            ).classes(item_cls)
+            btn.on("click", lambda _e=None, k=key: navigate(k))
+            with btn:
+                icon_svg = _BOTTOM_NAV_SVGS.get(key, _get_item_svg(key))
+                ui.html(
+                    f'<span class="bottom-nav-icon" aria-hidden="true">{icon_svg}</span>'
+                    f'<span class="bottom-nav-label">{label}</span>',
+                    sanitize=False,
+                ).classes("bottom-nav-item-inner")
 
 
 def _init_sidebar_state():
@@ -1127,37 +1469,3 @@ def _init_sidebar_state():
             g["key"]: (g["key"] == owner) for g in _nav_groups
         }
 
-
-def _toggle_sidebar_group(gkey):
-    """兼容后端调用：手风琴模式切换分组"""
-    if state.sidebar_group_expanded is None:
-        _init_sidebar_state()
-    currently_open = state.sidebar_group_expanded.get(gkey, False)
-    for g in _nav_groups:
-        state.sidebar_group_expanded[g["key"]] = (g["key"] == gkey and not currently_open)
-    ui.run_javascript(f"window.sidebarCtrl&&window.sidebarCtrl.toggleGroup('{gkey}')")
-
-
-def _toggle_sidebar_collapse():
-    """兼容后端调用：平滑折叠/展开侧边栏"""
-    state.sidebar_collapsed = not state.sidebar_collapsed
-    ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.toggleCollapse()")
-
-
-def _refresh_sidebar():
-    """重新渲染 sidebar（不重建主内容）"""
-    if state._sidebar_container is None:
-        return
-    try:
-        _ = state._sidebar_container.client
-    except RuntimeError:
-        state._sidebar_container = None
-        return
-    if state.sidebar_collapsed:
-        state._sidebar_container.classes("sidebar-collapsed")
-    else:
-        state._sidebar_container.classes(remove="sidebar-collapsed")
-    state._sidebar_container.clear()
-    with state._sidebar_container:
-        _build_sidebar_content(state._sidebar_container)
-    ui.run_javascript("setTimeout(function(){window.sidebarCtrl&&window.sidebarCtrl.init(true);}, 30);")

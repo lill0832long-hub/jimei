@@ -1,4 +1,4 @@
-"""Database module: budget domain"""
+"""底层数据库模块：预算编制与执行对比查询域。"""
 
 from .connection import get_conn, transaction, DB_PATH, clear_query_cache
 

@@ -65,6 +65,7 @@ DB_PATH, _RESOLVED_DATABASE_URL, _DB_TIMEOUT = resolve_database_settings()
 
 # ── 连接池配置 ──
 _pool_lock = threading.Lock()
+_template_init_lock = threading.Lock()
 _connection_pool = []
 _pool_max_size = 5
 
@@ -105,8 +106,17 @@ def get_conn():
 
 
 def release_conn(conn):
-    """将连接归还到连接池，池满时关闭"""
+    """将连接归还到连接池（归还前自动回滚未结束事务，防止锁库）；池满或回滚异常时关闭。"""
     if conn is None:
+        return
+    try:
+        if getattr(conn, "in_transaction", False):
+            conn.rollback()
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
         return
     with _pool_lock:
         if len(_connection_pool) < _pool_max_size:
@@ -144,10 +154,15 @@ def transaction(conn):
 
 
 def clear_query_cache():
-    """清除所有查询缓存 — 在写操作后调用（当前无缓存函数，留作扩展用）"""
-    pass
+    """清除所有查询缓存 — 在写操作后同步失效仓储与服务层只读缓存，杜绝写后读脏数据。"""
+    try:
+        from app.repository._cache import invalidate_all_cache
+        invalidate_all_cache()
+    except Exception:
+        pass
 
 def init_db():
+    """初始化 SQLite 数据库核心表结构、索引、默认账套与标准科目体系。"""
     conn = get_conn()
     c = conn.cursor()
 
@@ -1007,12 +1022,34 @@ def init_system_templates(ledger_id):
             ]
         }
     ]
-    conn = get_conn()
-    for t in templates:
-        conn.execute(
-            "INSERT INTO voucher_templates (ledger_id, name, description, entries, is_system) VALUES (?,?,?,?,1)",
-            (ledger_id, t["name"], t["description"], json.dumps(t["entries"], ensure_ascii=False))
-        )
-    conn.commit()
-    release_conn(conn)
+    with _template_init_lock:
+        conn = get_conn()
+        try:
+            if getattr(conn, "in_transaction", False):
+                conn.rollback()
+            conn.execute("BEGIN IMMEDIATE")
+            existing_names = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM voucher_templates WHERE ledger_id = ?",
+                    (ledger_id,),
+                ).fetchall()
+            }
+            for t in templates:
+                if t["name"] in existing_names:
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO voucher_templates (ledger_id, name, description, entries, is_system) VALUES (?,?,?,?,1)",
+                    (ledger_id, t["name"], t["description"], json.dumps(t["entries"], ensure_ascii=False)),
+                )
+                existing_names.add(t["name"])
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            release_conn(conn)
     clear_query_cache()

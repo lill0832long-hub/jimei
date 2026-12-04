@@ -61,33 +61,63 @@ _PORTAL_CSS = """
     --p-accent: #C8102E;
     --p-accent-soft: #FDF2F4;
   }
-  .portal-shell { max-width: 980px; margin: 0 auto; width: 100%; padding: 12px 14px 80px; }
+  .portal-shell { max-width: 980px; margin: 0 auto; width: 100%; padding: 12px 14px 92px; box-sizing: border-box; }
   .portal-topbar { background: #FFFFFF; border-bottom: 1px solid var(--p-border); position: sticky; top: 0; z-index: 40; }
-  .portal-topbar-inner { max-width: 980px; margin: 0 auto; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .portal-brand-dot { width: 28px; height: 28px; border-radius: 7px; background: var(--p-accent); color: #FFF; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; letter-spacing: .5px; }
-  .portal-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; width: 100%; }
-  @media (max-width: 760px) { .portal-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .portal-kpi-card { background: var(--p-card); border: 1px solid var(--p-border); border-top: 2px solid var(--p-accent); border-radius: 10px; padding: 12px 14px; }
-  .portal-kpi-num { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 19px; font-weight: 700; color: var(--p-ink); line-height: 1.25; }
-  .portal-card { background: var(--p-card); border: 1px solid var(--p-border); border-radius: 10px; }
-  .portal-msg-client { background: var(--p-accent-soft); border: 1px solid #F5C2CB; border-radius: 10px; padding: 10px 12px; max-width: 85%; margin-left: auto; }
-  .portal-msg-staff { background: #F8FAFC; border: 1px solid var(--p-border); border-radius: 10px; padding: 10px 12px; max-width: 85%; margin-right: auto; }
+  .portal-topbar-inner { max-width: 980px; margin: 0 auto; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; flex-wrap: wrap; box-sizing: border-box; }
+  .portal-brand-dot { width: 28px; height: 28px; border-radius: 7px; background: var(--p-accent); color: #FFF; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; letter-spacing: .5px; flex-shrink: 0; }
+  .portal-kpi-grid { display: flex; flex-wrap: wrap; justify-content: space-between; width: 100%; box-sizing: border-box; }
+  .portal-kpi-grid > * { flex: 0 0 calc(25% - 8px); width: calc(25% - 8px); max-width: calc(25% - 8px); margin-bottom: 10px; min-width: 0; box-sizing: border-box; }
+  @media (max-width: 900px) {
+    .portal-kpi-grid > * { flex: 0 0 calc(50% - 5px); width: calc(50% - 5px); max-width: calc(50% - 5px); }
+  }
+  @media (max-width: 520px) {
+    .portal-kpi-grid > * { flex: 0 0 100%; width: 100%; max-width: 100%; }
+  }
+  @supports (display: grid) {
+    .portal-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    .portal-kpi-grid > * { flex: none; width: auto; max-width: 100%; margin-bottom: 0; }
+    @media (max-width: 900px) { .portal-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 520px) { .portal-kpi-grid { grid-template-columns: 1fr; } }
+  }
+  .portal-kpi-card { background: var(--p-card); border: 1px solid var(--p-border); border-top: 2px solid var(--p-accent); border-radius: 10px; padding: 12px 14px; min-width: 0; contain: layout style; }
+  .portal-kpi-num { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 19px; font-weight: 700; color: var(--p-ink); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .portal-card { background: var(--p-card); border: 1px solid var(--p-border); border-radius: 10px; max-width: 100%; min-width: 0; box-sizing: border-box; contain: layout style; }
+  .portal-card .q-table__container { max-width: 100%; }
+  .portal-card .q-table__middle { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .portal-desktop-tabs .q-tabs__content { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .portal-desktop-tabs .q-tab { flex-shrink: 0; white-space: nowrap; min-height: 44px; touch-action: manipulation; }
+  .portal-msg-client { background: var(--p-accent-soft); border: 1px solid #F5C2CB; border-radius: 10px; padding: 10px 12px; max-width: 85%; margin-left: auto; word-break: break-word; }
+  .portal-msg-staff { background: #F8FAFC; border: 1px solid var(--p-border); border-radius: 10px; padding: 10px 12px; max-width: 85%; margin-right: auto; word-break: break-word; }
   .portal-bottom-nav { display: none; }
-  @media (max-width: 640px) {
+  @media (max-width: 1199px) {
+    .portal-shell .q-btn,
+    .portal-topbar .q-btn { min-height: 44px; min-width: 44px; padding-left: 12px; padding-right: 12px; touch-action: manipulation; }
+  }
+  @media (max-width: 767px) {
+    .portal-shell { padding: 10px 10px 96px; }
     .portal-desktop-tabs { display: none !important; }
-    .portal-bottom-nav { display: flex !important; position: fixed; bottom: 0; left: 0; right: 0; background: #FFF; border-top: 1px solid var(--p-border); z-index: 50; justify-content: space-around; padding: 6px 4px; }
+    .portal-bottom-nav {
+      display: flex !important; position: fixed; bottom: 0; left: 0; right: 0;
+      background: #FFF; border-top: 1px solid var(--p-border); z-index: 50;
+      justify-content: space-around; align-items: center;
+      padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+      min-height: 58px; box-shadow: 0 -2px 12px rgba(15, 23, 42, 0.06);
+    }
+    .portal-bottom-nav .q-btn { min-height: 44px; min-width: 64px; flex: 1; touch-action: manipulation; }
+    .portal-msg-client, .portal-msg-staff { max-width: 94%; }
   }
 </style>
 """
 
 _PORTAL_FULLPAGE_CSS = """
 <style>
-  body { background: var(--p-bg, #F3F5F8) !important; color: var(--p-ink, #0F172A); font-family: 'Inter', 'LXGW Neo XiHei Plus', system-ui, -apple-system, BlinkMacSystemFont, sans-serif; }
+  body { background: var(--p-bg, #F3F5F8) !important; color: var(--p-ink, #0F172A); font-family: 'Inter', 'Noto Sans CJK SC', system-ui, -apple-system, BlinkMacSystemFont, sans-serif; }
 </style>
 """
 
 
 def _fmt_yuan(val) -> str:
+    """将元金额格式化为人民币展示文本，负数使用括号表示。"""
     try:
         v = float(val or 0)
         return f"¥({abs(v):,.2f})" if v < 0 else f"¥{v:,.2f}"
@@ -96,10 +126,12 @@ def _fmt_yuan(val) -> str:
 
 
 def _fmt_fen(fen) -> str:
+    """将整型分金额换算为元并格式化为人民币文本。"""
     return _fmt_yuan(int(fen or 0) / 100.0)
 
 
 def _toast(msg: str, kind: str = "info"):
+    """在客户门户页面弹出轻量操作提示通知。"""
     color = {"success": "positive", "error": "negative", "warning": "warning", "info": "primary"}.get(kind, "primary")
     ui.notify(msg, color=color, position="top", timeout=3500)
 
@@ -109,29 +141,32 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
     ui.add_head_html(_PORTAL_CSS)
     if not embedded_preview:
         ui.colors(primary="#C8102E", secondary="#475569", accent="#C8102E", positive="#0F766E", negative="#C8102E")
-        ui.add_head_html('<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">')
+        ui.add_head_html('<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">')
         ui.add_head_html(_PORTAL_FULLPAGE_CSS)
 
-    ledger_id = puser.get("ledger_id")
-    if not ledger_id:
+    ledger_id = puser.get("ledger_id") if isinstance(puser, dict) else None
+    if not ledger_id and isinstance(puser, dict) and puser.get("role") == "admin":
         ledgers = LedgerService.get_all() or []
         if ledgers:
             ledger_id = ledgers[0]["id"]
     if not ledger_id:
-        with ui.column().classes("w-full items-center justify-center py-12"):
-            ui.label("尚未配置企业账套，请联系专属会计。").classes("text-base text-grey-7")
+        with ui.column().classes("w-full items-center justify-center py-12 gap-2"):
+            ui.icon("lock", size="42px").classes("text-warning")
+            ui.label("当前账号尚未绑定企业账套，请联系专属会计分配后再访问。").classes("text-base text-grey-7")
         return
 
     cp_id = puser.get("counterparty_id")
     nav_state = {"tab": "home"}
 
     def _do_logout():
+        """退出当前客户门户登录会话并返回登录页。"""
         from app.pages.auth import do_logout
         do_logout()
 
     def _open_change_pwd():
+        """弹出客户门户修改登录密码对话框。"""
         dlg = ui.dialog()
-        with dlg, ui.card().classes("w-[420px] max-w-full"):
+        with dlg, ui.card().classes("w-[420px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             with ui.card_section():
                 ui.label("修改登录密码").classes("text-base font-bold")
                 ui.label("修改成功后下次登录请使用新密码。").classes("text-xs").style("color:var(--p-muted)")
@@ -140,6 +175,7 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
                 new_p = ui.input("新密码（至少 6 位）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
                 cfm_p = ui.input("确认新密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
             def _do_chg():
+                """校验两次新密码一致后提交客户门户密码修改。"""
                 if (new_p.value or "") != (cfm_p.value or ""):
                     _toast("两次输入的新密码不一致", "warning")
                     return
@@ -179,17 +215,19 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
         ]
 
         def _switch_tab(target_key: str):
+            """切换客户门户顶部与底部导航激活页签并重绘内容区。"""
             nav_state["tab"] = target_key
             desktop_tabs.value = target_key
             _render_active()
 
-        with ui.tabs(value="home", on_change=lambda e: _switch_tab(e.value)).classes("w-full bg-white rounded-lg border mb-3 portal-desktop-tabs").style("border-color:var(--p-border)") as desktop_tabs:
+        with ui.tabs(value="home", on_change=lambda e: _switch_tab(e.value)).props("inline-label outside-arrows mobile-arrows align=left").classes("w-full bg-white rounded-lg border mb-3 portal-desktop-tabs").style("border-color:var(--p-border)") as desktop_tabs:
             for k, lbl, ico in tab_items:
                 ui.tab(k, label=lbl, icon=ico).props("no-caps")
 
         content_box = ui.column().classes("w-full gap-3")
 
         def _render_active():
+            """按当前激活页签键值分发渲染客户门户对应功能视图。"""
             content_box.clear()
             with content_box:
                 t = nav_state["tab"]
@@ -211,21 +249,18 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
                 ui.button(lbl, icon=ico, on_click=lambda key=k: _switch_tab(key)).props("flat dense stack no-caps size=sm color=grey-9")
 
 
-def render_portal_page():
-    """向后兼容别名：统一跳转至 Nivo V2.1 单一入口 /。"""
-    ui.navigate.to("/")
-
-
 # ═══════════════════════════════════════
 #  Tab 1: 首页简报
 # ═══════════════════════════════════════
 
 def _render_home_tab(ledger_id: int, cp_id, puser: dict, switch_tab):
+    """渲染客户门户首页经营概览与快捷入口。"""
     today = date.today()
     period_state = {"year": today.year, "month": today.month}
     summary_box = ui.column().classes("w-full gap-3")
 
     def _load():
+        """按选定年月加载并渲染客户门户经营与往来汇总数据。"""
         summary_box.clear()
         data = PortalService.get_summary(
             ledger_id, counterparty_id=cp_id, year=period_state["year"], month=period_state["month"]
@@ -253,6 +288,7 @@ def _render_home_tab(ledger_id: int, cp_id, puser: dict, switch_tab):
                             yr_sel = ui.select(list(range(2023, 2031)), value=period_state["year"]).props("outlined dense").classes("w-28")
                             mn_sel = ui.select(list(range(1, 13)), value=period_state["month"]).props("outlined dense").classes("w-24")
                             def _on_period(_e=None):
+                                """切换客户门户首页查询期间并重新加载汇总数据。"""
                                 period_state["year"] = int(yr_sel.value)
                                 period_state["month"] = int(mn_sel.value)
                                 _load()
@@ -303,6 +339,7 @@ def _render_home_tab(ledger_id: int, cp_id, puser: dict, switch_tab):
 # ═══════════════════════════════════════
 
 def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
+    """渲染客户门户票据上传与审核进度查询页签。"""
     with ui.element("div").classes("portal-card p-4 w-full"):
         ui.label("上传财务票据（发票 / 银行回单 / 合同）").classes("text-sm font-bold mb-2")
         with ui.row().classes("w-full gap-2 flex-wrap mb-2"):
@@ -312,6 +349,7 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
         list_box = ui.column().classes("w-full gap-2 mt-3")
 
         def _render_docs_list():
+            """刷新并渲染当前客户已上传票据的审核状态列表。"""
             list_box.clear()
             docs = PortalService.list_documents(ledger_id, counterparty_id=cp_id, limit=100) or []
             with list_box:
@@ -341,6 +379,7 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
                                     ui.link("下载", f"/api/v1/portal/documents/{d['id']}/download", new_tab=True).classes("text-xs text-primary font-medium ml-1")
 
         async def _on_upload(event):
+            """异步接收客户上传的财务票据文件并提交审核队列。"""
             try:
                 fobj = getattr(event, "file", None)
                 if fobj is not None:
@@ -380,6 +419,7 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
 # ═══════════════════════════════════════
 
 def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
+    """渲染客户门户在线对账单查询与电子签章确认页签。"""
     target_cp_id = cp_id
     cps = []
     if target_cp_id is None:
@@ -406,23 +446,24 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
                     options={c["id"]: f"{c['code']} · {c['name']}" for c in cps},
                     value=sel_state["cp_id"],
                     label="选择往来单位",
-                ).props("outlined dense").classes("w-52")
+                ).props("outlined dense").classes("w-52 max-w-full")
                 cp_sel.on_value_change(lambda e: (sel_state.__setitem__("cp_id", int(e.value)), _load_stmt()))
             bt_sel = ui.select(
                 options={"receivable": "应收账单", "payable": "应付账单"},
                 value="receivable",
                 label="对账方向",
-            ).props("outlined dense").classes("w-32")
-            s_inp = ui.input("开始日期", value=sel_state["start_date"]).props("type=date outlined dense").classes("w-36")
-            e_inp = ui.input("结束日期", value=sel_state["end_date"]).props("type=date outlined dense").classes("w-36")
+            ).props("outlined dense").classes("w-32 max-w-full")
+            s_inp = ui.input("开始日期", value=sel_state["start_date"]).props("type=date outlined dense").classes("w-36 max-w-full")
+            e_inp = ui.input("结束日期", value=sel_state["end_date"]).props("type=date outlined dense").classes("w-36 max-w-full")
             q_btn = ui.button("刷新对账单", color="primary", icon="refresh").props("dense no-caps")
 
     stmt_area = ui.column().classes("w-full gap-3")
 
     def _open_sign_dialog(status_mode: str, stmt_data: dict):
+        """弹出客户对账单确认无误或提出异议的签署对话框。"""
         is_confirm = status_mode == "confirmed"
         dlg = ui.dialog()
-        with dlg, ui.card().classes("w-[440px] max-w-full"):
+        with dlg, ui.card().classes("w-[440px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             with ui.card_section():
                 ui.label("确认对账单无误" if is_confirm else "提交对账异议").classes("text-base font-bold")
                 ui.label(
@@ -434,6 +475,7 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
                     placeholder="请说明哪一笔金额或收付款存在差异..." if not is_confirm else "例如：核对一致，确认无误",
                 ).props("outlined dense rows=3").classes("w-full")
             def _do_sign():
+                """提交客户对账单电子确认或异议反馈结果。"""
                 try:
                     PortalService.confirm_statement(
                         ledger_id=ledger_id,
@@ -461,6 +503,7 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
         dlg.open()
 
     def _load_stmt():
+        """按起止日期与应收应付方向加载并渲染客户对账单明细。"""
         stmt_area.clear()
         sel_state["bill_type"] = bt_sel.value or "receivable"
         sel_state["start_date"] = (s_inp.value or "").strip()
@@ -549,6 +592,7 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
 # ═══════════════════════════════════════
 
 def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
+    """渲染客户门户专属会计在线沟通工单页签。"""
     selected_state = {"ticket_id": None}
 
     with ui.row().classes("w-full items-center justify-between mb-1"):
@@ -558,18 +602,20 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
     list_and_chat = ui.column().classes("w-full gap-3")
 
     def _open_new_ticket():
+        """弹出新建客户咨询或异议沟通工单对话框。"""
         dlg = ui.dialog()
-        with dlg, ui.card().classes("w-[480px] max-w-full"):
+        with dlg, ui.card().classes("w-[480px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             with ui.card_section():
                 ui.label("发起咨询工单").classes("text-base font-bold")
             with ui.card_section().classes("gap-2.5 pt-0"):
                 title_inp = ui.input("咨询主题 *", placeholder="例如：请问11月专票抵扣情况？").props("outlined dense").classes("w-full")
-                with ui.row().classes("w-full gap-2"):
-                    cat_sel = ui.select(options=_TICKET_CAT_LABELS, value="general", label="问题类型").props("outlined dense").classes("flex-1")
-                    prio_sel = ui.select(options={"normal": "普通", "urgent": "加急"}, value="normal", label="紧急度").props("outlined dense").classes("w-32")
+                with ui.row().classes("w-full gap-2 flex-wrap"):
+                    cat_sel = ui.select(options=_TICKET_CAT_LABELS, value="general", label="问题类型").props("outlined dense").classes("flex-1 min-w-[150px]")
+                    prio_sel = ui.select(options={"normal": "普通", "urgent": "加急"}, value="normal", label="紧急度").props("outlined dense").classes("w-32 flex-1 min-w-[110px]")
                 body_inp = ui.textarea("详细描述 *", placeholder="请描述您的问题，专属会计将尽快回复...").props("outlined dense rows=4").classes("w-full")
 
             def _submit():
+                """提交新建客户协同工单并刷新工单列表。"""
                 try:
                     tk = PortalService.create_ticket(
                         ledger_id=ledger_id,
@@ -595,6 +641,7 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
         dlg.open()
 
     def _render_body():
+        """加载并渲染工单列表及当前选中工单的聊天对话区。"""
         list_and_chat.clear()
         tickets = PortalService.list_tickets(ledger_id, counterparty_id=cp_id, limit=50) or []
         if tickets and selected_state["ticket_id"] is None:
@@ -640,6 +687,7 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                 ui.badge(st_lbl, color=st_col)
                                 if detail["status"] not in ("resolved", "closed"):
                                     def _mark_resolved(tid=detail["id"]):
+                                        """将当前选中工单标记为已解决并刷新对话界面。"""
                                         PortalService.update_ticket_status(ledger_id, tid, "resolved", counterparty_id=cp_id)
                                         _toast("工单已标记为已解决", "success")
                                         _render_body()
@@ -663,9 +711,10 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
 
                         if detail["status"] != "closed":
                             with ui.column().classes("w-full gap-2"):
-                                with ui.row().classes("w-full items-end gap-2"):
-                                    reply_inp = ui.input(placeholder="输入补充说明或回复...").props("outlined dense").classes("flex-1")
+                                with ui.row().classes("w-full items-end gap-2 flex-wrap"):
+                                    reply_inp = ui.input(placeholder="输入补充说明或回复...").props("outlined dense").classes("flex-1 min-w-[180px]")
                                     def _send_reply(tid=detail["id"]):
+                                        """在当前工单对话中发送客户文字回复消息。"""
                                         txt = (reply_inp.value or "").strip()
                                         if not txt:
                                             return
@@ -686,6 +735,7 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                     ui.button("发送", color="primary", icon="send", on_click=_send_reply).props("dense unelevated no-caps")
 
                                 async def _upload_msg_file(event, tid=detail["id"]):
+                                    """异步上传客户工单沟通附件并追加到当前对话流。"""
                                     try:
                                         fobj = getattr(event, "file", None)
                                         if fobj is not None:

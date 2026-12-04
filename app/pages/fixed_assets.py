@@ -19,11 +19,13 @@ def render_fixed_assets():
     lid = state.selected_ledger_id
 
     def _refresh():
+        """重新查询当前账套固定资产列表并刷新卡片网格。"""
         nonlocal assets
         assets = FixedAssetService.get_all(lid) or []
         _build_cards()
 
     def _build_cards():
+        """清空并重新渲染固定资产卡片列表或空状态提示。"""
         cards_container.clear()
         if not assets:
             with cards_container:
@@ -37,6 +39,7 @@ def render_fixed_assets():
                     _render_asset_card(asset)
 
     def _render_asset_card(asset):
+        """渲染单张固定资产信息卡片，展示原值、净值与操作按钮。"""
         ov = asset.original_value / 100 if isinstance(asset.original_value, int) else (asset.original_value or 0)
         nv = asset.net_value / 100 if isinstance(asset.net_value, int) else (asset.net_value or 0)
         ad = asset.accumulated_depreciation / 100 if isinstance(asset.accumulated_depreciation, int) else (asset.accumulated_depreciation or 0)
@@ -84,9 +87,11 @@ def render_fixed_assets():
                     ui.button("处置", icon="delete_outline", on_click=lambda a=asset: _do_dispose(a)).props("dense no-caps color=negative").classes("text-xs")
 
     def _do_depreciate(asset):
+        """对指定固定资产计提当期折旧并失效仪表盘缓存。"""
         try:
             amount = FixedAssetService.calculate_depreciation(asset.id, state.selected_year, state.selected_month)
             if amount > 0:
+                state._dashboard_cache = None
                 show_toast(f"✅ {state.selected_year}年{state.selected_month}月 折旧计提成功：¥{amount/100:,.2f}", "success")
                 refresh_main()
             else:
@@ -95,7 +100,8 @@ def render_fixed_assets():
             show_toast(f"❌ 折旧计提失败: {e}", "error")
 
     def _do_dispose(asset):
-        with ui.dialog() as dlg, ui.card().classes("w-[400px]"):
+        """弹出指定固定资产的处置方式与收入录入对话框。"""
+        with ui.dialog() as dlg, ui.card().classes("w-[400px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             ui.label("🗑 资产处置").classes("text-lg font-bold mb-3")
             nv = asset.net_value / 100 if isinstance(asset.net_value, int) else (asset.net_value or 0)
             ui.label(f"资产：{asset.asset_name}（{asset.asset_code}）").classes("text-sm")
@@ -114,6 +120,7 @@ def render_fixed_assets():
         dlg.open()
 
     def _confirm_dispose(asset, dlg, dtype, proceeds_yuan):
+        """校验处置收入并执行固定资产处置流程。"""
         if proceeds_yuan < 0:
             show_toast("处置收入不能为负数", "warning")
             return
@@ -132,7 +139,8 @@ def render_fixed_assets():
             show_toast(f"❌ 处置失败: {e}", "error")
 
     def _show_add_dialog():
-        with ui.dialog() as dlg, ui.card().classes("w-[450px]"):
+        """弹出新增固定资产卡片录入对话框。"""
+        with ui.dialog() as dlg, ui.card().classes("w-[450px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             ui.label("➕ 新增固定资产").classes("text-lg font-bold mb-3")
             with ui.column().classes("gap-2"):
                 code = ui.input("资产编码", placeholder="如：FA-001").props("outlined dense").classes("w-full")
@@ -160,6 +168,7 @@ def render_fixed_assets():
         dlg.open()
 
     def _do_add(dlg, code, name, ov, life, rr, dept, loc, method):
+        """校验资产编码、名称与参数后创建固定资产记录。"""
         code = (code or "").strip()
         name = (name or "").strip()
         if not code or not name:
@@ -205,6 +214,7 @@ def render_fixed_assets():
         KpiCard("资产净值", f"¥{total_nv:,.0f}", "savings", "teal")
 
     def _summary_rows(dimension):
+        """按指定汇总维度格式化固定资产统计表行数据。"""
         return [{
             **row,
             "original_value": f"¥{row['original_value'] / 100:,.2f}",
@@ -224,24 +234,31 @@ def render_fixed_assets():
             {"name": "impairment", "label": "减值准备", "field": "impairment", "align": "right"},
             {"name": "net_value", "label": "资产净值", "field": "net_value", "align": "right"},
         ]
-        with ui.tabs().classes("w-full") as summary_tabs:
+        from app.pages.hubs import bind_lazy_tab_panels
+
+        with ui.tabs(value="按部门").props("inline-label outside-arrows mobile-arrows align=left").classes("w-full") as summary_tabs:
             ui.tab("按部门")
             ui.tab("按类别")
-        with ui.tab_panels(summary_tabs, value="按部门").classes("w-full"):
-            with ui.tab_panel("按部门"):
-                ui.table(
-                    columns=summary_columns,
-                    rows=_summary_rows("department"),
-                    row_key="dimension",
-                    pagination={"rowsPerPage": 20},
-                ).classes("w-full text-sm")
-            with ui.tab_panel("按类别"):
-                ui.table(
-                    columns=summary_columns,
-                    rows=_summary_rows("category"),
-                    row_key="dimension",
-                    pagination={"rowsPerPage": 20},
-                ).classes("w-full text-sm")
+
+        def _render_summary_table(dimension: str):
+            """按需渲染指定维度的固定资产汇总表。"""
+            ui.table(
+                columns=summary_columns,
+                rows=_summary_rows(dimension),
+                row_key="dimension",
+                pagination={"rowsPerPage": 20},
+            ).classes("w-full text-sm")
+
+        bind_lazy_tab_panels(
+            summary_tabs,
+            "按部门",
+            {
+                "按部门": lambda: _render_summary_table("department"),
+                "按类别": lambda: _render_summary_table("category"),
+            },
+            panels_classes="w-full",
+            panel_classes="",
+        )
 
     # 资产卡片列表
     with ui.card().classes("w-full mt-3"):

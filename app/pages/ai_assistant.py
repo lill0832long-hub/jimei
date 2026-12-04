@@ -1,6 +1,5 @@
 """AI 助手 — DeepSeek LLM 对话式财务助手"""
 import json
-import asyncio
 from nicegui import ui
 from app.components.ui_components import SectionHeader
 from app.components.state import state
@@ -12,6 +11,7 @@ from pathlib import Path
 _llm = None
 
 def _get_llm():
+    """延迟加载并缓存大模型服务实例。"""
     global _llm
     if _llm is None:
         try:
@@ -33,6 +33,7 @@ FINANCE_TOOLS = [
 
 
 def _execute_tool(tool_name, arguments):
+    """执行 AI 助手发起的财务数据查询工具调用并返回结构化结果。"""
     lid = state.selected_ledger_id
     if not lid:
         return {"error": "请先选择账套"}
@@ -75,12 +76,14 @@ _HISTORY_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "chat_hi
 _chat_cache = {}
 
 def _get_history():
+    """获取当前账套的 AI 对话历史缓存列表。"""
     lid = state.selected_ledger_id or "default"
     if lid not in _chat_cache:
         _chat_cache[lid] = _load_history(lid)
     return _chat_cache[lid]
 
 def _load_history(lid):
+    """从本地存储文件加载指定账套的 AI 对话历史记录。"""
     try:
         _HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -94,6 +97,7 @@ def _load_history(lid):
     return []
 
 def _save_history(lid, history):
+    """将指定账套最近的 AI 对话历史持久化到本地 JSON 文件。"""
     try:
         _HISTORY_DIR.mkdir(parents=True, exist_ok=True)
         fpath = _HISTORY_DIR / f"chat_{lid}.json"
@@ -104,12 +108,14 @@ def _save_history(lid, history):
 
 # ── 渲染消息气泡（append 模式） ──
 def _append_user_msg(container, content):
+    """向聊天消息容器追加一条用户发送的气泡消息。"""
     with container:
         with ui.row().classes("w-full justify-end"):
             with ui.card().classes("max-w-[75%]").style("background: linear-gradient(135deg, #D21232 0%, #A90B24 100%) !important; color: #FFFFFF !important; border: none !important;"):
                 ui.label(content).classes("text-sm p-3 whitespace-pre-wrap")
 
 def _append_ai_msg(container, content):
+    """向聊天消息容器追加一条 AI 助手回复气泡消息。"""
     with container:
         with ui.row().classes("w-full"):
             with ui.card().classes("bg-grey-1 max-w-[75%]"):
@@ -119,6 +125,7 @@ def _append_ai_msg(container, content):
                 ui.label(content).classes("text-sm p-3 whitespace-pre-wrap text-grey-8")
 
 def _append_tool_msg(container, content):
+    """向聊天消息容器追加一条工具执行状态提示条。"""
     with container:
         with ui.row().classes("w-full justify-center"):
             ui.label(f"📊 {content}").classes("text-xs text-grey-5 bg-grey-2 px-3 py-1 rounded")
@@ -139,11 +146,13 @@ def _append_thinking(container):
 
 
 def _scroll_bottom():
-    ui.run_javascript("document.querySelector('.chat-messages')?.scrollTo(0, 999999)")
+    """通过前端脚本将对话消息区平滑滚动到底部。"""
+    ui.run_javascript("var _el=document.querySelector('.chat-messages');if(_el)_el.scrollTo(0,999999);")
 
 
 # ── 主页面 ──
 def render_ai_assistant():
+    """渲染 AI 财务助手主对话界面、快捷提问栏与输入框。"""
     llm = _get_llm()
 
     if not state.selected_ledger_id:
@@ -153,12 +162,12 @@ def render_ai_assistant():
 
     history = _get_history()
 
-    with ui.row().classes("w-full gap-3 no-wrap"):
+    with ui.element("div").classes("ai-split-layout"):
         # ── 左侧：对话区 ──
-        with ui.column().classes("flex-1 gap-2 min-w-0"):
+        with ui.column().classes("ai-chat-col gap-2 min-w-0"):
             # 状态栏
             with ui.card().classes("w-full"):
-                with ui.row().classes("items-center gap-3 px-4 py-2"):
+                with ui.row().classes("items-center gap-3 px-4 py-2 flex-wrap"):
                     ui.icon("smart_toy", size="24px").classes("text-primary")
                     ui.label("AI 财务助手").classes("text-base font-bold")
                     ui.space()
@@ -200,6 +209,7 @@ def render_ai_assistant():
                     send_btn = ui.button(icon="send", color="primary").props("round dense").classes("mb-1")
 
                     def _do_send(text=None):
+                        """发送用户输入的消息并触发异步 AI 回复流程。"""
                         raw = (text or "").strip()
                         if not raw:
                             return
@@ -208,11 +218,13 @@ def render_ai_assistant():
                         _append_user_msg(chat_box, raw)
                         _scroll_bottom()
                         async def _bg():
+                            """在后台协程中异步请求大模型回复并渲染结果。"""
                             await _ai_reply(raw, history, chat_box, llm)
                         ui.timer(0.1, lambda: _bg(), once=True)
 
                     # 统一的 JS 读值+清空+发送函数
                     async def _js_read_and_send():
+                        """从前端文本域读取输入内容并触发消息发送。"""
                         try:
                             val = await ui.run_javascript(
                                 "(() => { const el = document.querySelector('textarea'); "
@@ -225,6 +237,7 @@ def render_ai_assistant():
 
                     # Enter 键：阻止换行，用 ui.timer 保持上下文
                     def _on_keydown(e):
+                        """监听输入框键盘事件，支持按 Enter 快捷发送消息。"""
                         args = e.args or {}
                         if args.get("key") == "Enter" and not args.get("shiftKey"):
                             ui.timer(0, lambda: _js_read_and_send(), once=True)
@@ -234,8 +247,8 @@ def render_ai_assistant():
                     # 按钮：直接 async 读值（有上下文）
                     send_btn.on_click(_js_read_and_send)
 
-        # ── 右侧：工具面板 ──
-        with ui.column().classes("w-72 gap-2"):
+        # ── 右侧：工具面板（平板竖屏与手机自动下沉至对话区下方）──
+        with ui.column().classes("ai-tools-col gap-2"):
             with ui.card().classes("w-full"):
                 SectionHeader("快捷工具", icon="build")
                 with ui.card_section().classes("gap-1.5"):
@@ -379,6 +392,7 @@ async def _compress_history(history, chat_box, llm):
     show_toast(f"已压缩 {len(old_msgs)} 条消息", "positive")
 
 def _clear_all(history, chat_box):
+    """清空当前账套的 AI 对话历史并重置欢迎界面。"""
     history.clear()
     _save_history(state.selected_ledger_id or "default", history)
     chat_box.clear()

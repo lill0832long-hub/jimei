@@ -1,12 +1,13 @@
 """多币种支持 P2-6"""
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
+from app.components.ui_components import SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import LedgerService, CurrencyService
 
 
 def _get_base_currency(ledger_id: int) -> str:
+    """查询指定账套的记账本位币代码，默认返回 CNY。"""
     ledger = LedgerService.get_by_id(ledger_id)
     return ledger.get("currency", "CNY") if ledger else "CNY"
 
@@ -90,7 +91,7 @@ def render_multi_currency():
         with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
             SectionHeader("外币报表", icon="assessment")
         with ui.card_section().classes("py-2 px-3"):
-            with ui.row().classes("gap-4"):
+            with ui.row().classes("gap-3 flex-wrap"):
                 ui.label(f"• 本位币：{base_ccy}（所有报表默认以本位币展示）").classes("text-xs").style("color:var(--c-text-secondary)")
                 ui.label("• 凭证录入时可选择外币，系统自动按汇率折算本位币").classes("text-xs").style("color:var(--c-text-secondary)")
                 ui.label("• 期末可生成汇兑损益凭证").classes("text-xs").style("color:var(--c-text-secondary)")
@@ -99,7 +100,7 @@ def render_multi_currency():
 def _show_add_currency_dialog():
     """添加币种对话框"""
     d = ui.dialog()
-    with d, ui.card().classes("w-[400px]"):
+    with d, ui.card().classes("w-[400px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("💱 添加币种").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2"):
@@ -114,6 +115,7 @@ def _show_add_currency_dialog():
 
 
 def _do_add_currency(d, code, name, symbol):
+    """校验并新增外币币种配置记录。"""
     if not code or not name:
         show_toast("请填写币种代码和名称", "warning")
         return
@@ -132,7 +134,7 @@ def _show_add_rate_dialog(ledger_id: int):
     ccy_options = CurrencyService.get_active_codes()
     base = _get_base_currency(ledger_id)
 
-    with d, ui.card().classes("w-[400px]"):
+    with d, ui.card().classes("w-[400px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("📈 录入汇率").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2"):
@@ -147,6 +149,7 @@ def _show_add_rate_dialog(ledger_id: int):
 
 
 def _do_add_rate(d, from_ccy, to_ccy, rate):
+    """校验并保存币种间最新汇率配置记录。"""
     if not from_ccy or not to_ccy or rate <= 0:
         show_toast("请填写完整汇率信息", "warning")
         return

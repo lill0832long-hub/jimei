@@ -1,7 +1,6 @@
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main, drill_down_to_voucher
+from app.components.ui_helpers import refresh_main, drill_down_to_voucher
 from app.services import LedgerService, AccountService
 
 def render_account_ledger():
@@ -30,21 +29,22 @@ def render_account_ledger():
         state._al_selected_code = saved_code
 
     def _on_al_account_change(val):
+        """切换科目明细账选中科目并刷新主内容区。"""
         if val and val != getattr(state, '_al_selected_code', None):
             state._al_selected_code = val
             refresh_main()
 
     with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2 px-4 bg-grey-5 border-b border-grey-2"):
-            with ui.row().classes("items-center gap-3"):
+            with ui.row().classes("items-center gap-3 report-toolbar-row"):
                 ui.label("📒 科目明细账").classes("text-base font-bold")
-                ui.separator().props("vertical")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 ui.label(f"期间：{state.selected_year}年{state.selected_month}月").classes("text-sm text-grey-6 px-2 py-1 bg-blue-50 rounded")
                 al_acct_sel = ui.select(
                     options=acct_opts, value=saved_code, label="科目",
                     on_change=lambda e: _on_al_account_change(e.value),
-                ).props("outlined dense").classes("w-64")
-                ui.button("🔍 查询", color="primary", on_click=lambda: (setattr(state, '_al_selected_code', al_acct_sel.value), refresh_main())).props("dense").classes("text-xs")
+                ).props("outlined dense").classes("w-64 max-w-full")
+                ui.button("🔍 查询", color="primary", on_click=lambda: (setattr(state, '_al_selected_code', al_acct_sel.value), refresh_main())).props("dense no-caps").classes("text-xs")
 
     # 获取科目明细账数据
     current_code = getattr(state, '_al_selected_code', saved_code)
@@ -55,7 +55,7 @@ def render_account_ledger():
 
     HC = "text-xs font-semibold uppercase tracking-wide text-grey-6"
 
-    with ui.card().classes("w-full"):
+    with ui.card().classes("w-full report-card"):
         if not ledger_data:
             with ui.card_section().classes("py-12 text-center"):
                 ui.icon("receipt_long").style("font-size: 48px; color: var(--gray-300)")
@@ -71,25 +71,25 @@ def render_account_ledger():
 
         # 科目信息栏
         with ui.card_section().classes("py-2 px-4 border-b border-grey-2 bg-blue-50"):
-            with ui.row().classes("items-center gap-4"):
+            with ui.row().classes("items-center gap-3 flex-wrap"):
                 ui.label(f"📒 {acct['code']} {acct['name']}").classes("text-base font-bold text-blue-7")
-                ui.separator().props("vertical")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 ui.label(f"期间：{period}").classes("text-sm text-grey-6")
-                ui.separator().props("vertical")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 ui.label(f"科目类别：{acct.get('category', '')}").classes("text-sm text-grey-6")
 
         # 期初/期末余额栏
         with ui.card_section().classes("py-1.5 px-4 border-b border-grey-2 bg-grey-50"):
-            with ui.row().classes("justify-between items-center"):
-                with ui.row().classes("gap-6"):
+            with ui.row().classes("justify-between items-center flex-wrap gap-3"):
+                with ui.row().classes("gap-3 items-center flex-wrap"):
                     ui.label("期初余额").classes("text-xs text-grey-5")
                     ui.label(f"¥{opening:,.2f}").classes("text-sm font-bold text-grey-7 tabular-nums")
-                with ui.row().classes("gap-6"):
+                with ui.row().classes("gap-3 items-center flex-wrap"):
                     ui.label("本期借方").classes("text-xs text-grey-5")
                     ui.label(f"¥{sum(e['debit'] for e in entries):,.2f}").classes("text-sm font-bold text-green-7 tabular-nums")
                     ui.label("本期贷方").classes("text-xs text-grey-5")
                     ui.label(f"¥{sum(e['credit'] for e in entries):,.2f}").classes("text-sm font-bold text-red-7 tabular-nums")
-                with ui.row().classes("gap-6"):
+                with ui.row().classes("gap-3 items-center flex-wrap"):
                     ui.label("期末余额").classes("text-xs text-grey-5")
                     ui.label(f"¥{closing:,.2f}").classes("text-sm font-bold text-blue-7 tabular-nums")
 

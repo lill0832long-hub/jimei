@@ -1,5 +1,17 @@
 """报表服务层 — 使用 Repository 模式"""
 from app.services._utils import run_async, to_dict
+from app.services._cache import (
+    begin_cache_read,
+    can_use_cache,
+    get_ledger_cached,
+    run_async_write,
+    set_ledger_cached,
+)
+from app.repository import (
+    cash_flow_repository as _cf_repo_mod,
+    dashboard_repository as _dash_repo_mod,
+    report_repository as _report_repo_mod,
+)
 from app.repository.report_repository import ReportRepository
 from app.repository.cash_flow_repository import CashFlowRepository
 from app.repository.dashboard_repository import DashboardRepository
@@ -9,6 +21,10 @@ from .invoice_service import InvoiceService
 _report_repo = ReportRepository()
 _cash_flow_repo = CashFlowRepository()
 _dashboard_repo = DashboardRepository()
+_REPORT_MODS = (_report_repo_mod,)
+_CF_MODS = (_cf_repo_mod,)
+_CHART_MODS = (_report_repo_mod, _cf_repo_mod)
+_DASH_MODS = (_dash_repo_mod, _report_repo_mod)
 
 
 class ReportService:
@@ -17,41 +33,81 @@ class ReportService:
     # ── 科目余额表 ──
     @staticmethod
     def get_account_balances(ledger_id, year, month):
-        """查询指定账套与会计期间的科目余额表（试算平衡）明细。"""
-        return to_dict(run_async(_report_repo.get_account_balances(ledger_id, year, month)))
+        """查询指定账套与会计期间的科目余额表（试算平衡）明细（按账套严格隔离缓存）。"""
+        key = (int(year), int(month))
+        hit, val = get_ledger_cached(ledger_id, "account_balances", key, repo_modules=_REPORT_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = to_dict(run_async(_report_repo.get_account_balances(ledger_id, year, month)))
+        set_ledger_cached(ledger_id, "account_balances", key, res, repo_modules=_REPORT_MODS, read_token=read_token)
+        return res
 
     # ── 资产负债表 ──
     @staticmethod
     def get_balance_sheet(ledger_id, year, month):
-        """计算并返回指定账套与会计期间的资产负债表结构化数据。"""
-        return run_async(_report_repo.get_balance_sheet_data(ledger_id, year, month))
+        """计算并返回指定账套与会计期间的资产负债表结构化数据（按账套严格隔离缓存）。"""
+        key = (int(year), int(month))
+        hit, val = get_ledger_cached(ledger_id, "balance_sheet", key, repo_modules=_REPORT_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_report_repo.get_balance_sheet_data(ledger_id, year, month))
+        set_ledger_cached(ledger_id, "balance_sheet", key, res, repo_modules=_REPORT_MODS, read_token=read_token)
+        return res
 
     # ── 利润表 ──
     @staticmethod
     def get_income_statement(ledger_id, year, month):
-        """计算并返回指定账套与会计期间的利润表（本月及本年累计）数据。"""
-        return run_async(_report_repo.get_income_statement_data(ledger_id, year, month))
+        """计算并返回指定账套与会计期间的利润表（本月及本年累计）数据（按账套严格隔离缓存）。"""
+        key = (int(year), int(month))
+        hit, val = get_ledger_cached(ledger_id, "income_statement", key, repo_modules=_REPORT_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_report_repo.get_income_statement_data(ledger_id, year, month))
+        set_ledger_cached(ledger_id, "income_statement", key, res, repo_modules=_REPORT_MODS, read_token=read_token)
+        return res
 
     # ── 现金流 ──
     @staticmethod
     def get_cash_flow_statement(ledger_id, year, month, method="direct"):
-        """按直接法或间接法生成指定账套与期间的现金流量表数据。"""
-        return run_async(_cash_flow_repo.get_cash_flow_statement(ledger_id, year, month, method=method))
+        """按直接法或间接法生成指定账套与期间的现金流量表数据（按账套严格隔离缓存）。"""
+        key = (int(year), int(month), str(method or "direct"))
+        hit, val = get_ledger_cached(ledger_id, "cash_flow_stmt", key, repo_modules=_CF_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_cash_flow_repo.get_cash_flow_statement(ledger_id, year, month, method=method))
+        set_ledger_cached(ledger_id, "cash_flow_stmt", key, res, repo_modules=_CF_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_cash_flow_categories(ledger_id):
         """获取指定账套配置的现金流量分类目录。"""
-        return run_async(_cash_flow_repo.get_cash_flow_categories(ledger_id))
+        hit, val = get_ledger_cached(ledger_id, "cash_flow_cats", (), repo_modules=_CF_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_cash_flow_repo.get_cash_flow_categories(ledger_id))
+        set_ledger_cached(ledger_id, "cash_flow_cats", (), res, repo_modules=_CF_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def add_cash_flow_category(ledger_id, code, name, flow_type):
-        """为指定账套新增自定义现金流量表分类项目。"""
-        return run_async(_cash_flow_repo.add_cash_flow_category(ledger_id, code, name, flow_type))
+        """为指定账套新增自定义现金流量表分类项目并精准失效该账套缓存。"""
+        return run_async_write(
+            _cash_flow_repo.add_cash_flow_category(ledger_id, code, name, flow_type),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def init_cash_flow_categories(ledger_id):
-        """为指定账套初始化标准经营/投资/筹资三类现金流量分类。"""
-        return run_async(_cash_flow_repo.init_cash_flow_categories(ledger_id))
+        """为指定账套初始化标准经营/投资/筹资三类现金流量分类并精准失效该账套缓存。"""
+        return run_async_write(
+            _cash_flow_repo.init_cash_flow_categories(ledger_id),
+            ledger_id=ledger_id,
+        )
 
     @staticmethod
     def get_cash_flow_detail(ledger_id, cf_type, year, month):
@@ -61,45 +117,97 @@ class ReportService:
     # ── 期间对比 ──
     @staticmethod
     def get_period_compare_income(ledger_id, year, month, months=3):
-        """生成最近多期的利润表横向期间对比分析数据。"""
+        """生成最近多期的利润表横向期间对比分析数据（单会话批量计算 + 按账套隔离缓存）。"""
         from app.utils.period import generate_periods
         count = max(2, min(24, int(months or 3)))
+        key = (int(year), int(month), count)
+        hit, val = get_ledger_cached(ledger_id, "compare_income", key, repo_modules=_DASH_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
         periods = generate_periods(year, month, count)
-        return run_async(_dashboard_repo.get_period_compare_income(ledger_id, periods))
+        res = run_async(_dashboard_repo.get_period_compare_income(ledger_id, periods))
+        set_ledger_cached(ledger_id, "compare_income", key, res, repo_modules=_DASH_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_period_compare_balance(ledger_id, year, month, months=3):
-        """生成最近多期的资产负债表横向期间对比分析数据。"""
+        """生成最近多期的资产负债表横向期间对比分析数据（单会话批量计算 + 按账套隔离缓存）。"""
         from app.utils.period import generate_periods
         count = max(2, min(24, int(months or 3)))
+        key = (int(year), int(month), count)
+        hit, val = get_ledger_cached(ledger_id, "compare_balance", key, repo_modules=_DASH_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
         periods = generate_periods(year, month, count)
-        return run_async(_dashboard_repo.get_period_compare_balance(ledger_id, periods))
+        res = run_async(_dashboard_repo.get_period_compare_balance(ledger_id, periods))
+        set_ledger_cached(ledger_id, "compare_balance", key, res, repo_modules=_DASH_MODS, read_token=read_token)
+        return res
 
     # ── Dashboard 指标 ──
     @staticmethod
     def get_dashboard_kpi(ledger_id, year, month):
-        """计算仪表盘核心财务 KPI（资产/现金/收入/利润及环比变化）。"""
-        return run_async(_dashboard_repo.get_dashboard_kpi(ledger_id, year, month))
+        """计算仪表盘核心财务 KPI（复用年度账务快照并按账套严格隔离缓存）。"""
+        key = (int(year), int(month))
+        hit, val = get_ledger_cached(ledger_id, "dashboard_kpi", key, repo_modules=_DASH_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        if can_use_cache(_dash_repo_mod, _report_repo_mod):
+            res = run_async(_report_repo.get_dashboard_kpi_fast(ledger_id, year, month))
+        else:
+            res = run_async(_dashboard_repo.get_dashboard_kpi(ledger_id, year, month))
+        set_ledger_cached(ledger_id, "dashboard_kpi", key, res, repo_modules=_DASH_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_monthly_trend(ledger_id, months=6):
-        """查询最近 N 个月的月度营收、费用与净利润趋势序列。"""
-        return to_dict(run_async(_report_repo.get_monthly_trend(ledger_id, months=months)))
+        """查询最近 N 个月的月度营收、费用与净利润趋势序列（按账套严格隔离缓存）。"""
+        key = (int(months or 6),)
+        hit, val = get_ledger_cached(ledger_id, "monthly_trend", key, repo_modules=_REPORT_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = to_dict(run_async(_report_repo.get_monthly_trend(ledger_id, months=months)))
+        set_ledger_cached(ledger_id, "monthly_trend", key, res, repo_modules=_REPORT_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_chart_series(ledger_id, periods):
-        """按指定会计期间列表批量生成经营分析图表数据序列。"""
-        return run_async(_report_repo.get_chart_series(ledger_id, periods))
+        """按指定会计期间列表批量生成经营分析图表数据序列（按账套严格隔离缓存）。"""
+        norm_periods = tuple((int(y), int(m)) for y, m in (periods or ()))
+        hit, val = get_ledger_cached(ledger_id, "chart_series", norm_periods, repo_modules=_CHART_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_report_repo.get_chart_series(ledger_id, list(norm_periods)))
+        set_ledger_cached(ledger_id, "chart_series", norm_periods, res, repo_modules=_CHART_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_income_structure(ledger_id, year, month):
-        """计算指定期间各收入科目的营收结构占比分布。"""
-        return run_async(_report_repo.get_income_structure(ledger_id, year, month))
+        """计算指定期间各收入与费用科目的构成分布（按账套严格隔离缓存）。"""
+        key = (int(year), int(month))
+        hit, val = get_ledger_cached(ledger_id, "income_structure", key, repo_modules=_REPORT_MODS)
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_report_repo.get_income_structure(ledger_id, year, month))
+        set_ledger_cached(ledger_id, "income_structure", key, res, repo_modules=_REPORT_MODS, read_token=read_token)
+        return res
 
     @staticmethod
     def get_expense_breakdown(ledger_id, year, month):
-        """计算指定期间各项费用科目的支出构成明细。"""
-        return run_async(_dashboard_repo.get_expense_breakdown(ledger_id, year, month))
+        """计算指定期间各项费用科目的支出构成明细（按账套严格隔离缓存）。"""
+        key = (int(year), int(month))
+        hit, val = get_ledger_cached(ledger_id, "expense_breakdown", key, repo_modules=(_dash_repo_mod,))
+        if hit:
+            return val
+        read_token = begin_cache_read(ledger_id)
+        res = run_async(_dashboard_repo.get_expense_breakdown(ledger_id, year, month))
+        set_ledger_cached(ledger_id, "expense_breakdown", key, res, repo_modules=(_dash_repo_mod,), read_token=read_token)
+        return res
 
     # ── 预算汇总（委托给 BudgetService） ──
     @staticmethod
@@ -231,6 +339,7 @@ class ReportService:
             writer.writerow(['科目编码', '科目名称', '期初借方', '期初贷方', '本期借方', '本期贷方', '累计借方', '累计贷方', '期末借方', '期末贷方'])
             for b in balances:
                 def fmt(v):
+                    """将非零金额保留两位小数，零值格式化为空字符串以保持报表整洁。"""
                     return round(v, 2) if v else ''
                 opening_dr = max(b['opening_balance'], 0) if b['opening_balance'] else 0
                 opening_cr = max(-(b['opening_balance'] or 0), 0)

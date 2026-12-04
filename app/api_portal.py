@@ -69,11 +69,13 @@ def _content_disposition_attachment(filename: str) -> str:
 # ── Pydantic v2 请求模型 ──
 
 class PortalLoginRequest(BaseModel):
+    """外部客户门户登录请求载荷模型。"""
     username: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=1, max_length=256)
 
 
 class PortalAccountCreate(BaseModel):
+    """新建外部客户门户账号请求载荷模型。"""
     ledger_id: int = Field(..., gt=0)
     username: str = Field(..., min_length=3, max_length=80)
     password: str = Field(..., min_length=6, max_length=128)
@@ -83,11 +85,13 @@ class PortalAccountCreate(BaseModel):
 
 
 class PortalAccountToggle(BaseModel):
+    """启用或停用外部客户门户账号请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     is_active: bool
 
 
 class DocumentReviewRequest(BaseModel):
+    """会计审核外部客户上传原始票据请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     action: str = Field(..., pattern="^(booked|rejected)$")
     review_note: str = Field(default="", max_length=500)
@@ -95,6 +99,7 @@ class DocumentReviewRequest(BaseModel):
 
 
 class StatementConfirmRequest(BaseModel):
+    """外部客户确认或异议对账单请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     counterparty_id: Optional[int] = Field(default=None, gt=0)
     bill_type: str = Field(default="receivable", pattern="^(receivable|payable)$")
@@ -105,6 +110,7 @@ class StatementConfirmRequest(BaseModel):
 
 
 class TicketCreateRequest(BaseModel):
+    """新建协同工单请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     counterparty_id: Optional[int] = Field(default=None, gt=0)
     title: str = Field(..., min_length=1, max_length=200)
@@ -116,26 +122,31 @@ class TicketCreateRequest(BaseModel):
 
 
 class TicketMessageRequest(BaseModel):
+    """工单追加回复消息请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     body: str = Field(..., min_length=1, max_length=3000)
 
 
 class TicketStatusRequest(BaseModel):
+    """更新协同工单流转状态请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     status: str = Field(..., pattern="^(open|in_progress|resolved|closed)$")
 
 
 class PortalPasswordResetRequest(BaseModel):
+    """会计或管理员重置外部客户门户密码请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     new_password: str = Field(..., min_length=6, max_length=128)
 
 
 class PortalChangePasswordRequest(BaseModel):
+    """外部客户自助修改登录密码请求载荷模型。"""
     old_password: str = Field(..., min_length=1, max_length=128)
     new_password: str = Field(..., min_length=6, max_length=128)
 
 
 class DocumentConvertRequest(BaseModel):
+    """外部客户票据一键转凭证或转进销项发票请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     mode: str = Field(..., pattern="^(voucher|invoice)$")
     # voucher fields
@@ -155,6 +166,7 @@ class DocumentConvertRequest(BaseModel):
 
 
 class DunningRequest(BaseModel):
+    """向外部客户发送逾期账单催款提醒请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     custom_note: str = Field(default="", max_length=500)
 
@@ -236,6 +248,7 @@ async def portal_logout(request: Request):
         pass
 
     def _revoke_all() -> int:
+        """同步吊销当前门户请求携带的令牌以及请求体中的刷新令牌。"""
         cnt = revoke_request_tokens(request, reason="portal_logout")
         if extra_refresh and revoke_token(extra_refresh, reason="portal_logout"):
             cnt += 1

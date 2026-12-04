@@ -1,8 +1,8 @@
 """科目余额表 — 左右网格布局（无重复年月）"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import format_amount, show_toast, navigate, refresh_main, render_kpi_cards
-from app.components.ui_components import SectionHeader, EmptyState
+from app.components.ui_helpers import format_amount, navigate, render_kpi_cards
+from app.components.ui_components import EmptyState
 from app.services import LedgerService, ReportService
 
 
@@ -42,6 +42,7 @@ def render_trial_balance():
         elif cat == "费用": expense.append(b)
 
     def _sum_field(items, field):
+        """汇总科目余额列表中指定数值字段的总计金额。"""
         return sum(float(b.get(field, 0) if b.get(field) is not None else 0) for b in items)
 
     total_opening = _sum_field(balances, "opening_balance")
@@ -142,62 +143,8 @@ def render_trial_balance():
     # ── 合计行 ──
     with ui.row().classes("tb-total-row"):
         ui.label("全部科目合计").classes("font-bold text-sm")
-        with ui.row().classes("gap-6"):
+        with ui.row().classes("gap-4 flex-wrap"):
             ui.label(f"期初 {format_amount(total_opening)}")
             ui.label(f"借方 {format_amount(total_debit)}")
             ui.label(f"贷方 {format_amount(total_credit)}")
             ui.label(f"期末 {format_amount(total_closing)}")
-
-
-def _export_excel(ledger_id, year, month):
-    """导出科目余额表为 Excel"""
-    try:
-        import os
-        from datetime import datetime
-        balances = ReportService.get_account_balances(ledger_id, year, month)
-        if not balances:
-            show_toast("无数据可导出", "warning")
-            return
-
-        export_dir = os.path.join(os.path.dirname(__file__), "..", "exports")
-        os.makedirs(export_dir, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fpath = os.path.join(export_dir, f"科目余额表_{year}{month:02d}_{ts}.xlsx")
-
-        import openpyxl
-        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "科目余额表"
-
-        headers = ["科目代码", "科目名称", "类别", "期初余额", "本期借方", "本期贷方", "期末余额"]
-        ws.append(headers)
-
-        thin = Side(style="thin", color="E5E7EB")
-        border = Border(left=thin, right=thin, top=thin, bottom=thin)
-
-        for cell in ws[1]:
-            cell.font = Font(bold=True, color="FFFFFF", size=11)
-            cell.fill = PatternFill(start_color="2563EB", end_color="2563EB", fill_type="solid")
-            cell.alignment = Alignment(horizontal="center")
-            cell.border = border
-
-        for b in balances:
-            ws.append([
-                b.get("account_code", ""),
-                b.get("account_name", ""),
-                b.get("category", ""),
-                float(b.get("opening_balance", 0) if b.get("opening_balance") is not None else 0),
-                float(b.get("period_debit", 0) if b.get("period_debit") is not None else 0),
-                float(b.get("period_credit", 0) if b.get("period_credit") is not None else 0),
-                float(b.get("closing_balance", 0) if b.get("closing_balance") is not None else 0),
-            ])
-
-        for row in ws.iter_rows(min_row=2, max_row=ws.max_row):
-            for cell in row:
-                cell.border = border
-
-        wb.save(fpath)
-        show_toast(f"导出成功: {fpath}", "success")
-    except Exception as e:
-        show_toast(f"导出失败: {e}", "error")

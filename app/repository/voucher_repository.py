@@ -1,14 +1,30 @@
-"""Voucher repository."""
+"""记账凭证仓储 — 管理记账凭证、借贷分录、附件及审核过账流转。"""
 import json
 import math
-from sqlalchemy import select, and_, or_, func, update
+from sqlalchemy import select, and_, or_, func, update, text
 from app.models.voucher import Voucher, JournalEntry
 from app.models.voucher_workflow import VoucherWorkflow
 from app.models.voucher_template import VoucherTemplate
 from app.models.scheduled_voucher import ScheduledVoucher
 from app.models.invoice import InvoiceVoucher
-from app.models.base import get_db, get_write_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db, get_write_db
 from .base import BaseRepository
+
+
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
+
+
+def _date_bounds(year: int | None, month: int | None) -> tuple[str | None, str | None]:
+    """将年月参数转换为可命中日期索引的范围边界 `(start_date, end_date)`。"""
+    if year is None:
+        return None, None
+    yr = int(year)
+    if month is not None:
+        mn = int(month)
+        return f"{yr:04d}-{mn:02d}-01", f"{yr:04d}-{mn:02d}-31"
+    return f"{yr:04d}-01-01", f"{yr:04d}-12-31"
 
 _MAX_VOUCHER_AMOUNT = 1e12  # 单笔金额上限 1 万亿，防止精度溢出与非有限值落库
 
@@ -33,23 +49,24 @@ def _parse_finite_amount(raw, field_name: str = "金额") -> float:
 
 
 class VoucherRepository(BaseRepository):
+    """记账凭证、会计分录与辅助核算数据访问仓储。"""
     model = Voucher
 
     async def count(self, ledger_id: int, **filters):
-        """按条件统计指定账套下的记账凭证数量。"""
-        async with get_db() as session:
+        """按条件统计指定账套下的记账凭证数量（只读会话 + 范围日期索引）。"""
+        async with _read_db() as session:
             stmt = select(func.count(Voucher.id)).where(Voucher.ledger_id == ledger_id)
             if filters.get("status"):
                 stmt = stmt.where(Voucher.status == filters["status"])
-            if filters.get("year") and filters.get("month"):
-                period_prefix = f"{filters['year']}-{filters['month']:02d}"
-                stmt = stmt.where(Voucher.date.like(f"{period_prefix}%"))
+            if filters.get("year") is not None:
+                start_d, end_d = _date_bounds(filters.get("year"), filters.get("month"))
+                stmt = stmt.where(Voucher.date >= start_d, Voucher.date <= end_d)
             result = await session.execute(stmt)
             return result.scalar() or 0
 
     async def get_by_no(self, ledger_id: int, voucher_no: str):
         """按账套 ID 与凭证号查询单张凭证主表记录。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Voucher).where(
                 and_(Voucher.ledger_id == ledger_id, Voucher.voucher_no == voucher_no)
             )
@@ -58,7 +75,7 @@ class VoucherRepository(BaseRepository):
 
     async def get_with_entries(self, ledger_id: int, voucher_no: str):
         """按凭证号联表查询凭证主表及其全部借贷分录明细。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Voucher).where(
                 and_(Voucher.ledger_id == ledger_id, Voucher.voucher_no == voucher_no)
             )
@@ -68,20 +85,57 @@ class VoucherRepository(BaseRepository):
                 await session.refresh(voucher, ["journal_entries"])
             return voucher
 
+    async def get_detail_dict(self, ledger_id: int, voucher_no: str):
+        """以只读 Core 投影单会话查询凭证主表及其全部分录明细字典。"""
+        v_tbl = Voucher.__table__
+        je_tbl = JournalEntry.__table__
+        async with _read_db() as session:
+            v_row = (
+                await session.execute(
+                    select(v_tbl).where(
+                        and_(v_tbl.c.ledger_id == ledger_id, v_tbl.c.voucher_no == voucher_no)
+                    )
+                )
+            ).mappings().first()
+            if v_row is None:
+                return None
+            v_dict = dict(v_row)
+            entries = (
+                await session.execute(
+                    select(je_tbl)
+                    .where(and_(je_tbl.c.ledger_id == ledger_id, je_tbl.c.voucher_id == v_dict["id"]))
+                    .order_by(je_tbl.c.id.asc())
+                )
+            ).mappings().all()
+            v_dict["entries"] = [dict(e) for e in entries]
+            return v_dict
+
     async def get_all(self, ledger_id: int, year: int = None, month: int = None, status: str = None, limit: int = 100):
-        """按账套、年月与状态分页查询记账凭证列表。"""
-        async with get_db() as session:
+        """按账套、年月与状态分页查询记账凭证 ORM 列表（范围日期索引）。"""
+        async with _read_db() as session:
             stmt = select(Voucher).where(Voucher.ledger_id == ledger_id)
             if year is not None:
-                date_prefix = f"{year:04d}"
-                if month is not None:
-                    date_prefix = f"{year:04d}-{month:02d}"
-                stmt = stmt.where(Voucher.date.like(f"{date_prefix}%"))
+                start_d, end_d = _date_bounds(year, month)
+                stmt = stmt.where(Voucher.date >= start_d, Voucher.date <= end_d)
             if status:
                 stmt = stmt.where(Voucher.status == status)
             stmt = stmt.order_by(Voucher.date.desc(), Voucher.voucher_no.desc()).limit(limit)
             result = await session.execute(stmt)
             return result.scalars().all()
+
+    async def get_all_dicts(self, ledger_id: int, year: int = None, month: int = None, status: str = None, limit: int = 100) -> list[dict]:
+        """以只读 Core 投影分页查询记账凭证字典列表，跳过 ORM 对象实例化与 to_dict 转换。"""
+        tbl = Voucher.__table__
+        async with _read_db() as session:
+            stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
+            if year is not None:
+                start_d, end_d = _date_bounds(year, month)
+                stmt = stmt.where(tbl.c.date >= start_d, tbl.c.date <= end_d)
+            if status:
+                stmt = stmt.where(tbl.c.status == status)
+            stmt = stmt.order_by(tbl.c.date.desc(), tbl.c.voucher_no.desc()).limit(limit)
+            res = await session.execute(stmt)
+            return [dict(r) for r in res.mappings().all()]
 
     async def create_with_entries(self, ledger_id: int, date: str, description: str, entries: list, status: str = "draft", voucher_no: str = None):
         """在原子事务内校验借贷平衡后创建凭证主表与分录明细。"""
@@ -239,7 +293,7 @@ class VoucherRepository(BaseRepository):
 
     async def search(self, ledger_id: int, keyword: str = None, **kwargs):
         """按摘要与凭证号关键词及可选字段等值条件检索记账凭证（按日期倒序最多返回 50 条）。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Voucher).where(Voucher.ledger_id == ledger_id)
             if keyword:
                 stmt = stmt.where(
@@ -357,19 +411,38 @@ class VoucherRepository(BaseRepository):
 
     async def get_entries(self, voucher_id: int):
         """按凭证 ID 查询对应的全部分录明细列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(JournalEntry).where(JournalEntry.voucher_id == voucher_id)
             result = await session.execute(stmt)
             return result.scalars().all()
 
     async def get_workflow_history(self, voucher_id: int):
         """获取凭证的操作历史记录"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(VoucherWorkflow).where(
                 VoucherWorkflow.voucher_id == voucher_id
             ).order_by(VoucherWorkflow.created_at.asc())
             result = await session.execute(stmt)
             return result.scalars().all()
+
+    async def get_workflow_history_by_no(self, ledger_id: int, voucher_no: str) -> list[dict]:
+        """单次只读联表查询指定凭证号的全部审批流历史（替代两次串行桥接与多余分录加载）。"""
+        wf_tbl = VoucherWorkflow.__table__
+        v_tbl = Voucher.__table__
+        async with _read_db() as session:
+            stmt = (
+                select(wf_tbl)
+                .join(v_tbl, wf_tbl.c.voucher_id == v_tbl.c.id)
+                .where(
+                    and_(
+                        v_tbl.c.ledger_id == ledger_id,
+                        v_tbl.c.voucher_no == voucher_no,
+                    )
+                )
+                .order_by(wf_tbl.c.created_at.asc())
+            )
+            res = await session.execute(stmt)
+            return [dict(r) for r in res.mappings().all()]
 
 
 class VoucherTemplateRepository(BaseRepository):
@@ -378,14 +451,61 @@ class VoucherTemplateRepository(BaseRepository):
     model = VoucherTemplate
 
     async def get_all(self, ledger_id: int, include_inactive: bool = False):
-        """查询账套配置的常用记账凭证模板列表。"""
-        async with get_db() as session:
-            stmt = select(VoucherTemplate).where(VoucherTemplate.ledger_id == ledger_id)
+        """查询账套配置的常用记账凭证模板列表（内置系统模板按名称去重，保留全部自定义模板）。"""
+        async with _read_db() as session:
+            base_cond = [VoucherTemplate.ledger_id == ledger_id]
             if not include_inactive:
-                stmt = stmt.where(VoucherTemplate.is_active == 1)
-            stmt = stmt.order_by(VoucherTemplate.name)
+                base_cond.append(VoucherTemplate.is_active == 1)
+            dedup_sys_ids = (
+                select(func.min(VoucherTemplate.id))
+                .where(and_(*base_cond, VoucherTemplate.is_system == 1))
+                .group_by(VoucherTemplate.name)
+            )
+            stmt = (
+                select(VoucherTemplate)
+                .where(
+                    and_(
+                        *base_cond,
+                        or_(
+                            VoucherTemplate.is_system == 0,
+                            VoucherTemplate.is_system.is_(None),
+                            VoucherTemplate.id.in_(dedup_sys_ids),
+                        ),
+                    )
+                )
+                .order_by(VoucherTemplate.name, VoucherTemplate.id)
+            )
             result = await session.execute(stmt)
             return result.scalars().all()
+
+    async def get_all_dicts(self, ledger_id: int, include_inactive: bool = False) -> list[dict]:
+        """以只读 Core 投影查询账套凭证模板字典列表（自动去重历史重复内置系统模板）。"""
+        tbl = VoucherTemplate.__table__
+        async with _read_db() as session:
+            base_cond = [tbl.c.ledger_id == ledger_id]
+            if not include_inactive:
+                base_cond.append(tbl.c.is_active == 1)
+            dedup_sys_ids = (
+                select(func.min(tbl.c.id))
+                .where(and_(*base_cond, tbl.c.is_system == 1))
+                .group_by(tbl.c.name)
+            )
+            stmt = (
+                select(tbl)
+                .where(
+                    and_(
+                        *base_cond,
+                        or_(
+                            tbl.c.is_system == 0,
+                            tbl.c.is_system.is_(None),
+                            tbl.c.id.in_(dedup_sys_ids),
+                        ),
+                    )
+                )
+                .order_by(tbl.c.name, tbl.c.id)
+            )
+            res = await session.execute(stmt)
+            return [dict(r) for r in res.mappings().all()]
 
     async def create(self, ledger_id: int, name: str, description: str, entries: list,
                      category: str = "general", is_system: int = 0):
@@ -466,7 +586,7 @@ class ScheduledVoucherRepository(BaseRepository):
 
     async def get_all(self, ledger_id: int):
         """查询账套配置的全部定时凭证规则列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(ScheduledVoucher).where(
                 and_(ScheduledVoucher.ledger_id == ledger_id, ScheduledVoucher.is_active == 1)
             ).order_by(ScheduledVoucher.next_run_at)
@@ -507,7 +627,7 @@ class InvoiceVoucherRepository(BaseRepository):
 
     async def get_vouchers(self, invoice_id: int):
         """查询指定发票关联的全部记账凭证摘要列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             from app.models.voucher import Voucher
             stmt = select(Voucher).join(
                 InvoiceVoucher, InvoiceVoucher.voucher_id == Voucher.id

@@ -40,19 +40,23 @@ from app.services.ledger_service import LedgerService
 # ── Pydantic v2 请求契约 ──
 
 class LoginRequest(BaseModel):
+    """标准密码登录请求载荷模型。"""
     username: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=1, max_length=256)
 
 
 class RefreshRequest(BaseModel):
+    """刷新令牌轮换请求载荷模型。"""
     refresh_token: str = Field(..., min_length=10)
 
 
 class CookieExchangeRequest(BaseModel):
+    """一次性令牌换取服务端 HttpOnly Cookie 的请求载荷模型。"""
     token: str = Field(..., min_length=10)
 
 
 class CounterpartyCreate(BaseModel):
+    """新建往来单位主档请求载荷模型。"""
     ledger_id: int = Field(..., gt=0)
     code: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=200)
@@ -73,6 +77,7 @@ class CounterpartyCreate(BaseModel):
 
 
 class CounterpartyUpdate(BaseModel):
+    """部分更新往来单位主档请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     code: Optional[str] = Field(default=None, min_length=1, max_length=64)
     name: Optional[str] = Field(default=None, min_length=1, max_length=200)
@@ -93,6 +98,7 @@ class CounterpartyUpdate(BaseModel):
 
 
 class BillCreate(BaseModel):
+    """新建应收/应付单据请求载荷模型。"""
     ledger_id: int = Field(..., gt=0)
     bill_type: str = Field(..., pattern="^(receivable|payable)$")
     counterparty_id: int = Field(..., gt=0)
@@ -109,11 +115,13 @@ class BillCreate(BaseModel):
 
 
 class BillVisibilityRequest(BaseModel):
+    """切换单据客户门户可见性请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     portal_visible: bool
 
 
 class InvoiceCreateV1(BaseModel):
+    """标准 v1 接口新增发票请求载荷模型。"""
     ledger_id: int = Field(..., gt=0)
     invoice_type: str = Field(..., pattern="^(input|output)$")
     invoice_no: str = Field(..., min_length=1, max_length=64)
@@ -131,12 +139,14 @@ class InvoiceCreateV1(BaseModel):
 
 
 class BillConfirmRequest(BaseModel):
+    """应收/应付单据确认立账请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     auto_voucher: bool = True
     direct_post: bool = False
 
 
 class BillSettleRequest(BaseModel):
+    """应收/应付单据收付款核销请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     amount_fen: int = Field(..., gt=0)
     settlement_date: str = Field(..., min_length=8, max_length=20)
@@ -149,6 +159,7 @@ class BillSettleRequest(BaseModel):
 
 
 class BillVoidRequest(BaseModel):
+    """作废应收/应付单据请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
 
 
@@ -293,6 +304,7 @@ async def api_v1_logout(request: Request):
         pass
 
     def _revoke_all() -> int:
+        """同步吊销请求携带的所有访问令牌及请求体中附带的刷新令牌。"""
         cnt = revoke_request_tokens(request, reason="logout")
         if extra_refresh and revoke_token(extra_refresh, reason="logout"):
             cnt += 1

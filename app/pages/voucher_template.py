@@ -1,7 +1,6 @@
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main
+from app.components.ui_helpers import show_toast, navigate, refresh_main
 from app.services import LedgerService, VoucherService, AccountService
 
 def render_voucher_template():
@@ -53,6 +52,7 @@ def render_voucher_template():
                 entry_rows = []
 
                 def add_entry_row(entry=None):
+                    """向凭证模板编辑弹窗追加一行科目与借贷金额输入控件。"""
                     with entries_col:
                         row_el = ui.row().classes("items-center gap-1 w-full")
                         with row_el:
@@ -79,6 +79,7 @@ def render_voucher_template():
                             }
                             entry_rows.append(row_data)
                             def _remove_row(r=row_data):
+                                """删除凭证模板弹窗中指定的分录行并保持至少保留一行。"""
                                 if len(entry_rows) > 1 and r in entry_rows:
                                     entry_rows.remove(r)
                                     r["row_el"].delete()
@@ -107,6 +108,7 @@ def render_voucher_template():
         d.open()
 
     def _do_save_template(d, ledger_id, name_in, desc_in, cat_sel, active_chk, entry_rows, tpl_id):
+        """校验凭证模板名称与借贷分录后新增或更新模板记录。"""
         name = (name_in.value or "").strip()
         if not name:
             show_toast("请输入模板名称", "warning")
@@ -172,6 +174,7 @@ def render_voucher_template():
             show_toast(f"❌ {e}", "error")
 
     def _do_edit(tpl_id):
+        """查找指定凭证模板并打开编辑对话框。"""
         tpl = next((t for t in VoucherService.get_templates(lid, include_inactive=True) if t["id"] == tpl_id), None)
         if not tpl:
             show_toast("模板不存在", "error")
@@ -179,6 +182,7 @@ def render_voucher_template():
         _show_template_dialog(tpl, lid, CATEGORY_LABELS)
 
     def _do_toggle(tpl_id):
+        """切换指定凭证模板的启用或停用状态并刷新列表。"""
         try:
             tpl = next((t for t in VoucherService.get_templates(lid, include_inactive=True) if t["id"] == tpl_id), None)
             if not tpl:
@@ -192,8 +196,9 @@ def render_voucher_template():
             show_toast(f"❌ {e}", "error")
 
     def _do_delete(tpl_id):
+        """弹出删除指定凭证模板的二次确认对话框。"""
         d = ui.dialog()
-        with d, ui.card().classes("w-80"):
+        with d, ui.card().classes("w-80 max-w-[95vw]"):
             with ui.card_section():
                 ui.label("⚠️ 确认删除").classes("text-lg font-bold text-orange-7")
                 ui.label("删除后无法恢复，确定要删除此模板吗？").classes("text-sm text-grey-6 mt-2")
@@ -204,6 +209,7 @@ def render_voucher_template():
         d.open()
 
     def _confirm_delete(d, tpl_id):
+        """执行删除凭证模板操作并关闭确认弹窗。"""
         try:
             VoucherService.delete_template(tpl_id, ledger_id=lid)
             show_toast("✅ 模板已删除", "success")
@@ -213,6 +219,7 @@ def render_voucher_template():
             show_toast(f"❌ {e}", "error")
 
     def _do_generate(tpl_id):
+        """按指定凭证模板预填分录并跳转至录凭证表单页面。"""
         tpl = next((t for t in VoucherService.get_templates(lid) if t["id"] == tpl_id), None)
         if not tpl:
             show_toast("模板不存在", "error")
@@ -230,9 +237,10 @@ def render_voucher_template():
                 ui.button("➕ 新增模板", color="primary",
                           on_click=lambda: _show_template_dialog(None, lid, CATEGORY_LABELS)).props("dense")
 
-        # 加载模板列表
+        # 加载模板列表（对历史重复写入的同名系统模板去重，避免向客户端推送数千条重复行）
+        from app.pages.journal_form_v2 import _dedupe_templates
         try:
-            templates = VoucherService.get_templates(lid, include_inactive=True)
+            templates = _dedupe_templates(VoucherService.get_templates(lid, include_inactive=True))
         except Exception:
             templates = []
 
@@ -267,7 +275,6 @@ def render_voucher_template():
                     "status_color": "green" if t.get("is_active", 1) else "grey",
                     "entries_count": len(t.get("entries", [])),
                     "is_system": t.get("is_system", 0),
-                    "_raw": t,
                 })
 
             tbl = ui.table(columns=cols, rows=rows, row_key="id",

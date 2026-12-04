@@ -1,4 +1,4 @@
-"""Database module: backup domain"""
+"""底层数据库模块：数据备份、恢复与完整性校验域。"""
 
 import os
 import json

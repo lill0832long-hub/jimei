@@ -1,7 +1,6 @@
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main, drill_down_to_voucher, render_kpi_cards
+from app.components.ui_helpers import refresh_main, drill_down_to_voucher, render_kpi_cards
 from app.services import LedgerService, AccountService
 
 
@@ -31,6 +30,7 @@ def render_general_ledger():
         state._gl_selected_code = ""
 
     def _on_gl_acct_change(val):
+        """切换总分类账筛选科目并刷新主内容区。"""
         new_val = val or ""
         if new_val != getattr(state, "_gl_selected_code", ""):
             state._gl_selected_code = new_val
@@ -38,15 +38,15 @@ def render_general_ledger():
 
     with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2 px-4 bg-grey-5 border-b border-grey-2"):
-            with ui.row().classes("items-center gap-3"):
+            with ui.row().classes("items-center gap-3 report-toolbar-row"):
                 ui.label("📖 总分类账").classes("text-base font-bold")
-                ui.separator().props("vertical")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 ui.label(f"期间：{state.selected_year}年{state.selected_month}月").classes("text-sm text-grey-6 px-2 py-1 bg-blue-50 rounded")
                 gl_acct_sel = ui.select(
                     options=acct_opts, value=saved_acct, label="科目",
                     on_change=lambda e: _on_gl_acct_change(e.value),
-                ).props("outlined dense").classes("w-64")
-                ui.button("🔍 查询", color="primary", on_click=lambda: (setattr(state, "_gl_selected_code", gl_acct_sel.value or ""), refresh_main())).props("dense").classes("text-xs")
+                ).props("outlined dense").classes("w-64 max-w-full")
+                ui.button("🔍 查询", color="primary", on_click=lambda: (setattr(state, "_gl_selected_code", gl_acct_sel.value or ""), refresh_main())).props("dense no-caps").classes("text-xs")
 
     # 获取总分类账数据
     selected_code = getattr(state, "_gl_selected_code", "") or None
@@ -60,7 +60,7 @@ def render_general_ledger():
 
     HC = "text-xs font-semibold uppercase tracking-wide text-grey-6"
 
-    with ui.card().classes("w-full"):
+    with ui.card().classes("w-full report-card"):
         if entries is None:
             with ui.card_section().classes("py-12 text-center"):
                 ui.icon("menu_book").style("font-size: 48px; color: var(--gray-300)")
@@ -78,11 +78,11 @@ def render_general_ledger():
         # 期间信息栏
         period_label = f"{state.selected_year}年{state.selected_month}月"
         with ui.card_section().classes("py-2 px-4 border-b border-grey-2 bg-blue-50"):
-            with ui.row().classes("items-center gap-4"):
+            with ui.row().classes("items-center gap-3 flex-wrap"):
                 ui.label(f"📖 总分类账").classes("text-base font-bold text-blue-7")
-                ui.separator().props("vertical")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 ui.label(f"期间：{period_label}").classes("text-sm text-grey-6")
-                ui.separator().props("vertical")
+                ui.separator().props("vertical").classes("report-toolbar-sep")
                 ui.label(f"共 {len(entries)} 条分录").classes("text-sm text-grey-6")
 
         # 合计行数据
@@ -135,7 +135,7 @@ def render_general_ledger():
         })
 
         tbl = ui.table(columns=cols, rows=rows, row_key="id",
-                       pagination={"rowsPerPage": 50}).classes("w-full gl-fixed-table")
+                       pagination={"rowsPerPage": 20}).classes("w-full gl-fixed-table")
 
         tbl.add_slot("body-cell-date", r"""
             <q-td key="date" :props="props" class="text-sm tabular-nums"

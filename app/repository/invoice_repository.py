@@ -1,17 +1,23 @@
-"""Invoice repository."""
+"""发票台账仓储 — 管理进销项发票主档、明细行及凭证关联状态。"""
 from sqlalchemy import case, func, select, text
 from app.models.invoice import Invoice, InvoiceVoucher
 from app.models.voucher import JournalEntry, Voucher
-from app.models.base import get_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from .base import BaseRepository
 
 
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
+
+
 class InvoiceRepository(BaseRepository):
+    """进销项发票台账与明细项数据访问仓储。"""
     model = Invoice
 
     async def get_for_ledger(self, ledger_id: int, invoice_id: int):
         """在账套隔离条件下按 ID 查询单张发票记录。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Invoice).where(
                 Invoice.id == invoice_id,
                 Invoice.ledger_id == ledger_id,
@@ -27,7 +33,7 @@ class InvoiceRepository(BaseRepository):
         exclude_id: int = None,
     ):
         """按账套与发票号码（invoice_no）检索重复发票记录，可选排除指定 ID。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Invoice).where(
                 Invoice.ledger_id == ledger_id,
                 Invoice.invoice_no == invoice_no,
@@ -75,7 +81,7 @@ class InvoiceRepository(BaseRepository):
 
     async def get_by_ledger(self, ledger_id: int, status: str = None, invoice_type: str = None, limit: int = 100):
         """按账套、发票类型、核验状态与日期筛选查询发票列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Invoice).where(Invoice.ledger_id == ledger_id)
             if status:
                 stmt = stmt.where(Invoice.status == status)
@@ -84,6 +90,19 @@ class InvoiceRepository(BaseRepository):
             stmt = stmt.order_by(Invoice.invoice_date.desc()).limit(limit)
             result = await session.execute(stmt)
             return result.scalars().all()
+
+    async def get_dicts_by_ledger(self, ledger_id: int, status: str = None, invoice_type: str = None, limit: int = 100) -> list[dict]:
+        """以只读 Core 投影查询账套发票字典列表，跳过 ORM 转换。"""
+        tbl = Invoice.__table__
+        async with _read_db() as session:
+            stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
+            if status:
+                stmt = stmt.where(tbl.c.status == status)
+            if invoice_type:
+                stmt = stmt.where(tbl.c.invoice_type == invoice_type)
+            stmt = stmt.order_by(tbl.c.invoice_date.desc()).limit(limit)
+            res = await session.execute(stmt)
+            return [dict(r) for r in res.mappings().all()]
 
     async def create(self, ledger_id: int, **kwargs):
         """持久化新建进项或销项发票记录。"""
@@ -227,7 +246,7 @@ class InvoiceRepository(BaseRepository):
 
     async def get_vouchers(self, ledger_id: int, invoice_id: int):
         """查询指定发票已关联的全部记账凭证摘要列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = (
                 select(Voucher, InvoiceVoucher)
                 .join(InvoiceVoucher, InvoiceVoucher.voucher_id == Voucher.id)
@@ -253,8 +272,8 @@ class InvoiceRepository(BaseRepository):
             } for voucher, link in rows]
 
     async def get_summary(self, ledger_id: int, year: int = None, month: int = None):
-        """汇总指定账套及期间的进销项发票张数、不含税金额与税额。"""
-        async with get_db() as session:
+        """汇总指定账套及期间的进销项发票张数、不含税金额与税额（只读会话 + 范围日期筛选）。"""
+        async with _read_db() as session:
             stmt = select(
                 func.count(Invoice.id).label("total_count"),
                 func.coalesce(
@@ -288,10 +307,18 @@ class InvoiceRepository(BaseRepository):
                     0,
                 ).label("unverified_count"),
             ).where(Invoice.ledger_id == ledger_id)
-            if year is not None:
-                stmt = stmt.where(func.strftime("%Y", Invoice.invoice_date) == str(year))
-            if month is not None:
-                stmt = stmt.where(func.strftime("%m", Invoice.invoice_date) == f"{month:02d}")
+            if year is not None and month is not None:
+                stmt = stmt.where(
+                    Invoice.invoice_date >= f"{int(year):04d}-{int(month):02d}-01",
+                    Invoice.invoice_date <= f"{int(year):04d}-{int(month):02d}-31",
+                )
+            elif year is not None:
+                stmt = stmt.where(
+                    Invoice.invoice_date >= f"{int(year):04d}-01-01",
+                    Invoice.invoice_date <= f"{int(year):04d}-12-31",
+                )
+            elif month is not None:
+                stmt = stmt.where(func.substr(Invoice.invoice_date, 6, 2) == f"{int(month):02d}")
             result = await session.execute(stmt)
             row = result.one()
             return {

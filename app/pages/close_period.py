@@ -2,11 +2,11 @@
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, format_amount, refresh_main
-from app.components.ui_components import SectionHeader, MetricRow
 from app.services import LedgerService, ReportService, VoucherService
 
 
 def render_close_period():
+    """渲染期末结转主页面，展示损益科目汇总与结转/反结转操作。"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -105,8 +105,9 @@ def render_close_period():
 
 
 def show_close_period_confirm():
+    """弹出期末结转二次确认对话框。"""
     d = ui.dialog()
-    with d, ui.card().classes("w-96"):
+    with d, ui.card().classes("w-96 max-w-[95vw]"):
         with ui.card_section():
             ui.label("⚠️ 确认期末结转").classes("text-lg font-bold").style("color:var(--c-danger)")
             ui.label(f"即将结转 {state.selected_year}年{state.selected_month}月 的损益").classes("mt-2")
@@ -119,8 +120,9 @@ def show_close_period_confirm():
 
 
 def show_reverse_close_confirm():
+    """弹出反结转操作二次确认对话框。"""
     d = ui.dialog()
-    with d, ui.card().classes("w-96"):
+    with d, ui.card().classes("w-96 max-w-[95vw]"):
         with ui.card_section():
             ui.label("⚠️ 反结转操作").classes("text-lg font-bold").style("color:var(--c-warning)")
         with ui.card_section():
@@ -133,6 +135,7 @@ def show_reverse_close_confirm():
 
 
 def _do_reverse_close(dialog):
+    """执行当前期间反结转并刷新页面状态。"""
     try:
         res = LedgerService.reverse_close_period(state.selected_ledger_id, state.selected_year, state.selected_month)
         if isinstance(res, dict) and not res.get("success", True):
@@ -147,6 +150,7 @@ def _do_reverse_close(dialog):
 
 
 def do_close_period(d):
+    """校验当前期间损益余额并执行期末结转生成结转凭证。"""
     lid = state.selected_ledger_id
     try:
         balances = ReportService.get_account_balances(lid, state.selected_year, state.selected_month)
@@ -163,6 +167,7 @@ def do_close_period(d):
 
     try:
         vn = LedgerService.close_period(lid, state.selected_year, state.selected_month)
+        state._dashboard_cache = None
         if vn:
             show_toast(f"✅ 损益结转成功！凭证号：{vn}", "success")
         else:

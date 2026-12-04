@@ -1,11 +1,16 @@
-"""Account repository — accounts, bank accounts, bank statements, auxiliary categories."""
+"""科目与资金账户仓储 — 管理会计科目、银行账户、银行对账单与辅助核算项目。"""
 from sqlalchemy import case, select, and_, or_, func, text
 from app.models.account import Account
 from app.models.voucher import Voucher, JournalEntry
 from app.models.bank_account import BankAccount, BankStatement
 from app.models.auxiliary import AuxiliaryCategory, VoucherEntryAuxiliary
-from app.models.base import get_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from .base import BaseRepository
+
+
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
 
 
 class AccountRepository(BaseRepository):
@@ -14,8 +19,8 @@ class AccountRepository(BaseRepository):
     model = Account
 
     async def get_all(self, category: str = None, active_only: bool = True):
-        """异步查询会计科目列表（支持仅返回启用科目）。"""
-        async with get_db() as session:
+        """异步查询会计科目 ORM 列表（支持仅返回启用科目）。"""
+        async with _read_db() as session:
             stmt = select(Account)
             if category:
                 stmt = stmt.where(Account.category == category)
@@ -25,16 +30,29 @@ class AccountRepository(BaseRepository):
             result = await session.execute(stmt)
             return result.scalars().all()
 
+    async def get_all_dicts(self, category: str = None, active_only: bool = True) -> list[dict]:
+        """以只读 Core 投影查询会计科目字典列表，跳过全量 ORM 实例化与 to_dict 开销。"""
+        tbl = Account.__table__
+        async with _read_db() as session:
+            stmt = select(tbl)
+            if category:
+                stmt = stmt.where(tbl.c.category == category)
+            if active_only:
+                stmt = stmt.where(tbl.c.is_active == 1)
+            stmt = stmt.order_by(tbl.c.code)
+            res = await session.execute(stmt)
+            return [dict(r) for r in res.mappings().all()]
+
     async def get_by_code(self, code: str):
         """按科目编码异步查询单个会计科目。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Account).where(Account.code == code)
             result = await session.execute(stmt)
             return result.scalar_one_or_none()
 
     async def search(self, keyword: str, limit: int = 10):
         """按编码或名称关键词模糊检索会计科目。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Account).where(
                 (Account.code.contains(keyword)) | (Account.name.contains(keyword))
             ).where(Account.is_active == 1).limit(limit)
@@ -52,7 +70,7 @@ class AccountRepository(BaseRepository):
 
     async def get_defaults(self):
         """获取内置标准会计科目默认配置列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Account).where(Account.is_active == 1).order_by(Account.code)
             result = await session.execute(stmt)
             return result.scalars().all()
@@ -106,7 +124,7 @@ class AccountRepository(BaseRepository):
                 matched_codes.update(codes)
         if not matched_codes:
             return []
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Account).where(
                 Account.code.in_(list(matched_codes)),
                 Account.is_active == 1,
@@ -117,7 +135,7 @@ class AccountRepository(BaseRepository):
     async def get_avg_amount(self, ledger_id: int, account_code: str, months: int = 3):
         """获取某科目最近 N 个月的平均发生金额"""
         months_int = max(1, min(120, int(months)))
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(
                 func.avg(JournalEntry.debit + JournalEntry.credit).label("avg_amount")
             ).join(
@@ -134,7 +152,7 @@ class AccountRepository(BaseRepository):
 
     async def count_journal_entries(self, account_code: str) -> int:
         """统计指定科目在分录表中的历史引用次数。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(func.count()).select_from(JournalEntry).where(
                 JournalEntry.account_code == account_code
             )
@@ -149,7 +167,7 @@ class BankAccountRepository(BaseRepository):
 
     async def get_by_ledger(self, ledger_id: int):
         """按账套 ID 查询全部银行资金账户。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(BankAccount).where(
                 and_(BankAccount.ledger_id == ledger_id, BankAccount.is_active == 1)
             )
@@ -167,7 +185,7 @@ class BankAccountRepository(BaseRepository):
 
     async def get_statements(self, bank_account_id: int):
         """查询指定银行账户导入的全部银行流水。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(BankStatement).where(
                 BankStatement.bank_account_id == bank_account_id
             ).order_by(BankStatement.statement_date.desc())
@@ -176,7 +194,7 @@ class BankAccountRepository(BaseRepository):
 
     async def get_unmatched_statements(self, bank_account_id: int):
         """查询指定银行账户尚未对账勾稽的流水明细。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(BankStatement).where(
                 and_(
                     BankStatement.bank_account_id == bank_account_id,
@@ -336,49 +354,78 @@ class BankAccountRepository(BaseRepository):
         start_date: str = None,
         end_date: str = None,
     ) -> list:
-        """按银行账户汇总期初、收入、支出、余额和收支笔数。"""
-        async with get_db() as session:
+        """按银行账户批量聚合期初、收入、支出、余额和收支笔数（消除 N+1 循环查询）。"""
+        async with _read_db() as session:
             account_stmt = select(BankAccount).where(
                 BankAccount.ledger_id == ledger_id,
                 BankAccount.is_active == 1,
             ).order_by(BankAccount.bank_name, BankAccount.account_no)
             accounts = (await session.execute(account_stmt)).scalars().all()
+            if not accounts:
+                return []
+
+            acct_ids = [a.id for a in accounts]
+            in_period_cond = True
+            if start_date and end_date:
+                in_period_cond = and_(
+                    BankStatement.transaction_date >= start_date,
+                    BankStatement.transaction_date <= end_date,
+                )
+            elif start_date:
+                in_period_cond = BankStatement.transaction_date >= start_date
+            elif end_date:
+                in_period_cond = BankStatement.transaction_date <= end_date
+
+            agg_cols = [
+                BankStatement.bank_account_id.label("acct_id"),
+                func.coalesce(
+                    func.sum(case((in_period_cond, BankStatement.debit), else_=0)),
+                    0,
+                ).label("income"),
+                func.coalesce(
+                    func.sum(case((in_period_cond, BankStatement.credit), else_=0)),
+                    0,
+                ).label("expense"),
+                func.coalesce(
+                    func.sum(case((and_(in_period_cond, BankStatement.debit > 0), 1), else_=0)),
+                    0,
+                ).label("income_count"),
+                func.coalesce(
+                    func.sum(case((and_(in_period_cond, BankStatement.credit > 0), 1), else_=0)),
+                    0,
+                ).label("expense_count"),
+            ]
+            if start_date:
+                agg_cols.append(
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (BankStatement.transaction_date < start_date, BankStatement.debit - BankStatement.credit),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ).label("prev_delta")
+                )
+
+            stmt_filters = [BankStatement.bank_account_id.in_(acct_ids)]
+            if end_date:
+                stmt_filters.append(BankStatement.transaction_date <= end_date)
+            agg_rows = (
+                await session.execute(
+                    select(*agg_cols).where(*stmt_filters).group_by(BankStatement.bank_account_id)
+                )
+            ).all()
+            agg_map = {r.acct_id: r for r in agg_rows}
+
             rows = []
             for account in accounts:
-                period_filters = [BankStatement.bank_account_id == account.id]
-                opening_filters = [BankStatement.bank_account_id == account.id]
-                if start_date:
-                    period_filters.append(BankStatement.transaction_date >= start_date)
-                    opening_filters.append(BankStatement.transaction_date < start_date)
-                if end_date:
-                    period_filters.append(BankStatement.transaction_date <= end_date)
-
-                movement_stmt = select(
-                    func.coalesce(func.sum(BankStatement.debit), 0).label("income"),
-                    func.coalesce(func.sum(BankStatement.credit), 0).label("expense"),
-                    func.coalesce(
-                        func.sum(case((BankStatement.debit > 0, 1), else_=0)),
-                        0,
-                    ).label("income_count"),
-                    func.coalesce(
-                        func.sum(case((BankStatement.credit > 0, 1), else_=0)),
-                        0,
-                    ).label("expense_count"),
-                ).where(*period_filters)
-                movement = (await session.execute(movement_stmt)).one()
-
+                m = agg_map.get(account.id)
                 opening = int(account.opening_balance or 0)
-                if start_date:
-                    previous_stmt = select(
-                        func.coalesce(
-                            func.sum(BankStatement.debit - BankStatement.credit),
-                            0,
-                        )
-                    ).where(*opening_filters)
-                    opening += int((await session.execute(previous_stmt)).scalar() or 0)
-
-                income = int(movement.income or 0)
-                expense = int(movement.expense or 0)
+                if start_date and m is not None:
+                    opening += int(m.prev_delta or 0)
+                income = int(m.income or 0) if m is not None else 0
+                expense = int(m.expense or 0) if m is not None else 0
                 rows.append({
                     "account_id": account.id,
                     "account_no": account.account_no,
@@ -389,8 +436,8 @@ class BankAccountRepository(BaseRepository):
                     "income": income,
                     "expense": expense,
                     "closing_balance": opening + income - expense,
-                    "income_count": int(movement.income_count or 0),
-                    "expense_count": int(movement.expense_count or 0),
+                    "income_count": int(m.income_count or 0) if m is not None else 0,
+                    "expense_count": int(m.expense_count or 0) if m is not None else 0,
                 })
             return rows
 
@@ -402,7 +449,7 @@ class BankAccountRepository(BaseRepository):
             last_day = _cal.monthrange(int(year), int(month))[1]
             end_date = f"{int(year):04d}-{int(month):02d}-{last_day:02d}"
 
-        async with get_db() as session:
+        async with _read_db() as session:
             bank_acct = await session.get(BankAccount, bank_account_id)
             if not bank_acct:
                 return {
@@ -500,7 +547,7 @@ class AuxiliaryRepository(BaseRepository):
 
     async def get_by_ledger(self, ledger_id: int, aux_type: str = None):
         """按账套及可选分类查询辅助核算项目列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(AuxiliaryCategory).where(
                 AuxiliaryCategory.ledger_id == ledger_id
             )
@@ -523,7 +570,7 @@ class AuxiliaryRepository(BaseRepository):
 
     async def get_entry_auxiliaries(self, entry_id: int):
         """查询单条凭证分录关联的全部辅助核算维度。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(VoucherEntryAuxiliary).where(
                 VoucherEntryAuxiliary.entry_id == entry_id
             )
@@ -560,7 +607,7 @@ class AuxiliaryRepository(BaseRepository):
 
     async def get_aux_mapping(self, entry_id: int) -> list:
         """查询指定分录或账套的辅助核算映射明细。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(VoucherEntryAuxiliary).where(
                 VoucherEntryAuxiliary.entry_id == entry_id
             )
@@ -575,15 +622,20 @@ class AuxiliaryRepository(BaseRepository):
             ]
 
     async def get_aux_balance(self, ledger_id: int, aux_type: str, year: int = None, month: int = None) -> list:
-        """按辅助核算维度汇总期初、本期及期末余额。"""
+        """按辅助核算维度汇总期初、本期及期末余额（范围日期索引）。"""
         date_filter = ""
         params = {"ledger_id": ledger_id, "aux_type": aux_type}
-        if year is not None:
-            date_filter += " AND strftime('%Y', v.date) = :year"
-            params["year"] = str(year)
-        if month is not None:
-            date_filter += " AND strftime('%m', v.date) = :month"
-            params["month"] = f"{month:02d}"
+        if year is not None and month is not None:
+            date_filter += " AND v.date >= :d_start AND v.date <= :d_end"
+            params["d_start"] = f"{int(year):04d}-{int(month):02d}-01"
+            params["d_end"] = f"{int(year):04d}-{int(month):02d}-31"
+        elif year is not None:
+            date_filter += " AND v.date >= :d_start AND v.date <= :d_end"
+            params["d_start"] = f"{int(year):04d}-01-01"
+            params["d_end"] = f"{int(year):04d}-12-31"
+        elif month is not None:
+            date_filter += " AND substr(v.date, 6, 2) = :month"
+            params["month"] = f"{int(month):02d}"
         sql = (
             "SELECT ac.id as aux_id, ac.code as aux_code, ac.name as aux_name, ac.aux_type, "
             "COALESCE(SUM(CASE WHEN v.id IS NOT NULL THEN je.debit ELSE 0 END), 0) as total_debit, "
@@ -596,12 +648,12 @@ class AuxiliaryRepository(BaseRepository):
             "WHERE ac.ledger_id = :ledger_id AND ac.aux_type = :aux_type AND ac.is_active = 1 "
             "GROUP BY ac.id, ac.code, ac.name, ac.aux_type ORDER BY ac.code"
         )
-        async with get_db() as session:
+        async with _read_db() as session:
             result = await session.execute(text(sql), params)
             return [dict(r._mapping) for r in result]
 
     async def multi_aux_search(self, ledger_id: int, aux_filters: list, year: int = None, month: int = None) -> list:
-        """按多维度辅助核算条件联合检索凭证与分录。"""
+        """按多维度辅助核算条件联合检索凭证与分录（范围日期索引）。"""
         if not aux_filters:
             return []
         joins = []
@@ -614,12 +666,17 @@ class AuxiliaryRepository(BaseRepository):
             where_parts.append(f"{alias}.aux_type = :atype{i} AND {alias}.aux_id = :aid{i}")
             params[f"atype{i}"] = atype
             params[f"aid{i}"] = aid
-        if year is not None:
-            date_filter += " AND strftime('%Y', v.date) = :year"
-            params["year"] = str(year)
-        if month is not None:
-            date_filter += " AND strftime('%m', v.date) = :month"
-            params["month"] = f"{month:02d}"
+        if year is not None and month is not None:
+            date_filter += " AND v.date >= :d_start AND v.date <= :d_end"
+            params["d_start"] = f"{int(year):04d}-{int(month):02d}-01"
+            params["d_end"] = f"{int(year):04d}-{int(month):02d}-31"
+        elif year is not None:
+            date_filter += " AND v.date >= :d_start AND v.date <= :d_end"
+            params["d_start"] = f"{int(year):04d}-01-01"
+            params["d_end"] = f"{int(year):04d}-12-31"
+        elif month is not None:
+            date_filter += " AND substr(v.date, 6, 2) = :month"
+            params["month"] = f"{int(month):02d}"
         join_str = " ".join(joins)
         where_str = " AND ".join(where_parts)
         sql = (
@@ -630,6 +687,6 @@ class AuxiliaryRepository(BaseRepository):
             "WHERE " + where_str + " " + date_filter + " "
             "ORDER BY v.date DESC, v.voucher_no DESC"
         )
-        async with get_db() as session:
+        async with _read_db() as session:
             result = await session.execute(text(sql), params)
             return [dict(r._mapping) for r in result]

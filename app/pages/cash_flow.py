@@ -160,6 +160,7 @@ def _render_cf_section(data: dict, inflow: bool):
 
 
 def _do_init_categories(ledger_id):
+    """初始化当前账套的默认现金流量分类项目。"""
     try:
         ReportService.init_cash_flow_categories(ledger_id)
         show_toast("✅ 现金流分类初始化成功", "success")

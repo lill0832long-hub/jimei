@@ -1,14 +1,13 @@
 """图表分析 — 三Tab + KPI + 响应式ECharts（升级版）"""
 from nicegui import ui
-from app.components.ui_components import SectionHeader, EmptyState, format_money_html
+from app.components.ui_components import format_money_html
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount
 from app.utils.period import generate_periods, period_labels
 from app.services import LedgerService, ReportService
 
 
 # ── 图表排版：适配「瑞士私行 · 冷白 × 银灰 × 正红」主题 ──
-_CHART_FONT = "'Inter', 'LXGW Neo XiHei Plus', system-ui, -apple-system, sans-serif"
+_CHART_FONT = "'Inter', 'Noto Sans CJK SC', system-ui, -apple-system, sans-serif"
 _CHART_TEXT = "#121721"
 _CHART_TEXT_SUB = "#525E70"
 _CHART_AXIS_LINE = "#D5DCE6"
@@ -51,8 +50,9 @@ def _retheme_chart(node):
 
 
 def _chart_typography(option):
-    """统一图表字体族、基础字号与 tooltip 底色，返回可直接渲染的 option。"""
+    """统一图表字体族、基础字号、轻量化无动画渲染与 tooltip 底色，返回可直接渲染的 option。"""
     _retheme_chart(option)
+    option.setdefault("animation", False)
     option["textStyle"] = {"fontFamily": _CHART_FONT, "fontSize": 14, "color": _CHART_TEXT}
     for key in ("legend", "tooltip"):
         sub = option.get(key)
@@ -69,6 +69,7 @@ def _chart_typography(option):
 
 
 def _chart_echart(option):
+    """应用统一排版字体主题并创建 ECharts 图表组件。"""
     return ui.echart(_chart_typography(option))
 
 
@@ -80,6 +81,7 @@ def _chart_echart(option):
 _CHART_CSS_CLIENTS = set()
 
 def _inject_chart_css():
+    """向当前客户端按需注入一次图表分析页专用响应式样式。"""
     from nicegui import context
     try:
         client_id = context.client.id
@@ -98,21 +100,67 @@ def _inject_chart_css():
     }
     .chart-card__body canvas { image-rendering: auto; }
 
-    /* KPI 摘要行（5 卡单行等分不折行） */
+    /* KPI 摘要行（桌面 5 列 / 平板 2–3 列 / 手机 1 列，含 Flexbox 兜底） */
     .chart-kpi-row {
-        display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 12px;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
         margin-bottom: 16px;
         width: 100% !important;
         min-width: 0;
         box-sizing: border-box;
     }
-    @media (max-width: 1120px) {
-        .chart-kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .chart-kpi-row > * {
+        flex: 0 0 calc(20% - 10px);
+        width: calc(20% - 10px);
+        max-width: calc(20% - 10px);
+        margin-bottom: 12px;
+        min-width: 0;
+        box-sizing: border-box;
     }
-    @media (max-width: 680px) {
-        .chart-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (max-width: 1160px) {
+        .chart-kpi-row > * {
+            flex: 0 0 calc(33.3333% - 8px);
+            width: calc(33.3333% - 8px);
+            max-width: calc(33.3333% - 8px);
+        }
+    }
+    @media (max-width: 900px) {
+        .chart-kpi-row > * {
+            flex: 0 0 calc(50% - 6px);
+            width: calc(50% - 6px);
+            max-width: calc(50% - 6px);
+        }
+    }
+    @media (max-width: 600px) {
+        .chart-kpi-row > * {
+            flex: 0 0 100%;
+            width: 100%;
+            max-width: 100%;
+            margin-bottom: 10px;
+        }
+    }
+    @supports (display: grid) {
+        .chart-kpi-row {
+            display: grid;
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: 12px;
+        }
+        .chart-kpi-row > * {
+            flex: none;
+            width: auto;
+            max-width: 100%;
+            margin-bottom: 0;
+        }
+        @media (max-width: 1160px) {
+            .chart-kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        }
+        @media (max-width: 900px) {
+            .chart-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 600px) {
+            .chart-kpi-row { grid-template-columns: 1fr; gap: 10px; }
+        }
     }
     .chart-kpi-card {
         border-radius: 12px !important;
@@ -122,6 +170,7 @@ def _inject_chart_css():
         min-height: 76px;
         display: flex !important;
         flex-direction: column !important;
+        min-width: 0;
     }
     .chart-kpi-card > * { width: 100%; }
     .chart-kpi-card:hover {
@@ -133,14 +182,16 @@ def _inject_chart_css():
         color: var(--c-text-secondary);
     }
     .chart-kpi-value {
+        font-size: 18px;
         font-size: clamp(16px, 1.4vw, 22px); font-weight: 700; color: var(--c-text-primary);
         line-height: 1.3; font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
         white-space: nowrap;
     }
     .chart-kpi-sub { font-size: 12px; color: var(--c-text-secondary); }
 
-    /* Tab 样式 */
-    .chart-tabs .q-tab { font-weight: 600; font-size: 14px; color: var(--c-text-secondary); }
+    /* Tab 样式（窄屏横向平滑滚动，不折行错位） */
+    .chart-tabs .q-tabs__content { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .chart-tabs .q-tab { font-weight: 600; font-size: 14px; color: var(--c-text-secondary); flex-shrink: 0; white-space: nowrap; min-height: 44px; }
     .chart-tabs .q-tab:not(.q-tab--active) .q-tab__label { color: #5B6678; }
     .chart-tab-panels { background: transparent !important; }
     .chart-tab-panel {
@@ -169,7 +220,8 @@ def _inject_chart_css():
         border-bottom: 1px solid var(--c-border-light);
         display: flex;
         align-items: center;
-        gap: 10px;
+        flex-wrap: wrap;
+        gap: 8px 10px;
         width: 100% !important;
         min-width: 0;
         box-sizing: border-box;
@@ -181,13 +233,14 @@ def _inject_chart_css():
     }
     .chart-card__body {
         padding: 12px 16px;
-        min-height: 300px;
+        min-height: 280px;
         width: 100% !important;
         min-width: 0;
         box-sizing: border-box;
     }
-    /* ECharts 在初始化时按父容器内容宽度计算画布，必须显式撑满 */
+    /* ECharts 在初始化时按父容器内容宽度计算画布，必须显式撑满且保持明确非零高度 */
     .chart-card__body > * { width: 100% !important; min-width: 0; box-sizing: border-box; }
+    .chart-card__body .echarts { width: 100% !important; min-height: 240px; }
 
     /* 空状态 */
     .chart-empty {
@@ -197,31 +250,84 @@ def _inject_chart_css():
         justify-content: center;
         padding: 40px 20px;
         gap: 12px;
-        min-height: 260px;
+        min-height: 240px;
     }
     .chart-empty-icon { color: var(--c-text-secondary); opacity: 0.55; }
     .chart-empty-text { font-size: 16px; font-weight: 600; color: var(--c-text-secondary); }
     .chart-empty-hint { font-size: 13px; color: var(--c-text-secondary); opacity: 0.8; }
 
-    /* 图表网格 */
+    /* 图表网格（含 Flexbox 兜底） */
     .chart-grid-2 {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 16px;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        width: 100%;
+    }
+    .chart-grid-2 > * {
+        flex: 0 0 calc(50% - 8px);
+        width: calc(50% - 8px);
+        max-width: calc(50% - 8px);
+        margin-bottom: 16px;
+        min-width: 0;
     }
     @media (max-width: 1024px) {
-        .chart-grid-2 { grid-template-columns: 1fr; }
+        .chart-grid-2 > * {
+            flex: 0 0 100%;
+            width: 100%;
+            max-width: 100%;
+        }
     }
     .chart-grid-3 {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 16px;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        width: 100%;
+    }
+    .chart-grid-3 > * {
+        flex: 0 0 calc(33.3333% - 11px);
+        width: calc(33.3333% - 11px);
+        max-width: calc(33.3333% - 11px);
+        margin-bottom: 16px;
+        min-width: 0;
     }
     @media (max-width: 1200px) {
-        .chart-grid-3 { grid-template-columns: repeat(2, 1fr); }
+        .chart-grid-3 > * {
+            flex: 0 0 calc(50% - 8px);
+            width: calc(50% - 8px);
+            max-width: calc(50% - 8px);
+        }
     }
     @media (max-width: 768px) {
-        .chart-grid-3 { grid-template-columns: 1fr; }
+        .chart-grid-3 > * {
+            flex: 0 0 100%;
+            width: 100%;
+            max-width: 100%;
+        }
+        .chart-card__header { padding: 12px 14px; }
+        .chart-card__body { padding: 10px 12px; min-height: 240px; }
+    }
+    @supports (display: grid) {
+        .chart-grid-2 {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 16px;
+        }
+        .chart-grid-2 > * { flex: none; width: auto; max-width: 100%; margin-bottom: 0; }
+        @media (max-width: 1024px) {
+            .chart-grid-2 { grid-template-columns: 1fr; }
+        }
+        .chart-grid-3 {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 16px;
+        }
+        .chart-grid-3 > * { flex: none; width: auto; max-width: 100%; margin-bottom: 0; }
+        @media (max-width: 1200px) {
+            .chart-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 768px) {
+            .chart-grid-3 { grid-template-columns: 1fr; }
+        }
     }
 
     /* 趋势指标小标签 */
@@ -237,6 +343,22 @@ def _inject_chart_css():
     .trend-tag--up { color: #34D399; background: rgba(16,185,129,0.16); }
     .trend-tag--down { color: #F87171; background: rgba(239,68,68,0.16); }
     .trend-tag--flat { color: #7DD3FC; background: rgba(56,189,248,0.12); }
+
+    @media (max-width: 1199px), (hover: none) {
+        .chart-kpi-card,
+        .chart-card {
+            contain: layout style;
+            transition: none;
+            box-shadow: none;
+        }
+        .chart-kpi-card:hover {
+            transform: none;
+            box-shadow: none;
+        }
+        .chart-tabs .q-tab {
+            touch-action: manipulation;
+        }
+    }
     </style>
     ''')
     if client_id is not None:
@@ -303,7 +425,10 @@ def render_charts():
     balance_error = None
     for py, pm in periods:
         try:
-            bs = ReportService.get_balance_sheet(lid, py, pm)
+            if py == year and pm == month and isinstance(cur_bs, dict) and cur_bs:
+                bs = cur_bs
+            else:
+                bs = ReportService.get_balance_sheet(lid, py, pm)
             asset_data.append(round(float(bs.get("total_assets") or 0), 2))
             liability_data.append(round(float(bs.get("total_liab") or 0), 2))
             equity_data.append(round(float(bs.get("total_equity") or 0), 2))
@@ -323,34 +448,58 @@ def render_charts():
     # ── KPI 摘要 ──
     _render_kpi_summary(cur_inc, cur_bs, prev_inc, asset_data)
 
-    # ── Tab 切换 ──
-    with ui.tabs().classes("w-full chart-tabs") as chart_tabs:
+    # ── Tab 切换（单活动面板按需懒渲染，切换时释放失活 ECharts 画布以压降平板 GPU/JS Heap） ──
+    from app.pages.hubs import bind_lazy_tab_panels
+
+    def _render_trend_tab():
+        """按需渲染趋势分析页签的 3 张 ECharts 图表。"""
+        with ui.element("div").classes("chart-grid-2"):
+            _render_revenue_trend(labels, revenue_data, expense_data, profit_data)
+            _render_asset_trend(labels, asset_data, liability_data, equity_data)
+        with ui.element("div").classes("mt-4"):
+            _render_profit_margin_trend(labels, revenue_data, profit_data)
+
+    def _render_structure_tab():
+        """按需渲染结构分析页签，单次查询收支结构供收入/费用双饼图复用。"""
+        try:
+            income_structure = ReportService.get_income_structure(lid, year, month)
+            structure_error = None
+        except Exception as exc:
+            income_structure = None
+            structure_error = str(exc)
+        with ui.element("div").classes("chart-grid-2"):
+            _render_pie_chart(
+                "收入构成", "account_balance", lid, year, month, "revenue", "#ef4444",
+                structure=income_structure, structure_error=structure_error,
+            )
+            _render_pie_chart(
+                "费用构成", "payments", lid, year, month, "expense", "#16a34a",
+                structure=income_structure, structure_error=structure_error,
+            )
+        with ui.element("div").classes("mt-4"):
+            _render_asset_structure(lid, year, month)
+
+    def _render_cashflow_tab():
+        """按需渲染现金流页签图表。"""
+        _render_cashflow_chart(lid, labels, cash_flow_data)
+
+    with ui.tabs(value="trend").props("inline-label outside-arrows mobile-arrows align=left").classes("w-full chart-tabs") as chart_tabs:
         ui.tab("trend", label="趋势分析", icon="trending_up").props("no-caps")
         ui.tab("structure", label="结构分析", icon="pie_chart").props("no-caps")
         ui.tab("cashflow", label="现金流", icon="waterfall_chart").props("no-caps")
 
-    with ui.tab_panels(chart_tabs, value="trend").classes("w-full chart-tab-panels"):
-        # ── 趋势分析 ──
-        with ui.tab_panel("trend").classes("chart-tab-panel"):
-            with ui.element("div").classes("chart-grid-2"):
-                _render_revenue_trend(labels, revenue_data, expense_data, profit_data)
-                _render_asset_trend(labels, asset_data, liability_data, equity_data)
-            # 利润率趋势
-            with ui.element("div").classes("mt-4"):
-                _render_profit_margin_trend(labels, revenue_data, profit_data)
-
-        # ── 结构分析 ──
-        with ui.tab_panel("structure").classes("chart-tab-panel"):
-            with ui.element("div").classes("chart-grid-2"):
-                _render_pie_chart("收入构成", "account_balance", lid, year, month, "revenue", "#ef4444")
-                _render_pie_chart("费用构成", "payments", lid, year, month, "expense", "#16a34a")
-            # 资产结构
-            with ui.element("div").classes("mt-4"):
-                _render_asset_structure(lid, year, month)
-
-        # ── 现金流 ──
-        with ui.tab_panel("cashflow").classes("chart-tab-panel"):
-            _render_cashflow_chart(lid, labels, cash_flow_data)
+    bind_lazy_tab_panels(
+        chart_tabs,
+        "trend",
+        {
+            "trend": _render_trend_tab,
+            "structure": _render_structure_tab,
+            "cashflow": _render_cashflow_tab,
+        },
+        panels_classes="w-full chart-tab-panels",
+        panel_classes="chart-tab-panel",
+        resize_charts=True,
+    )
 
 
 # ──────────────────────────────────────
@@ -476,9 +625,7 @@ def _render_revenue_trend(labels, revenue_data, expense_data, profit_data):
                         "smooth": True, "symbol": "circle", "symbolSize": 6,
                         "lineStyle": {"width": 2.5, "color": "#C8102E"},
                         "itemStyle": {"color": "#C8102E"},
-                        "areaStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1,
-                                                "colorStops": [{"offset": 0, "color": "rgba(99,102,241,0.15)"},
-                                                               {"offset": 1, "color": "rgba(99,102,241,0)"}]}},
+                        "areaStyle": {"color": "rgba(99,102,241,0.10)"},
                     },
                 ],
             }).classes("w-full h-80")
@@ -531,9 +678,7 @@ def _render_asset_trend(labels, asset_data, liability_data, equity_data):
                      "symbol": "circle", "symbolSize": 6,
                      "lineStyle": {"width": 2.5, "color": "#475569"},
                      "itemStyle": {"color": "#475569"},
-                     "areaStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1,
-                                             "colorStops": [{"offset": 0, "color": "rgba(139,92,246,0.12)"},
-                                                            {"offset": 1, "color": "rgba(139,92,246,0)"}]}}},
+                     "areaStyle": {"color": "rgba(139,92,246,0.08)"}},
                     {"name": "负债", "type": "line", "data": liability_data, "smooth": True,
                      "symbol": "circle", "symbolSize": 6,
                      "lineStyle": {"width": 2, "color": "#f59e0b", "type": "dashed"},
@@ -542,9 +687,7 @@ def _render_asset_trend(labels, asset_data, liability_data, equity_data):
                      "symbol": "circle", "symbolSize": 6,
                      "lineStyle": {"width": 2, "color": "#22c55e"},
                      "itemStyle": {"color": "#22c55e"},
-                     "areaStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1,
-                                             "colorStops": [{"offset": 0, "color": "rgba(34,197,94,0.08)"},
-                                                            {"offset": 1, "color": "rgba(34,197,94,0)"}]}}},
+                     "areaStyle": {"color": "rgba(34,197,94,0.06)"}},
                 ],
             }).classes("w-full h-80")
 
@@ -589,9 +732,7 @@ def _render_profit_margin_trend(labels, revenue_data, profit_data):
                     "symbol": "circle", "symbolSize": 8,
                     "lineStyle": {"width": 3, "color": "#0ea5e9"},
                     "itemStyle": {"color": "#0ea5e9", "borderWidth": 2, "borderColor": "#fff"},
-                    "areaStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1,
-                                            "colorStops": [{"offset": 0, "color": "rgba(14,165,233,0.2)"},
-                                                           {"offset": 1, "color": "rgba(14,165,233,0)"}]}},
+                    "areaStyle": {"color": "rgba(14,165,233,0.12)"},
                     "markLine": {
                         "silent": True,
                         "data": [{"yAxis": 0, "lineStyle": {"color": "#ef4444", "type": "dashed", "width": 1},
@@ -605,8 +746,11 @@ def _render_profit_margin_trend(labels, revenue_data, profit_data):
 # 结构分析
 # ──────────────────────────────────────
 
-def _render_pie_chart(title, icon_name, lid, year, month, structure_key, color):
-    """饼图：按当前月末级科目展示收入/费用结构，避免父子重复。"""
+def _render_pie_chart(
+    title, icon_name, lid, year, month, structure_key, color,
+    structure=None, structure_error=None,
+):
+    """饼图：按当前月末级科目展示收入/费用结构，支持复用外部查询结果避免重复查库。"""
     with ui.card().classes("chart-card"):
         with ui.row().classes("chart-card__header"):
             ui.icon(icon_name).style(f"color: {color};")
@@ -615,7 +759,10 @@ def _render_pie_chart(title, icon_name, lid, year, month, structure_key, color):
             ui.label(f"{year}-{month:02d}").classes("chart-card__subtitle")
         with ui.element("div").classes("chart-card__body"):
             try:
-                structure = ReportService.get_income_structure(lid, year, month)
+                if structure_error:
+                    raise RuntimeError(structure_error)
+                if structure is None:
+                    structure = ReportService.get_income_structure(lid, year, month)
                 pie_data = [
                     {"value": row["value"], "name": row["name"]}
                     for row in structure.get(structure_key, [])
@@ -625,10 +772,10 @@ def _render_pie_chart(title, icon_name, lid, year, month, structure_key, color):
                         "tooltip": {"trigger": "item", "formatter": "{b}: ¥{c} ({d}%)",
                                     "backgroundColor": "rgba(255,255,255,0.95)",
                                     "textStyle": {"fontSize": 12}},
-                        "legend": {"orient": "vertical", "right": "5%", "top": "center",
+                        "legend": {"orient": "horizontal", "bottom": 0, "left": "center", "type": "scroll",
                                    "textStyle": {"fontSize": 11}},
                         "series": [{
-                            "type": "pie", "radius": ["30%", "65%"], "center": ["40%", "50%"],
+                            "type": "pie", "radius": ["32%", "62%"], "center": ["50%", "44%"],
                             "data": pie_data,
                             # 常驻扇区标签在小占比扇形上会叠成一团；改为悬停显示，
                             # 常驻信息交给图例与 tooltip。
@@ -636,9 +783,7 @@ def _render_pie_chart(title, icon_name, lid, year, month, structure_key, color):
                             "labelLine": {"show": False},
                             "emphasis": {
                                 "label": {"show": True, "formatter": "{b}\n{d}%",
-                                          "fontSize": 10, "color": "#E8E4F0"},
-                                "itemStyle": {"shadowBlur": 10, "shadowOffsetX": 0,
-                                              "shadowColor": "rgba(0,0,0,0.3)"},
+                                          "fontSize": 10, "color": "#121721"},
                             },
                             "itemStyle": {"borderRadius": 6, "borderColor": "#fff", "borderWidth": 2},
                         }],

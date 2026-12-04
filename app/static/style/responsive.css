@@ -1,26 +1,229 @@
 /* ============================================================
-   Responsive — 媒体查询 & 打印优化
+   Responsive — 全站手机端（≤767px）与平板端（680–1199px）壳层适配 + 打印优化
+   断点体系：
+   - 桌面端：≥1200px（保留 224px 可调宽侧边栏与 60px 三栏顶栏）
+   - 平板横屏：901px–1199px（含 CUBE U78-E 910×683dp / iPad 1024×768，收紧侧栏 192px + ≥44px 触控）
+   - 平板竖屏：768px–900px（含 iPad 768×1024，顶栏完整工具区 + 汉堡抽屉侧栏 + ≥44px 触控）
+   - 手机与窄竖屏平板：≤767px（含 360–430px 手机及 CUBE U78-E 683×910dp，56px 紧凑顶栏 + 账套期间上下文条 + 抽屉侧栏 + 安全区底部导航）
    ============================================================ */
 
-/* 手机端底部导航 + 抽屉 + 汉堡按钮：仅在小屏幕显示 */
-@media (min-width: 769px) {
-    .hamburger-btn { display: none !important; }
-    .bottom-nav { display: none !important; }
-    .drawer-overlay { display: none !important; }
-    #drawerSidebar { display: none !important; }
+/* ===== 1. 移动端专用组件默认基线（桌面端隐藏） ===== */
+.drawer-overlay {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 2050;
+    background: rgba(15, 23, 42, 0.42);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.24s var(--anim-smooth), visibility 0.24s var(--anim-smooth);
+}
+.drawer-overlay.active {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
 }
 
-/* 打印优化 */
+/* 手机端固定底部核心快捷导航栏（去除 backdrop-filter 减轻低端 GPU 合成负担） */
+.bottom-nav {
+    display: none;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 1200;
+    min-height: var(--bottom-nav-h);
+    padding: 4px 6px 4px 6px;
+    padding-bottom: calc(4px + env(safe-area-inset-bottom));
+    background: rgba(255, 255, 255, 0.98);
+    border-top: 1px solid var(--header-border);
+    box-shadow: 0 -2px 10px rgba(15, 23, 42, 0.06);
+    contain: layout style;
+    box-sizing: border-box;
+    align-items: stretch;
+    justify-content: space-around;
+}
+
+.bottom-nav-item {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 52px;
+    min-height: 50px;
+    margin: 0 2px;
+    padding: 4px 2px;
+    border: none;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--c-text-secondary);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    text-decoration: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: color var(--transition-fast), background var(--transition-fast);
+}
+.bottom-nav-item:active {
+    background: rgba(200, 16, 46, 0.08);
+}
+/* 兼容 NiceGUI ui.html 自动包裹的内层 div，确保图标居上、中文标签居中垂直堆叠 */
+.bottom-nav-item > div,
+.bottom-nav-item .bottom-nav-item-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    width: 100%;
+    line-height: 1;
+}
+.bottom-nav-item .bottom-nav-icon {
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: inherit;
+    flex-shrink: 0;
+}
+.bottom-nav-item .bottom-nav-label {
+    font-family: var(--font-stack);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+.bottom-nav-item.active {
+    color: var(--c-primary);
+    background: rgba(200, 16, 46, 0.06);
+}
+.bottom-nav-item.active::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 22%;
+    right: 22%;
+    height: 2.5px;
+    border-radius: 0 0 3px 3px;
+    background: var(--c-primary);
+}
+
+/* 手机端账套与会计期间上下文条（确保手机端账套/期间选择器完整可达且不挤压 56px 顶栏） */
+.mobile-context-bar {
+    display: none;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    margin-bottom: 4px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid var(--c-border);
+    box-shadow: var(--shadow-sm);
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.mobile-context-pill {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    min-height: var(--touch-target-min);
+    padding: 0 10px;
+    border-radius: 10px;
+    background: #EFF2F6;
+    border: 1px solid #D8DFE9;
+    box-sizing: border-box;
+    gap: 6px;
+}
+.mobile-ledger-pill {
+    flex: 1 1 150px;
+    min-width: 0;
+}
+.mobile-ledger-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+}
+.mobile-period-pill {
+    flex: 0 1 auto;
+    padding: 0 4px;
+    gap: 2px;
+}
+.mobile-period-step {
+    width: var(--touch-target-min);
+    height: var(--touch-target-min);
+    min-width: var(--touch-target-min);
+    min-height: var(--touch-target-min);
+    color: #525E70;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+}
+.mobile-period-step:hover,
+.mobile-period-step:active {
+    color: var(--c-primary);
+    background: rgba(200, 16, 46, 0.08);
+}
+.mobile-year-select {
+    width: 64px;
+}
+.mobile-month-select {
+    width: 44px;
+}
+.mobile-period-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #64748B;
+    user-select: none;
+}
+
+/* 桌面端及横屏平板（≥901px）：隐藏汉堡按钮与抽屉遮罩 */
+@media (min-width: 901px) {
+    body .header-bar .hamburger-btn {
+        display: none;
+    }
+    body .drawer-overlay {
+        display: none;
+    }
+}
+
+/* ≥768px：隐藏手机底部导航与手机上下文条（由顶栏直接承载账套与期间） */
+@media (min-width: 768px) {
+    body .bottom-nav {
+        display: none;
+    }
+    body .mobile-context-bar {
+        display: none;
+    }
+}
+
+/* ===== 2. 打印优化 ===== */
 @media print {
     .header-bar,
     .sidebar-nav,
     .bottom-nav,
+    .drawer-overlay,
+    .mobile-context-bar,
     .q-btn,
     .q-field,
     .q-select {
         display: none !important;
     }
-    .main-content-area {
+    .main-row {
+        height: auto !important;
+        overflow: visible !important;
+    }
+    .main-row .main-content-area {
         padding: 0 !important;
         overflow: visible !important;
     }
@@ -31,71 +234,397 @@
     }
 }
 
-/* ===== 平板适配 (1200px以下) ===== */
+/* ===== 3. 中屏与平板全局触控增强（≤1200px / ≤1199px） ===== */
 @media (max-width: 1200px) {
     .kpi-grid-5 {
-        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
     }
     .panel-grid-4,
     .kpi-grid-4 {
-        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
-/* ===== 平板适配 (1024px以下) ===== */
-@media (max-width: 1024px) {
-    .kpi-card {
-        min-width: calc(50% - 8px) !important;
+@media (max-width: 1199px) {
+    /* ── 低内存平板/手机 GPU 极速模式：禁用全站毛玻璃、背景多重渐变、入场/循环动画与悬停抬升 ── */
+    html {
+        scroll-behavior: auto;
     }
-    .kpi-grid-3 > .kpi-card,
-    .kpi-grid-4 > .kpi-card,
-    .kpi-grid-5 > .kpi-card {
-        min-width: 0 !important;
+    body {
+        background-image: none;
+        background-attachment: scroll;
+    }
+    body .header-bar,
+    body .bottom-nav,
+    body .q-card,
+    body .q-menu,
+    body .q-dialog,
+    body .tab-bar-row,
+    body .sidebar-footer,
+    body .sidebar-flyout-popover,
+    body .mobile-context-bar {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+    }
+    body .main-content-area,
+    body .main-content-area > *,
+    body .q-card,
+    body .q-tab-panel {
+        animation: none;
+    }
+    body .q-card,
+    body .kpi-card,
+    body .sidebar-active-capsule {
+        will-change: auto;
+    }
+    body .header-bar,
+    body .mobile-context-bar,
+    body .tab-bar-row,
+    body .q-card,
+    body .kpi-card {
+        contain: layout style;
+    }
+    body .q-card {
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06) !important;
+    }
+    body .q-card:hover,
+    body .kpi-card:hover,
+    body .q-btn:hover {
+        transform: none;
+    }
+    body .header-bar {
+        background: #FFFFFF !important;
+        box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06) !important;
+        padding: 0 12px;
+    }
+    body .header-grid {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    body .header-left {
+        gap: 8px;
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    body .header-right {
+        gap: 4px;
+        flex-shrink: 0;
+    }
+    body .header-version,
+    body .header-divider {
+        display: none;
+    }
+    body .header-bar .header-title {
+        font-size: 16.5px;
+    }
+    body .header-select {
+        min-width: 84px;
+        max-width: 148px;
+    }
+    body .header-pill-group {
+        height: var(--touch-target-min);
+        padding: 0 8px 0 10px;
+    }
+    body .header-period-pill {
+        padding: 0 2px;
+    }
+    body .header-bar .header-period-step {
+        width: var(--touch-target-min);
+        height: var(--touch-target-min);
+        min-width: var(--touch-target-min);
+        min-height: var(--touch-target-min);
+    }
+    body .header-bar .header-icon-btn,
+    body .header-bar .hamburger-btn,
+    body .header-bar .header-mobile-search-btn {
+        min-width: var(--touch-target-min);
+        min-height: var(--touch-target-min);
+    }
+    body .header-notif-wrapper .q-badge--floating {
+        top: 2px;
+        right: 2px;
+    }
+    body .header-user-box {
+        min-width: var(--touch-target-min);
+        min-height: var(--touch-target-min);
+        justify-content: center;
+    }
+    body .main-row .main-content-area {
+        padding: 10px 14px 24px 14px;
+    }
+    /* 触控友好菜单与标签热区 ≥44px */
+    body .sidebar-nav .sidebar-group-header {
+        height: auto;
+        min-height: var(--touch-target-min);
+    }
+    body .sidebar-nav .sidebar-menu-item {
+        height: auto;
+        min-height: var(--touch-target-min);
+        max-height: none;
+    }
+    body .sidebar-nav .sidebar-collapse-btn {
+        height: var(--touch-target-min);
+        min-height: var(--touch-target-min);
+    }
+    body .tab-bar-row {
+        min-height: 52px;
+        max-height: none;
+        padding: 4px 8px;
+    }
+    body .tab-bar-row .tab-item {
+        min-height: var(--touch-target-min);
+        padding: 4px 10px 4px 12px;
+    }
+    body .tab-bar-row .tab-close-btn {
+        min-width: 32px;
+        min-height: 32px;
+    }
+    /* 手机与平板主操作按钮全局触控热区兜底（≥44px，覆盖 Quasar dense 紧凑高度） */
+    body .main-content-area .q-btn.bg-primary,
+    body .main-content-area .q-btn.bg-positive,
+    body .main-content-area .q-btn.bg-negative,
+    body .q-dialog .q-btn.bg-primary {
+        min-width: var(--touch-target-min);
+        min-height: var(--touch-target-min);
+    }
+}
+
+/* 窄平板横屏（≤1080px）：搜索框切换为 44px 快捷搜索图标按钮，避免顶栏挤压 */
+@media (max-width: 1080px) {
+    body .header-bar .header-search-box {
+        display: none;
+    }
+    body .header-bar .header-mobile-search-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+}
+
+/* ===== 4. 平板横屏（901px–1199px，含 910×683dp / 1024×768） ===== */
+@media (max-width: 1199px) and (min-width: 901px) {
+    body .main-row .sidebar-nav:not(.sidebar-collapsed) {
+        width: var(--sidebar-width-tablet);
+        min-width: var(--sidebar-width-tablet);
+    }
+    body .sidebar-nav .sidebar-resize-handle {
+        display: none;
+    }
+}
+
+@media (max-width: 1024px) {
+    body .header-user-meta {
+        display: none;
+    }
+    .kpi-card {
+        min-width: 0;
     }
     .panel-grid-2,
     .panel-grid-3,
     .panel-split-1-2,
     .panel-split-2-1 {
-        grid-template-columns: 1fr !important;
+        grid-template-columns: 1fr;
     }
     .kpi-grid-3 {
-        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-    }
-    .header-grid {
-        gap: 12px;
-    }
-    .header-title {
-        font-size: 18px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
-/* ===== 小屏幕适配 (768px以下) ===== */
-@media (max-width: 768px) {
-    .kpi-card {
-        min-width: 100% !important;
+/* ===== 5. 平板竖屏（768px–900px）与手机端共享抽屉侧栏（≤900px） ===== */
+@media (max-width: 900px) {
+    body .header-bar .hamburger-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+    body .header-select {
+        min-width: 74px;
+        max-width: 126px;
+    }
+    body .header-year-select {
+        width: 56px;
+    }
+    body .header-month-select {
+        width: 38px;
+    }
+    /* 侧边栏切换为固定滑出式抽屉（保留全部真实 NiceGUI 路由事件，零内容挤压；收起态不可聚焦） */
+    body .main-row .sidebar-nav.drawer-sidebar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        bottom: 0;
+        width: var(--drawer-width);
+        min-width: 0;
+        max-width: 85vw;
+        height: 100vh;
+        height: 100dvh;
+        max-height: 100vh;
+        max-height: 100dvh;
+        z-index: 2100;
+        transform: translate3d(-105%, 0, 0);
+        visibility: hidden;
+        pointer-events: none;
+        box-shadow: none;
+        border-right: 1px solid var(--sidebar-divider);
+        padding-bottom: env(safe-area-inset-bottom);
+        transition: transform 0.28s var(--anim-smooth), box-shadow 0.28s ease, visibility 0s linear 0.28s;
+    }
+    body .main-row .sidebar-nav.drawer-sidebar.open {
+        transform: translate3d(0, 0, 0);
+        visibility: visible;
+        pointer-events: auto;
+        box-shadow: 12px 0 36px rgba(15, 23, 42, 0.22);
+        transition: transform 0.28s var(--anim-smooth), box-shadow 0.28s ease, visibility 0s linear 0s;
+    }
+    body .sidebar-nav.drawer-sidebar .sidebar-drawer-header {
+        display: flex;
+    }
+    body .sidebar-nav.drawer-sidebar .sidebar-footer,
+    body .sidebar-nav.drawer-sidebar .sidebar-resize-handle,
+    body .sidebar-nav.drawer-sidebar .sidebar-drag-grip,
+    body .sidebar-nav.drawer-sidebar .sidebar-item-grip {
+        display: none;
+    }
+    body .sidebar-nav.drawer-sidebar .sidebar-menu-item {
+        padding: 0 12px 0 20px;
+    }
+    body .sidebar-nav.drawer-sidebar .sidebar-menu-item.sidebar-utility-item {
+        padding-left: 12px;
+    }
+    body .sidebar-flyout-popover,
+    body .sidebar-utility-tooltip {
+        display: none;
+    }
+}
+
+/* ===== 6. 手机端与窄竖屏适配（≤767px，含 360–430px 手机及 683×910dp 竖屏平板） ===== */
+@media (max-width: 767px) {
+    body .header-bar {
+        height: var(--header-h-mobile);
+        min-height: var(--header-h-mobile);
+        max-height: var(--header-h-mobile);
+        padding: 0 8px;
+    }
+    body .header-bar::before {
+        width: 180px;
+    }
+    body .header-grid {
+        gap: 4px;
+    }
+    body .header-left {
+        gap: 6px;
+    }
+    body .header-brand-svg {
+        width: 24px;
+        height: 24px;
+    }
+    body .header-bar .header-title {
+        font-size: 16px;
+    }
+    /* 顶栏右侧完整保留（搜索图标 / 待办通知 / 用户头像菜单 / 退出），绝不 display:none 丢功能 */
+    body .header-right {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+    }
+    /* 顶栏账套与期间胶囊交由下方宽敞的 .mobile-context-bar 呈现，避免挤压 56px 顶栏 */
+    body .header-bar .header-ledger-pill,
+    body .header-bar .header-period-pill {
+        display: none !important;
+    }
+    body .mobile-context-bar {
+        display: flex;
+    }
+    body .sidebar-nav.drawer-sidebar .sidebar-drawer-account {
+        display: flex;
+    }
+    body .main-row {
+        height: calc(100vh - var(--header-h-mobile));
+        height: calc(100dvh - var(--header-h-mobile));
+    }
+    body .main-row .main-content-area {
+        padding: 8px 10px 78px 10px;
+        padding-bottom: calc(var(--bottom-nav-h) + 22px + env(safe-area-inset-bottom));
+    }
+    body .bottom-nav {
+        display: flex;
     }
     .kpi-grid-3,
     .kpi-grid-4,
     .kpi-grid-5,
     .panel-grid-4 {
-        grid-template-columns: 1fr !important;
-    }
-    .header-bar {
-        height: 56px !important;
-        min-height: 56px !important;
-        max-height: 56px !important;
-    }
-    .header-grid {
-        grid-template-columns: 1fr auto;
-        gap: 8px;
-    }
-    .header-right {
-        display: none;
-    }
-    .main-content-area {
-        padding: 8px !important;
+        grid-template-columns: 1fr;
     }
     .q-card {
         border-radius: var(--radius-md) !important;
+    }
+    body .tab-bar-row {
+        padding: 4px 6px;
+        border-radius: 10px;
+    }
+    /* 避让底部导航栏的断线浮标 */
+    body #popup.nicegui-error-popup,
+    body .q-banner {
+        bottom: calc(var(--bottom-nav-h) + 10px + env(safe-area-inset-bottom)) !important;
+    }
+}
+
+/* 超窄手机（≤380px）：进一步微调顶栏间隙，确保 360px 宽零横向溢出 */
+@media (max-width: 380px) {
+    body .header-bar {
+        padding: 0 4px;
+    }
+    body .header-bar .header-title {
+        font-size: 14.5px;
+    }
+    body .header-left {
+        gap: 4px;
+    }
+    body .header-right {
+        gap: 0;
+    }
+}
+
+/* ===== 7. 旧版内核 Flexbox 兜底（渐进增强：不支持 CSS Grid 时避免堆叠塌陷） ===== */
+@supports not (display: grid) {
+    .panel-grid-2,
+    .panel-grid-3,
+    .panel-grid-4,
+    .panel-split-1-2,
+    .panel-split-2-1,
+    .kpi-grid-3,
+    .kpi-grid-4,
+    .kpi-grid-5,
+    .asset-card-grid {
+        display: flex !important;
+        flex-wrap: wrap;
+        margin: -6px;
+    }
+    .panel-grid-2 > *,
+    .panel-grid-3 > *,
+    .panel-grid-4 > *,
+    .panel-split-1-2 > *,
+    .panel-split-2-1 > *,
+    .kpi-grid-3 > *,
+    .kpi-grid-4 > *,
+    .kpi-grid-5 > *,
+    .asset-card-grid > * {
+        margin: 6px;
+        flex: 1 1 260px;
+    }
+    @media (max-width: 767px) {
+        .panel-grid-2 > *,
+        .panel-grid-3 > *,
+        .panel-grid-4 > *,
+        .panel-split-1-2 > *,
+        .panel-split-2-1 > *,
+        .kpi-grid-3 > *,
+        .kpi-grid-4 > *,
+        .kpi-grid-5 > *,
+        .asset-card-grid > * {
+            flex: 1 1 100%;
+        }
     }
 }

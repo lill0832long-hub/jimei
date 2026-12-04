@@ -1,73 +1,85 @@
-"""Period management repository."""
+"""会计期间仓储 — 管理会计期间开闭状态、期末结账与反结账锁。"""
 import calendar
 from sqlalchemy import select, and_, text
 from app.models.closing_entry import ClosingEntry
+from app.repository.cash_flow_repository import NOT_CLOSING_SQL_COND
 from app.models.opening_balance import OpeningBalance
 from app.models.voucher import Voucher, JournalEntry
-from app.models.base import get_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from .base import BaseRepository
+
+
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
 
 
 class PeriodRepository(BaseRepository):
     """期间管理 — opening balances and period closing."""
 
-    async def get_period_status(self, ledger_id: int, year: int, month: int) -> dict:
-        """查询账套指定年月的会计期间结账状态。"""
+    async def _get_period_status_in_session(self, session, ledger_id: int, year: int, month: int) -> dict:
+        """在复用只读会话内检查指定会计期间的结账状态。"""
         period_str = f"{year:04d}-{month:02d}"
+        month_start = f"{year:04d}-{month:02d}-01"
+        month_end = f"{year:04d}-{month:02d}-31"
         close_vno = f"PZ-{year:04d}{month:02d}-CLOSE"
-        async with get_db() as session:
-            stmt = select(ClosingEntry).where(
-                and_(
-                    ClosingEntry.ledger_id == ledger_id,
-                    ClosingEntry.period == period_str,
-                    ClosingEntry.status == "completed",
+        stmt = select(ClosingEntry).where(
+            and_(
+                ClosingEntry.ledger_id == ledger_id,
+                ClosingEntry.period == period_str,
+                ClosingEntry.status == "completed",
+            )
+        )
+        result = await session.execute(stmt)
+        entry = result.first()
+        if entry:
+            row = entry[0]
+            vno = ""
+            if row.voucher_id:
+                v_res = await session.execute(
+                    text("SELECT voucher_no FROM vouchers WHERE id = :vid"),
+                    {"vid": row.voucher_id},
                 )
-            )
-            result = await session.execute(stmt)
-            entry = result.first()
-            if entry:
-                row = entry[0]
-                vno = ""
-                if row.voucher_id:
-                    v_res = await session.execute(
-                        text("SELECT voucher_no FROM vouchers WHERE id = :vid"),
-                        {"vid": row.voucher_id},
-                    )
-                    v_row = v_res.fetchone()
-                    vno = v_row[0] if v_row else str(row.voucher_id)
-                return {
-                    "closed": True,
-                    "voucher_no": vno,
-                    "closed_at": str(row.created_at) if row.created_at else "",
-                }
-            # Fallback: detect posted closing vouchers even if closing_entries wasn't populated
-            v_res = await session.execute(
-                text(
-                    "SELECT voucher_no, created_at FROM vouchers "
-                    "WHERE ledger_id = :lid AND status = 'posted' "
-                    "AND (voucher_no = :cvno OR (strftime('%Y-%m', date) = :period AND description LIKE :pat)) "
-                    "ORDER BY id DESC LIMIT 1"
-                ),
-                {
-                    "lid": ledger_id,
-                    "cvno": close_vno,
-                    "period": period_str,
-                    "pat": f"%结转{year}年{month}月损益%",
-                },
-            )
-            v_row = v_res.fetchone()
-            if v_row:
-                return {
-                    "closed": True,
-                    "voucher_no": v_row[0] or "",
-                    "closed_at": str(v_row[1]) if v_row[1] else "",
-                }
-            return {"closed": False, "voucher_no": "", "closed_at": ""}
+                v_row = v_res.fetchone()
+                vno = v_row[0] if v_row else str(row.voucher_id)
+            return {
+                "closed": True,
+                "voucher_no": vno,
+                "closed_at": str(row.created_at) if row.created_at else "",
+            }
+        v_res = await session.execute(
+            text(
+                "SELECT voucher_no, created_at FROM vouchers "
+                "WHERE ledger_id = :lid AND status = 'posted' "
+                "AND (voucher_no = :cvno OR (date >= :mstart AND date <= :mend AND description LIKE :pat)) "
+                "ORDER BY id DESC LIMIT 1"
+            ),
+            {
+                "lid": ledger_id,
+                "cvno": close_vno,
+                "mstart": month_start,
+                "mend": month_end,
+                "pat": f"%结转{year}年{month}月损益%",
+            },
+        )
+        v_row = v_res.fetchone()
+        if v_row:
+            return {
+                "closed": True,
+                "voucher_no": v_row[0] or "",
+                "closed_at": str(v_row[1]) if v_row[1] else "",
+            }
+        return {"closed": False, "voucher_no": "", "closed_at": ""}
+
+    async def get_period_status(self, ledger_id: int, year: int, month: int) -> dict:
+        """查询账套指定年月的会计期间结账状态（只读会话 + 范围日期索引）。"""
+        async with _read_db() as session:
+            return await self._get_period_status_in_session(session, ledger_id, year, month)
 
     async def get_opening_balance(self, ledger_id: int, account_code: str, year: int, month: int):
         """查询账套指定科目与会计期间的期初余额。"""
-        async with get_db() as session:
-            stmt = select(OpeningBalance).where(
+        async with _read_db() as session:
+            stmt = select(OpeningBalance.balance).where(
                 and_(
                     OpeningBalance.ledger_id == ledger_id,
                     OpeningBalance.account_code == account_code,
@@ -75,9 +87,8 @@ class PeriodRepository(BaseRepository):
                     OpeningBalance.month == month,
                 )
             )
-            result = await session.execute(stmt)
-            ob = result.scalar_one_or_none()
-            return ob.balance if ob else 0
+            val = (await session.execute(stmt)).scalar_one_or_none()
+            return val if val is not None else 0
 
     async def set_opening_balance(self, ledger_id: int, account_code: str, year: int, month: int, balance: float):
         """幂等设置或更新指定科目与期间的期初余额。"""
@@ -104,50 +115,48 @@ class PeriodRepository(BaseRepository):
             return ob
 
     async def get_close_period_checklist(self, ledger_id: int, year: int, month: int) -> list:
-        """生成期末结账前检查清单（草稿凭证、借贷试算平衡等）。"""
-        period_str = f"{year}-{month:02d}"
-        async with get_db() as session:
+        """单只读会话合并生成期末结账前检查清单（草稿凭证、借贷平衡、损益余额与期间状态）。"""
+        month_end = f"{year:04d}-{month:02d}-31"
+        async with _read_db() as session:
             items = []
 
-            # 1. Check for unposted vouchers
-            unposted = await session.execute(
-                text("SELECT COUNT(*) as cnt FROM vouchers WHERE ledger_id=:lid AND status!='posted'"),
-                {"lid": ledger_id},
-            )
-            unposted_cnt = unposted.fetchone()[0]
+            v_check = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT
+                            COALESCE(SUM(CASE WHEN status != 'posted' THEN 1 ELSE 0 END), 0) AS unposted_cnt,
+                            COALESCE(SUM(CASE WHEN status = 'posted' AND ABS(total_debit - total_credit) > 0.01 THEN 1 ELSE 0 END), 0) AS imb_cnt
+                        FROM vouchers
+                        WHERE ledger_id = :lid
+                        """
+                    ),
+                    {"lid": ledger_id},
+                )
+            ).one()
+            unposted_cnt = int(v_check[0] or 0)
+            imb_cnt = int(v_check[1] or 0)
             items.append({
                 "name": "所有凭证已过账",
                 "ok": unposted_cnt == 0,
                 "desc": f"有 {unposted_cnt} 张凭证未过账" if unposted_cnt else "所有凭证已过账",
             })
-
-            # 2. Check debit-credit balance
-            imbalance = await session.execute(
-                text(
-                    "SELECT v.id, v.voucher_no, v.total_debit, v.total_credit "
-                    "FROM vouchers v WHERE v.ledger_id=:lid AND v.status='posted' "
-                    "AND ABS(v.total_debit - v.total_credit) > 0.01"
-                ),
-                {"lid": ledger_id},
-            )
-            imb_rows = imbalance.fetchall()
             items.append({
                 "name": "借贷平衡检查",
-                "ok": len(imb_rows) == 0,
-                "desc": f"{len(imb_rows)} 张凭证借贷不平衡" if imb_rows else "全部平衡",
+                "ok": imb_cnt == 0,
+                "desc": f"{imb_cnt} 张凭证借贷不平衡" if imb_cnt else "全部平衡",
             })
 
-            # 3. Check income/expense account balances (unclosed revenue balance by Account.category)
             revenue = await session.execute(
                 text(
                     "SELECT COALESCE(SUM(je.credit - je.debit), 0) as bal "
-                    "FROM journal_entries je "
-                    "JOIN vouchers v ON je.voucher_id = v.id "
+                    "FROM vouchers v "
+                    "JOIN journal_entries je ON je.voucher_id = v.id AND je.ledger_id = :lid "
                     "JOIN accounts a ON je.account_code = a.code "
                     "WHERE v.ledger_id = :lid AND v.status = 'posted' "
-                    "AND a.category = '收入' AND strftime('%Y-%m', v.date) <= :period"
+                    "AND a.category = '收入' AND v.date <= :mend"
                 ),
-                {"lid": ledger_id, "period": period_str},
+                {"lid": ledger_id, "mend": month_end},
             )
             rev_bal = revenue.fetchone()[0]
             items.append({
@@ -156,8 +165,7 @@ class PeriodRepository(BaseRepository):
                 "desc": f"待结转收入类余额 ¥{rev_bal:,.2f}" if abs(rev_bal) > 0.005 else "收入类余额已结清 (¥0.00)",
             })
 
-            # 4. Check period status
-            period_status = await self.get_period_status(ledger_id, year, month)
+            period_status = await self._get_period_status_in_session(session, ledger_id, year, month)
             items.append({
                 "name": "期间状态",
                 "ok": not period_status.get("closed", False),
@@ -186,9 +194,9 @@ class PeriodRepository(BaseRepository):
             if existing.fetchone():
                 raise ValueError(f"{year}年{month}月已执行过损益结转")
 
-            # Calculate income/expense net amounts (INNER JOIN vouchers 严格限定当期已过账非结转凭证)
+            # Calculate income/expense net amounts (INNER JOIN vouchers 严格限定当期已过账非结转凭证，精确匹配系统结转号)
             income_expense = await session.execute(
-                text("""
+                text(f"""
                     SELECT a.code, a.name, a.category,
                            COALESCE(SUM(je.debit), 0) AS total_dr,
                            COALESCE(SUM(je.credit), 0) AS total_cr
@@ -199,8 +207,7 @@ class PeriodRepository(BaseRepository):
                       AND v.ledger_id = :lid AND v.status = 'posted'
                       AND strftime('%Y', v.date) = :year
                       AND CAST(strftime('%m', v.date) AS INTEGER) = :month
-                      AND (v.description IS NULL OR v.description NOT LIKE '%结转%')
-                      AND v.voucher_no NOT LIKE '%-CLOSE'
+                      AND {NOT_CLOSING_SQL_COND}
                     GROUP BY a.code, a.name, a.category
                     ORDER BY a.category DESC, a.code
                 """),
@@ -296,16 +303,28 @@ class PeriodRepository(BaseRepository):
             if abs(total_dr - total_cr) > 0.01:
                 raise ValueError(f"结转凭证借贷不平衡：借方 {total_dr} != 贷方 {total_cr}")
 
-            # Build voucher
+            # Build globally unique closing voucher number (vouchers.voucher_no 为全库 UNIQUE，须跨账套防碰撞)
             last_day = calendar.monthrange(year, month)[1]
             date_str = f"{year}-{month:02d}-{last_day:02d}"
             prefix = f"JZ{date_str.replace('-', '')}"
-            count_result = await session.execute(
-                text("SELECT COUNT(*) FROM vouchers WHERE voucher_no LIKE :prefix AND ledger_id = :lid"),
-                {"prefix": prefix + "%", "lid": ledger_id},
-            )
-            count = count_result.fetchone()[0]
-            voucher_no = f"{prefix}{count + 1:04d}"
+            existing_vno_rows = (
+                await session.execute(
+                    text("SELECT voucher_no FROM vouchers WHERE voucher_no LIKE :prefix"),
+                    {"prefix": prefix + "%"},
+                )
+            ).fetchall()
+            existing_vnos = {str(r[0]) for r in existing_vno_rows if r and r[0]}
+            max_seq = 0
+            prefix_len = len(prefix)
+            for vno_str in existing_vnos:
+                tail = vno_str[prefix_len:]
+                if tail.isdigit():
+                    max_seq = max(max_seq, int(tail))
+            next_seq = max_seq + 1
+            voucher_no = f"{prefix}{next_seq:04d}"
+            while voucher_no in existing_vnos:
+                next_seq += 1
+                voucher_no = f"{prefix}{next_seq:04d}"
 
             # Create voucher
             v_result = await session.execute(

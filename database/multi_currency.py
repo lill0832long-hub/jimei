@@ -1,4 +1,4 @@
-"""Database module: multi_currency domain"""
+"""底层数据库模块：多币种档案与汇率换算域。"""
 
 import logging
 from datetime import datetime

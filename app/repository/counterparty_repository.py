@@ -119,6 +119,7 @@ async def _create_linked_voucher(
 
 
 class CounterpartyRepository(BaseRepository):
+    """往来单位主档与辅助核算联动数据访问仓储。"""
     model = Counterparty
 
     async def _sync_aux_for_role(self, session, cp: Counterparty, aux_type_cn: str, current_aux_id: Optional[int]) -> int:
@@ -360,6 +361,7 @@ class CounterpartyRepository(BaseRepository):
 
 
 class ArApRepository(BaseRepository):
+    """应收应付单据与核销流水数据访问仓储。"""
     model = ArApBill
 
     async def _next_bill_no(self, session, ledger_id: int, bill_type: str, bill_date: str) -> str:

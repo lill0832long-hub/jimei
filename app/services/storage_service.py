@@ -79,6 +79,7 @@ def _validate_file_signature(ext: str, content: bytes) -> None:
                 info_by_name = {info.filename.replace("\\", "/"): info for info in infos}
 
                 def _parse_ooxml_xml(member_name: str, expected_roots: Optional[set[str]] = None):
+                    """读取并解析指定 OOXML 部件 XML，同时执行防 XXE/DTD 实体禁令与根节点校验。"""
                     info = info_by_name.get(member_name)
                     if info is None or info.file_size <= 0 or info.file_size > 10 * 1024 * 1024:
                         raise ValueError(f"Excel 缺少有效 OOXML 部件 {member_name}")
@@ -87,6 +88,7 @@ def _validate_file_signature(ext: str, content: bytes) -> None:
                         raise ValueError(f"Excel 必需 XML 部件 {member_name} 为空")
 
                     def _forbid_dtd(*_args, **_kwargs):
+                        """Expat 回调钩子：检测到任何 DTD 或实体声明即立即拒绝解析。"""
                         raise ValueError(f"Excel XML 部件 {member_name} 禁止包含 DTD 或实体声明")
 
                     # 使用标准库公开接口 xml.parsers.expat.ParserCreate() 执行跨编码 DTD/实体禁令检查

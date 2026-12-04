@@ -4,10 +4,10 @@ from app.components.state import state
 from app.components.ui_helpers import refresh_main, format_amount, navigate
 from app.components.ui_components import SectionHeader, EmptyState
 from app.services import LedgerService, VoucherService
-from app.pages.journal_form_v2 import show_edit_voucher_dialog
 
 
 def render_journal():
+    """渲染凭证列表主页面，支持状态筛选、关键词检索与凭证流转。"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -24,9 +24,9 @@ def render_journal():
     user = state.current_user
     can_create = user and user.get("role") in ("admin", "accountant")
 
-    with ui.row(wrap=False).classes("w-full gap-4 items-start journal-split-row"):
-        # ── 左侧：凭证列表（约 62% 宽度，右侧留足空间不裁切分录表）──
-        with ui.column().classes("flex-[1.65] min-w-0 gap-2"):
+    with ui.row().classes("w-full gap-4 items-start journal-split-row"):
+        # ── 左侧：凭证列表（约 62% 宽度，平板竖屏/手机自动堆叠，右侧留足空间不裁切分录表）──
+        with ui.column().classes("flex-[1.65] min-w-0 gap-2 journal-list-col"):
             with ui.card().classes("w-full"):
                 # 标题行
                 with ui.card_section().classes("py-2.5 px-3"):
@@ -34,21 +34,20 @@ def render_journal():
                                   action=(lambda: navigate("journal_form")) if can_create else None,
                                   action_icon="新增凭证")
 
-                # 按状态筛选获取凭证
+                # 单次查询当月凭证并在内存中计算状态统计与筛选列表（消除重复 get_all 查库）
                 filter_status = state.voucher_status_filter if state.voucher_status_filter != "all" else None
-                vouchers = VoucherService.get_all(lid, state.selected_year, state.selected_month,
-                                       status=filter_status, limit=50)
-
-                # 状态筛选 chip 栏（带数量统计）
-                # 获取全部凭证用于计数
                 all_vouchers = VoucherService.get_all(lid, state.selected_year, state.selected_month, limit=500)
                 status_counts = {"all": len(all_vouchers)}
                 for v in all_vouchers:
                     s = v.get("status", "draft")
                     status_counts[s] = status_counts.get(s, 0) + 1
+                if filter_status:
+                    vouchers = [v for v in all_vouchers if v.get("status", "draft") == filter_status][:50]
+                else:
+                    vouchers = all_vouchers[:50]
 
                 with ui.card_section().classes("py-1.5 px-3").style("border-top: 1px solid var(--c-border-light);"):
-                    with ui.row().classes("items-center gap-1.5"):
+                    with ui.row().classes("items-center gap-1.5 journal-filter-chips"):
                         ALL_STATUS = [
                             ("all", "全部"), ("draft", "草稿"),
                             ("pending_review", "待审核"), ("approved", "已审核"),
@@ -110,8 +109,8 @@ def render_journal():
                 """)
                 tbl.on("show", lambda e: show_voucher_detail(e.args))
 
-        # ── 右侧：凭证详情（1/3，点击凭证平滑原位展开）──
-        with ui.column().classes("flex-1 min-w-0 gap-2 voucher-detail-panel"):
+        # ── 右侧：凭证详情（1/3，点击凭证平滑原位展开；窄屏堆叠至下方）──
+        with ui.column().classes("flex-1 min-w-0 gap-2 voucher-detail-panel journal-detail-col"):
             if state.selected_voucher_no:
                 from app.pages.journal_detail import render_voucher_detail
                 render_voucher_detail(state.selected_voucher_no)
@@ -123,5 +122,6 @@ def render_journal():
 
 
 def show_voucher_detail(voucher_no):
+    """选中指定凭证号并刷新主内容区展示凭证详情。"""
     state.selected_voucher_no = voucher_no
     refresh_main()

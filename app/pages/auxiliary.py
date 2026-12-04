@@ -2,7 +2,7 @@
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
-from app.services import LedgerService, AccountService, VoucherService
+from app.services import LedgerService, AccountService
 from app.repository.ai_repository import AiRepository
 
 # 辅助核算类型
@@ -11,13 +11,14 @@ _AUX_TYPES = ["客户", "供应商", "产品线", "地区", "部门", "项目"]
 
 def _do_add_dimension(aux_type):
     """新增维度项目"""
-    with ui.dialog() as dlg, ui.card().classes("w-[400px]"):
+    with ui.dialog() as dlg, ui.card().classes("w-[400px] max-w-[95vw]"):
         ui.label(f"新增{aux_type}").classes("text-base font-bold mb-3")
         code_input = ui.input("编码", placeholder="如：C001").props("outlined dense").classes("w-full")
         name_input = ui.input("名称", placeholder="如：客户A").props("outlined dense").classes("w-full mt-2")
         with ui.row().classes("mt-4 gap-2 justify-end"):
             ui.button("取消", on_click=dlg.close).props("flat")
             def _save():
+                """校验并保存新增的辅助核算维度项目。"""
                 code = (code_input.value or "").strip()
                 name = (name_input.value or "").strip()
                 if not code or not name:
@@ -40,13 +41,14 @@ def _do_add_dimension(aux_type):
 
 def _do_edit_dimension(aux):
     """编辑维度项目"""
-    with ui.dialog() as dlg, ui.card().classes("w-[400px]"):
+    with ui.dialog() as dlg, ui.card().classes("w-[400px] max-w-[95vw]"):
         ui.label(f"编辑 {aux['name']}").classes("text-base font-bold mb-3")
         code_input = ui.input("编码", value=aux.get("code", "")).props("outlined dense").classes("w-full")
         name_input = ui.input("名称", value=aux.get("name", "")).props("outlined dense").classes("w-full mt-2")
         with ui.row().classes("mt-4 gap-2 justify-end"):
             ui.button("取消", on_click=dlg.close).props("flat")
             def _save():
+                """校验并提交编辑后的辅助核算维度信息。"""
                 code = (code_input.value or "").strip()
                 name = (name_input.value or "").strip()
                 if not code or not name:
@@ -65,12 +67,13 @@ def _do_edit_dimension(aux):
 
 def _do_delete_dimension(aux):
     """删除维度项目"""
-    with ui.dialog() as dlg, ui.card().classes("w-[360px]"):
+    with ui.dialog() as dlg, ui.card().classes("w-[360px] max-w-[95vw]"):
         ui.label("⚠️ 确认删除").classes("text-base font-bold mb-2")
         ui.label(f'确定删除「{aux.get("name", "")}」吗？此操作不可撤销。').classes("text-sm").style("color:var(--c-text-secondary)")
         with ui.row().classes("mt-4 gap-2 justify-end"):
             ui.button("取消", on_click=dlg.close).props("flat")
             def _confirm():
+                """确认删除指定的辅助核算维度项目并刷新页面。"""
                 try:
                     AccountService.delete_auxiliary(aux["id"])
                     show_toast(f"✅ 已删除「{aux.get('name', '')}」", "success")

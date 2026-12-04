@@ -1,19 +1,25 @@
-"""Budget repository."""
+"""预算管理仓储 — 管理账套年度/月度预算编制与执行监控数据。"""
 from sqlalchemy import select, and_, func, case, literal_column
 from app.models.budget import Budget, BudgetExecution
 from app.models.voucher import Voucher, JournalEntry
-from app.models.base import get_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from .base import BaseRepository
 
 
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
+
+
 class BudgetRepository(BaseRepository):
+    """预算编制与执行监控数据访问仓储。"""
     model = Budget
 
     # ── Budget CRUD ──────────────────────────────────────────────────────
 
     async def get_by_ledger(self, ledger_id: int, year: int = None, month: int = None):
         """按账套及可选年月查询预算条目列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Budget).where(Budget.ledger_id == ledger_id)
             if year is not None:
                 stmt = stmt.where(Budget.budget_year == year)
@@ -25,7 +31,7 @@ class BudgetRepository(BaseRepository):
 
     async def get_by_account(self, ledger_id: int, account_code: str, year: int):
         """查询指定账套、科目及期间的单条预算记录。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(Budget).where(
                 and_(
                     Budget.ledger_id == ledger_id,
@@ -90,8 +96,8 @@ class BudgetRepository(BaseRepository):
     # ── Budget Execution ────────────────────────────────────────────────
 
     async def get_execution(self, ledger_id: int, year: int, month: int = None) -> list[dict]:
-        """计算指定期间各科目的预算执行金额与完成率。"""
-        async with get_db() as session:
+        """计算指定期间各科目的预算执行金额与完成率（只读会话 + 范围日期索引）。"""
+        async with _read_db() as session:
             b_conds = [Budget.ledger_id == ledger_id, Budget.budget_year == year]
             if month is not None:
                 b_conds.append(Budget.budget_month == month)
@@ -100,22 +106,35 @@ class BudgetRepository(BaseRepository):
             if not budgets:
                 return []
 
+            if month is not None:
+                d_start = f"{int(year):04d}-{int(month):02d}-01"
+                d_end = f"{int(year):04d}-{int(month):02d}-31"
+            else:
+                d_start = f"{int(year):04d}-01-01"
+                d_end = f"{int(year):04d}-12-31"
+
             v_conds = [
                 Voucher.ledger_id == ledger_id,
                 Voucher.status == "posted",
-                func.strftime("%Y", Voucher.date) == str(year),
+                Voucher.date >= d_start,
+                Voucher.date <= d_end,
                 (Voucher.description.is_(None) | ~Voucher.description.like("%结转%")),
                 ~Voucher.voucher_no.like("%-CLOSE"),
             ]
-            if month is not None:
-                v_conds.append(func.strftime("%m", Voucher.date) == f"{month:02d}")
 
             all_actual_result = await session.execute(
                 select(
                     JournalEntry.account_code,
                     func.coalesce(func.sum(JournalEntry.debit - JournalEntry.credit), 0).label("net_debit"),
                 )
-                .join(Voucher, JournalEntry.voucher_id == Voucher.id)
+                .select_from(Voucher)
+                .join(
+                    JournalEntry,
+                    and_(
+                        JournalEntry.voucher_id == Voucher.id,
+                        JournalEntry.ledger_id == ledger_id,
+                    ),
+                )
                 .where(and_(*v_conds))
                 .group_by(JournalEntry.account_code)
             )
@@ -168,9 +187,10 @@ class BudgetRepository(BaseRepository):
         month: int,
         additional_amount: float = 0,
     ) -> dict:
-        """核查指定科目追加金额后是否超出当期预算上限。"""
-        async with get_db() as session:
-            # Fetch the budget row
+        """核查指定科目追加金额后是否超出当期预算上限（只读会话 + 范围日期索引）。"""
+        d_start = f"{int(year):04d}-{int(month):02d}-01"
+        d_end = f"{int(year):04d}-{int(month):02d}-31"
+        async with _read_db() as session:
             budget_stmt = select(Budget).where(
                 and_(
                     Budget.ledger_id == ledger_id,
@@ -185,17 +205,23 @@ class BudgetRepository(BaseRepository):
             if not budget or not budget.budget_amount or budget.budget_amount <= 0:
                 return {"has_budget": False, "exceeded": False}
 
-            # Compute actual debit from posted vouchers
             actual_stmt = (
                 select(func.coalesce(func.sum(JournalEntry.debit), 0))
-                .join(Voucher, JournalEntry.voucher_id == Voucher.id)
+                .select_from(Voucher)
+                .join(
+                    JournalEntry,
+                    and_(
+                        JournalEntry.voucher_id == Voucher.id,
+                        JournalEntry.ledger_id == ledger_id,
+                    ),
+                )
                 .where(
                     and_(
                         Voucher.ledger_id == ledger_id,
                         Voucher.status == "posted",
                         JournalEntry.account_code == account_code,
-                        func.strftime("%Y", Voucher.date) == str(year),
-                        func.strftime("%m", Voucher.date) == f"{month:02d}",
+                        Voucher.date >= d_start,
+                        Voucher.date <= d_end,
                     )
                 )
             )
@@ -245,7 +271,7 @@ class BudgetRepository(BaseRepository):
         self, ledger_id: int, account_code: str, year: int
     ):
         """查询指定预算条目的历史执行记录。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(BudgetExecution).where(
                 and_(
                     BudgetExecution.ledger_id == ledger_id,

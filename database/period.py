@@ -1,4 +1,4 @@
-"""Database module: period domain"""
+"""底层数据库模块：会计期间结账与反结账控制域。"""
 
 from .connection import get_conn, release_conn, transaction, DB_PATH, clear_query_cache
 from .audit import add_audit_log

@@ -29,11 +29,13 @@ reg_router = APIRouter(prefix="/api/v1", tags=["Registration & SMS v1"])
 # ── Pydantic v2 请求契约 ──
 
 class SmsSendRequest(BaseModel):
+    """发送手机短信验证码请求载荷模型。"""
     phone: str = Field(..., min_length=11, max_length=20)
     purpose: str = Field(..., pattern="^(saas_register|portal_invite|portal_apply)$")
 
 
 class SaasRegisterRequest(BaseModel):
+    """SaaS 多租户企业公开注册请求载荷模型。"""
     company_name: str = Field(..., min_length=2, max_length=200)
     username: str = Field(..., min_length=3, max_length=40)
     password: str = Field(..., min_length=8, max_length=128)
@@ -44,6 +46,7 @@ class SaasRegisterRequest(BaseModel):
 
 
 class PortalInviteCreateRequest(BaseModel):
+    """生成外部客户门户邀请码请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     counterparty_id: Optional[int] = Field(default=None, gt=0)
     expire_days: int = Field(default=7, ge=1, le=90)
@@ -52,6 +55,7 @@ class PortalInviteCreateRequest(BaseModel):
 
 
 class PortalInviteRegisterRequest(BaseModel):
+    """凭邀请码注册外部客户门户账号请求载荷模型。"""
     invite_code: str = Field(..., min_length=4, max_length=40)
     username: str = Field(..., min_length=3, max_length=40)
     password: str = Field(..., min_length=8, max_length=128)
@@ -61,6 +65,7 @@ class PortalInviteRegisterRequest(BaseModel):
 
 
 class PortalApplyRequest(BaseModel):
+    """外部客户自主申请开通门户绑定请求载荷模型。"""
     company_name: str = Field(..., min_length=2, max_length=200)
     tax_no: str = Field(default="", max_length=64)
     contact_name: str = Field(default="", max_length=100)
@@ -72,6 +77,7 @@ class PortalApplyRequest(BaseModel):
 
 
 class PortalApplicationReviewRequest(BaseModel):
+    """审核外部客户自主申请开通门户请求载荷模型。"""
     ledger_id: Optional[int] = Field(default=None, gt=0)
     action: str = Field(..., pattern="^(approve|reject)$")
     counterparty_id: Optional[int] = Field(default=None, gt=0)

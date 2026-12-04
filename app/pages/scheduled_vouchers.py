@@ -71,7 +71,7 @@ def _show_template_dialog(ledger_id: int):
     acct_options = {f"{a['code']} {a['name']}": a for a in accounts}
     entry_rows = []
 
-    with d, ui.card().classes("w-[600px]"):
+    with d, ui.card().classes("w-[600px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("📋 新建凭证模板").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2"):
@@ -83,6 +83,7 @@ def _show_template_dialog(ledger_id: int):
             entries_container = ui.column().classes("gap-2 w-full")
 
             def _add_entry_row():
+                """向定期凭证模板弹窗动态追加一行分录输入控件。"""
                 with entries_container:
                     with ui.row().classes("gap-2 items-center"):
                         acct_sel = ui.select(options=list(acct_options.keys()), label="科目").props("outlined dense").classes("flex-1")
@@ -106,6 +107,7 @@ def _show_template_dialog(ledger_id: int):
 
 
 def _do_save_template(d, ledger_id, name, vtype, desc, rows, acct_options):
+    """校验模板名称与借贷分录后保存定期凭证模板。"""
     if not name:
         show_toast("请输入模板名称", "warning")
         return
@@ -138,11 +140,12 @@ def _do_save_template(d, ledger_id, name, vtype, desc, rows, acct_options):
 
 def _show_schedule_dialog(ledger_id: int):
     """新建定时任务对话框"""
+    from app.pages.journal_form_v2 import _dedupe_templates
     d = ui.dialog()
-    templates = VoucherService.get_templates(ledger_id=ledger_id)
+    templates = _dedupe_templates(VoucherService.get_templates(ledger_id=ledger_id))
     tpl_options = {t["id"]: t["name"] for t in templates}
 
-    with d, ui.card().classes("w-[480px]"):
+    with d, ui.card().classes("w-[480px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
             ui.label("⏰ 新建定时任务").classes("text-lg font-bold")
         with ui.card_section().classes("gap-2"):
@@ -164,6 +167,7 @@ def _show_schedule_dialog(ledger_id: int):
 
 
 def _do_add_schedule(d, ledger_id, name, template_id, cron, next_run):
+    """校验计划名称与调度规则后新增定时生成凭证任务。"""
     if not name:
         show_toast("请输入任务名称", "warning")
         return

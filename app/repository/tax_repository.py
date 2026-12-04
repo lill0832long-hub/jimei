@@ -1,17 +1,23 @@
-"""Tax repository."""
-from sqlalchemy import select, and_, func
+"""税务管理仓储 — 管理纳税人税务参数配置与各期税款申报汇总。"""
+from sqlalchemy import select, and_, or_, func, case
 from app.models.tax import TaxConfig, TaxRate
 from app.models.voucher import Voucher, JournalEntry
-from app.models.base import get_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from .base import BaseRepository
 
 
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
+
+
 class TaxRepository(BaseRepository):
+    """税务参数配置与纳税申报数据访问仓储。"""
     model = TaxConfig
 
     async def get_config(self, ledger_id: int):
         """查询指定账套的纳税人身份与默认税率配置。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(TaxConfig).where(
                 and_(TaxConfig.ledger_id == ledger_id, TaxConfig.is_active == 1)
             )
@@ -43,7 +49,7 @@ class TaxRepository(BaseRepository):
 
     async def get_rates(self, ledger_id: int):
         """查询指定账套已配置的全部税率档次列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(TaxRate).where(
                 and_(TaxRate.ledger_id == ledger_id, TaxRate.is_active == 1)
             ).order_by(TaxRate.rate)
@@ -63,9 +69,10 @@ class TaxRepository(BaseRepository):
             return tr
 
     async def get_tax_summary(self, ledger_id: int, year: int, month: int) -> dict:
-        """汇总指定账套当月的销项税额、进项税额与应交税额。"""
-        from sqlalchemy import case, or_
-        async with get_db() as session:
+        """单条范围条件聚合 SQL 汇总当月销项税额、进项税额与应交税额。"""
+        month_start = f"{int(year):04d}-{int(month):02d}-01"
+        month_end = f"{int(year):04d}-{int(month):02d}-31"
+        async with _read_db() as session:
             input_cond = or_(
                 JournalEntry.tax_type == "input",
                 and_(
@@ -80,19 +87,6 @@ class TaxRepository(BaseRepository):
                 (JournalEntry.tax_amount > 0, JournalEntry.tax_amount),
                 else_=JournalEntry.debit - JournalEntry.credit,
             )
-            input_stmt = select(
-                func.coalesce(func.sum(input_amt), 0).label("total_input_tax")
-            ).join(Voucher, JournalEntry.voucher_id == Voucher.id).where(
-                and_(
-                    Voucher.ledger_id == ledger_id,
-                    Voucher.status == "posted",
-                    input_cond,
-                    func.strftime("%Y", Voucher.date) == str(year),
-                    func.strftime("%m", Voucher.date) == f"{month:02d}",
-                )
-            )
-            input_tax = round(float((await session.execute(input_stmt)).scalar() or 0), 2)
-
             output_cond = or_(
                 JournalEntry.tax_type == "output",
                 and_(
@@ -107,22 +101,37 @@ class TaxRepository(BaseRepository):
                 (JournalEntry.tax_amount > 0, JournalEntry.tax_amount),
                 else_=JournalEntry.credit - JournalEntry.debit,
             )
-            output_stmt = select(
-                func.coalesce(func.sum(output_amt), 0).label("total_output_tax")
-            ).join(Voucher, JournalEntry.voucher_id == Voucher.id).where(
-                and_(
-                    Voucher.ledger_id == ledger_id,
-                    Voucher.status == "posted",
-                    output_cond,
-                    func.strftime("%Y", Voucher.date) == str(year),
-                    func.strftime("%m", Voucher.date) == f"{month:02d}",
+            agg_stmt = (
+                select(
+                    func.coalesce(func.sum(case((input_cond, input_amt), else_=0)), 0).label("total_input_tax"),
+                    func.coalesce(func.sum(case((output_cond, output_amt), else_=0)), 0).label("total_output_tax"),
+                )
+                .select_from(Voucher)
+                .join(
+                    JournalEntry,
+                    and_(
+                        JournalEntry.voucher_id == Voucher.id,
+                        JournalEntry.ledger_id == ledger_id,
+                    ),
+                )
+                .where(
+                    and_(
+                        Voucher.ledger_id == ledger_id,
+                        Voucher.status == "posted",
+                        Voucher.date >= month_start,
+                        Voucher.date <= month_end,
+                    )
                 )
             )
-            output_tax = round(float((await session.execute(output_stmt)).scalar() or 0), 2)
+            agg = (await session.execute(agg_stmt)).one()
+            input_tax = round(float(agg.total_input_tax or 0), 2)
+            output_tax = round(float(agg.total_output_tax or 0), 2)
 
             config = (await session.execute(
-                select(TaxConfig).where(and_(TaxConfig.ledger_id == ledger_id, TaxConfig.is_active == 1))
-            )).scalar_one_or_none()
+                select(TaxConfig.taxpayer_type, TaxConfig.default_tax_rate).where(
+                    and_(TaxConfig.ledger_id == ledger_id, TaxConfig.is_active == 1)
+                )
+            )).first()
 
             return {
                 "input_tax": input_tax,
@@ -133,9 +142,10 @@ class TaxRepository(BaseRepository):
             }
 
     async def get_tax_detail(self, ledger_id: int, year: int, month: int, tax_type: str = "input") -> list:
-        """查询指定账套当月进项或销项税额的逐笔明细。"""
-        from sqlalchemy import case, or_
-        async with get_db() as session:
+        """查询指定账套当月进项或销项税额的逐笔明细（范围日期索引）。"""
+        month_start = f"{int(year):04d}-{int(month):02d}-01"
+        month_end = f"{int(year):04d}-{int(month):02d}-31"
+        async with _read_db() as session:
             if tax_type == "input":
                 t_cond = or_(
                     JournalEntry.tax_type == "input",
@@ -154,23 +164,35 @@ class TaxRepository(BaseRepository):
                     ),
                 )
                 amt_expr = case((JournalEntry.tax_amount > 0, JournalEntry.tax_amount), else_=JournalEntry.credit - JournalEntry.debit)
-            stmt = select(
-                JournalEntry.account_code,
-                JournalEntry.account_name,
-                JournalEntry.tax_rate,
-                amt_expr.label("tax_amount"),
-                Voucher.voucher_no,
-                Voucher.date,
-                Voucher.description,
-            ).join(Voucher, JournalEntry.voucher_id == Voucher.id).where(
-                and_(
-                    Voucher.ledger_id == ledger_id,
-                    Voucher.status == "posted",
-                    t_cond,
-                    func.strftime("%Y", Voucher.date) == str(year),
-                    func.strftime("%m", Voucher.date) == f"{month:02d}",
+            stmt = (
+                select(
+                    JournalEntry.account_code,
+                    JournalEntry.account_name,
+                    JournalEntry.tax_rate,
+                    amt_expr.label("tax_amount"),
+                    Voucher.voucher_no,
+                    Voucher.date,
+                    Voucher.description,
                 )
-            ).order_by(Voucher.date)
+                .select_from(Voucher)
+                .join(
+                    JournalEntry,
+                    and_(
+                        JournalEntry.voucher_id == Voucher.id,
+                        JournalEntry.ledger_id == ledger_id,
+                    ),
+                )
+                .where(
+                    and_(
+                        Voucher.ledger_id == ledger_id,
+                        Voucher.status == "posted",
+                        t_cond,
+                        Voucher.date >= month_start,
+                        Voucher.date <= month_end,
+                    )
+                )
+                .order_by(Voucher.date)
+            )
             result = await session.execute(stmt)
             rows = result.all()
             return [

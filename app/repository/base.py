@@ -1,12 +1,17 @@
-"""Repository base class with common CRUD operations."""
+"""异步通用仓储基类 — 提供统一的 SQLAlchemy CRUD 数据访问封装。"""
 from sqlalchemy import select, delete, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.models.base import get_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from app.models import Base
 
 
+def _read_db():
+    """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_read_db() if get_db is _default_get_db else get_db()
+
+
 class BaseRepository:
-    """Base repository providing common async CRUD operations."""
+    """异步通用 CRUD 数据访问仓储基类。"""
 
     model = None  # Override in subclass
 
@@ -29,12 +34,12 @@ class BaseRepository:
 
     async def get_by_id(self, id: int):
         """按主键 ID 异步查询单条 ORM 实体记录。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             return await session.get(self.model, id)
 
     async def get_all(self, *, ledger_id: int = None, limit: int = 100, offset: int = 0):
         """查询当前模型的全部或分页 ORM 记录列表。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(self.model)
             if ledger_id is not None and hasattr(self.model, 'ledger_id'):
                 stmt = stmt.where(self.model.ledger_id == ledger_id)
@@ -72,7 +77,7 @@ class BaseRepository:
 
     async def count(self, *, ledger_id: int = None):
         """按可选过滤条件统计模型表中的记录总数。"""
-        async with get_db() as session:
+        async with _read_db() as session:
             stmt = select(func.count()).select_from(self.model)
             if ledger_id is not None and hasattr(self.model, 'ledger_id'):
                 stmt = stmt.where(self.model.ledger_id == ledger_id)

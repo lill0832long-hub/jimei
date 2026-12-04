@@ -274,15 +274,45 @@ class AlembicVersionedMigrationTests(unittest.TestCase):
         from app.services import LedgerService, ReportService, VoucherService
         from tests.test_cross_form_burnin import IsolatedBurnInTestCase
 
-        # 1) 校验 app.py 已移除 Google Fonts 外链且随仓保留 3 份上游开源字体授权文本
+        # 1) 校验 app.py 已移除 Google Fonts 外链，前后端字体完成物理隔离且 3 份上游开源协议完整随仓留存
         root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root_dir, "app.py"), encoding="utf-8") as _fh:
             app_py_src = _fh.read()
         self.assertNotIn("fonts.googleapis.com", app_py_src)
         self.assertIn("/static/fonts/fonts.css", app_py_src)
-        for lic in ("OFL-Inter.txt", "OFL-JetBrainsMono.txt", "IPA_Font_License_v1.0-LXGWNeoXiHei.txt"):
-            lic_path = os.path.join(root_dir, "app", "static", "fonts", "licenses", lic)
+
+        static_fonts_dir = os.path.join(root_dir, "app", "static", "fonts")
+        assets_fonts_dir = os.path.join(root_dir, "app", "assets", "fonts")
+        for lic in ("OFL-Inter.txt", "OFL-JetBrainsMono.txt"):
+            lic_path = os.path.join(static_fonts_dir, "licenses", lic)
             self.assertTrue(os.path.isfile(lic_path) and os.path.getsize(lic_path) > 500, f"missing {lic}")
+
+        backend_ttf = os.path.join(assets_fonts_dir, "LXGWNeoXiHeiPlus.ttf")
+        backend_lic = os.path.join(assets_fonts_dir, "licenses", "IPA_Font_License_v1.0-LXGWNeoXiHei.txt")
+        self.assertTrue(os.path.isfile(backend_ttf) and os.path.getsize(backend_ttf) > 1_000_000, "missing backend PDF font")
+        self.assertTrue(os.path.isfile(backend_lic) and os.path.getsize(backend_lic) > 500, "missing backend IPA license")
+
+        # 物理隔离断言：9 MB 后端 PDF 字体与 IPA 协议不得留存在对外暴露的 app/static/fonts/ 下
+        self.assertFalse(os.path.exists(os.path.join(static_fonts_dir, "LXGWNeoXiHeiPlus.ttf")))
+        self.assertFalse(os.path.exists(os.path.join(static_fonts_dir, "licenses", "IPA_Font_License_v1.0-LXGWNeoXiHei.txt")))
+        static_woff2 = sorted(f for f in os.listdir(static_fonts_dir) if f.endswith(".woff2"))
+        self.assertEqual(
+            static_woff2,
+            [
+                "inter-400-latin.woff2",
+                "inter-500-latin.woff2",
+                "inter-600-latin.woff2",
+                "inter-700-latin.woff2",
+                "jetbrains-mono-400-latin.woff2",
+                "jetbrains-mono-500-latin.woff2",
+                "jetbrains-mono-600-latin.woff2",
+                "jetbrains-mono-700-latin.woff2",
+            ],
+        )
+        self.assertEqual([f for f in os.listdir(static_fonts_dir) if f.endswith(".ttf")], [])
+
+        from app.utils.pdf import resolve_commercial_safe_cjk_font
+        self.assertEqual(resolve_commercial_safe_cjk_font(), "LXGWNeoXiHeiPlus")
 
         # 2) 构造隔离账套：期初现金 ¥12,345.00，本期收入现金 ¥5,000.00 -> 期末 ¥17,345.00（期初 != 期末，严防静默导出 0）
         iso = IsolatedBurnInTestCase()
@@ -385,7 +415,8 @@ class AlembicVersionedMigrationTests(unittest.TestCase):
                     self.assertEqual(r602[6], "'+35.1%")
                     self.assertAlmostEqual(float(rtot[5]), 333.00, places=2)
 
-                    # 校验 database/report.py 4 个旧 PDF 导出入口全部在隔离库上零 NameError 且真实导出样本数据
+                    # 校验 database/report.py × 4 + app/services/report_service.py × 4 共 8 个 PDF 导出入口
+                    # 全部从隔离的 app/assets/fonts/LXGWNeoXiHeiPlus.ttf 子集嵌入中文字体且真实导出样本数据
                     from database.report import (
                         export_account_balances_pdf,
                         export_balance_sheet_pdf,
@@ -397,12 +428,18 @@ class AlembicVersionedMigrationTests(unittest.TestCase):
                         (export_income_statement_pdf, "db_inc.pdf", ("主营业务收入", "5,000.00")),
                         (export_account_balances_pdf, "db_ab.pdf", ("库存现金", "12,345.00", "17,345.00")),
                         (export_vouchers_pdf, "db_v.pdf", ("收到服务费现金", "5,000.00")),
+                        (ReportService.export_balance_sheet_pdf, "svc_bs.pdf", ("库存现金", "17,345.00")),
+                        (ReportService.export_income_statement_pdf, "svc_inc.pdf", ("主营业务收入", "5,000.00")),
+                        (ReportService.export_account_balances_pdf, "svc_ab.pdf", ("库存现金", "12,345.00", "17,345.00")),
+                        (ReportService.export_vouchers_pdf, "svc_v.pdf", ("收到服务费现金", "5,000.00")),
                     ):
                         out_p = os.path.join(tmp, name)
                         fn(lid, 2026, 5, out_p)
                         self.assertTrue(os.path.getsize(out_p) > 500, f"{name} too small")
                         with open(out_p, "rb") as _pf:
-                            self.assertTrue(_pf.read(5) == b"%PDF-")
+                            raw_pdf = _pf.read()
+                        self.assertTrue(raw_pdf.startswith(b"%PDF-"))
+                        self.assertIn(b"LXGWNeoXiHeiPlus", raw_pdf, f"{name} did not embed LXGWNeoXiHeiPlus")
                         extracted = "".join(p.extract_text() or "" for p in PdfReader(out_p).pages)
                         for tok in expected_tokens:
                             self.assertIn(tok, extracted, f"{name} missing {tok}; got: {extracted[:300]}")

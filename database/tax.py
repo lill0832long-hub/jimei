@@ -1,4 +1,4 @@
-"""Database module: tax domain"""
+"""底层数据库模块：税务参数配置与税额计算域。"""
 
 from .connection import get_conn, transaction, DB_PATH, clear_query_cache
 
