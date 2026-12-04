@@ -14,6 +14,7 @@ _MAX_VOUCHER_AMOUNT = 1e12  # 单笔金额上限 1 万亿，防止精度溢出�
 
 
 def _parse_finite_amount(raw, field_name: str = "金额") -> float:
+    """解析并校验凭证分录金额为有限非负数值，阻断 NaN/Inf 与超大数溢出。"""
     if isinstance(raw, bool):
         raise ValueError(f"{field_name}不能为布尔值")
     try:
@@ -35,6 +36,7 @@ class VoucherRepository(BaseRepository):
     model = Voucher
 
     async def count(self, ledger_id: int, **filters):
+        """按条件统计指定账套下的记账凭证数量。"""
         async with get_db() as session:
             stmt = select(func.count(Voucher.id)).where(Voucher.ledger_id == ledger_id)
             if filters.get("status"):
@@ -46,6 +48,7 @@ class VoucherRepository(BaseRepository):
             return result.scalar() or 0
 
     async def get_by_no(self, ledger_id: int, voucher_no: str):
+        """按账套 ID 与凭证号查询单张凭证主表记录。"""
         async with get_db() as session:
             stmt = select(Voucher).where(
                 and_(Voucher.ledger_id == ledger_id, Voucher.voucher_no == voucher_no)
@@ -54,7 +57,7 @@ class VoucherRepository(BaseRepository):
             return result.scalar_one_or_none()
 
     async def get_with_entries(self, ledger_id: int, voucher_no: str):
-        """Get voucher with its journal entries."""
+        """按凭证号联表查询凭证主表及其全部借贷分录明细。"""
         async with get_db() as session:
             stmt = select(Voucher).where(
                 and_(Voucher.ledger_id == ledger_id, Voucher.voucher_no == voucher_no)
@@ -66,6 +69,7 @@ class VoucherRepository(BaseRepository):
             return voucher
 
     async def get_all(self, ledger_id: int, year: int = None, month: int = None, status: str = None, limit: int = 100):
+        """按账套、年月与状态分页查询记账凭证列表。"""
         async with get_db() as session:
             stmt = select(Voucher).where(Voucher.ledger_id == ledger_id)
             if year is not None:
@@ -80,7 +84,7 @@ class VoucherRepository(BaseRepository):
             return result.scalars().all()
 
     async def create_with_entries(self, ledger_id: int, date: str, description: str, entries: list, status: str = "draft", voucher_no: str = None):
-        """Create a voucher with its journal entries in one transaction (rejecting non-finite amounts)."""
+        """在原子事务内校验借贷平衡后创建凭证主表与分录明细。"""
         if not entries or len(entries) < 2:
             raise ValueError("凭证至少需要两条分录")
         normalized_entries = []
@@ -141,7 +145,7 @@ class VoucherRepository(BaseRepository):
             return voucher
 
     async def _generate_voucher_no(self, session, ledger_id: int, date: str) -> str:
-        """Generate next voucher number per ledger using sequential numbering."""
+        """在当前事务内生成指定账套的下一个连续凭证号。"""
         stmt = select(func.count(Voucher.id)).where(Voucher.ledger_id == ledger_id)
         result = await session.execute(stmt)
         count = result.scalar() or 0
@@ -157,6 +161,7 @@ class VoucherRepository(BaseRepository):
         ledger_id: int = None,
         require_editable: bool = False,
     ):
+        """在校验未过账与期间未结账后更新凭证主表及全部借贷分录。"""
         normalized_entries = None
         total_debit = None
         total_credit = None
@@ -218,6 +223,7 @@ class VoucherRepository(BaseRepository):
             return voucher
 
     async def delete(self, voucher_no: str, ledger_id: int = None, only_draft: bool = False) -> bool:
+        """删除未过账草稿凭证及其关联分录明细。"""
         async with get_write_db() as session:
             stmt = select(Voucher).where(Voucher.voucher_no == voucher_no)
             if ledger_id is not None:
@@ -232,6 +238,7 @@ class VoucherRepository(BaseRepository):
             return False
 
     async def search(self, ledger_id: int, keyword: str = None, **kwargs):
+        """按摘要与凭证号关键词及可选字段等值条件检索记账凭证（按日期倒序最多返回 50 条）。"""
         async with get_db() as session:
             stmt = select(Voucher).where(Voucher.ledger_id == ledger_id)
             if keyword:
@@ -251,6 +258,7 @@ class VoucherRepository(BaseRepository):
     # -- Workflow operations --
 
     async def add_workflow(self, voucher_id: int, ledger_id: int, action: str, to_status: str, from_status: str = None, user_id: int = None, comment: str = ""):
+        """向凭证审批流历史表追加一条审核/驳回/过账轨迹记录。"""
         async with get_db() as session:
             wf = VoucherWorkflow(
                 voucher_id=voucher_id,
@@ -333,6 +341,7 @@ class VoucherRepository(BaseRepository):
             return voucher
 
     async def update_status(self, voucher_no: str, new_status: str, user_id: int = None, action: str = None, comment: str = "", ledger_id: int = None, expected_statuses=None):
+        """以原子条件更新凭证流转状态（草稿/审核/过账/冲销）。"""
         try:
             return await self.transition_status(
                 voucher_no=voucher_no,
@@ -347,6 +356,7 @@ class VoucherRepository(BaseRepository):
             return None
 
     async def get_entries(self, voucher_id: int):
+        """按凭证 ID 查询对应的全部分录明细列表。"""
         async with get_db() as session:
             stmt = select(JournalEntry).where(JournalEntry.voucher_id == voucher_id)
             result = await session.execute(stmt)
@@ -368,6 +378,7 @@ class VoucherTemplateRepository(BaseRepository):
     model = VoucherTemplate
 
     async def get_all(self, ledger_id: int, include_inactive: bool = False):
+        """查询账套配置的常用记账凭证模板列表。"""
         async with get_db() as session:
             stmt = select(VoucherTemplate).where(VoucherTemplate.ledger_id == ledger_id)
             if not include_inactive:
@@ -378,6 +389,7 @@ class VoucherTemplateRepository(BaseRepository):
 
     async def create(self, ledger_id: int, name: str, description: str, entries: list,
                      category: str = "general", is_system: int = 0):
+        """持久化新建常用凭证模板记录。"""
         async with get_db() as session:
             import json as _json
             tpl = VoucherTemplate(
@@ -394,6 +406,7 @@ class VoucherTemplateRepository(BaseRepository):
             return tpl
 
     async def update(self, template_id: int, ledger_id: int, **kwargs):
+        """更新指定常用凭证模板的名称、说明与分录 JSON。"""
         async with get_db() as session:
             stmt = select(VoucherTemplate).where(
                 and_(VoucherTemplate.id == template_id, VoucherTemplate.ledger_id == ledger_id)
@@ -412,6 +425,7 @@ class VoucherTemplateRepository(BaseRepository):
             return tpl
 
     async def delete(self, template_id: int, ledger_id: int) -> bool:
+        """删除指定 ID 的常用凭证模板。"""
         async with get_db() as session:
             stmt = select(VoucherTemplate).where(
                 and_(
@@ -451,6 +465,7 @@ class ScheduledVoucherRepository(BaseRepository):
     model = ScheduledVoucher
 
     async def get_all(self, ledger_id: int):
+        """查询账套配置的全部定时凭证规则列表。"""
         async with get_db() as session:
             stmt = select(ScheduledVoucher).where(
                 and_(ScheduledVoucher.ledger_id == ledger_id, ScheduledVoucher.is_active == 1)
@@ -460,6 +475,7 @@ class ScheduledVoucherRepository(BaseRepository):
 
     async def create(self, ledger_id: int, name: str, cron_expression: str,
                      template_id: int = None, next_run_at: str = None):
+        """持久化新建一条定时自动记账凭证规则。"""
         async with get_db() as session:
             sv = ScheduledVoucher(
                 ledger_id=ledger_id,
@@ -478,6 +494,7 @@ class InvoiceVoucherRepository(BaseRepository):
     """发票-凭证关联"""
 
     async def link(self, invoice_id: int, voucher_id: int, ledger_id: int):
+        """写入发票与记账凭证的关联映射记录。"""
         async with get_db() as session:
             link = InvoiceVoucher(
                 invoice_id=invoice_id,
@@ -489,6 +506,7 @@ class InvoiceVoucherRepository(BaseRepository):
             return link
 
     async def get_vouchers(self, invoice_id: int):
+        """查询指定发票关联的全部记账凭证摘要列表。"""
         async with get_db() as session:
             from app.models.voucher import Voucher
             stmt = select(Voucher).join(

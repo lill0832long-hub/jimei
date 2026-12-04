@@ -11,6 +11,7 @@ _payroll_repo = PayrollRepository()
 class PayrollService:
     @staticmethod
     def _validate_period(period: str) -> str:
+        """校验工资期间格式必须为合法的 6 位 YYYYMM 字符串。"""
         value = str(period or "").strip()
         if not re.fullmatch(r"\d{6}", value) or not 1 <= int(value[-2:]) <= 12:
             raise ValueError("工资期间必须使用 YYYYMM 格式")
@@ -18,10 +19,12 @@ class PayrollService:
 
     @staticmethod
     def get_employees(ledger_id, active_only=True):
+        """查询指定账套的员工档案列表（支持仅返回在职员工）。"""
         return to_dict(run_async(_payroll_repo.get_employees(ledger_id, active_only=active_only)))
 
     @staticmethod
     def create_employee(ledger_id, employee_no, name, department="未分配部门"):
+        """在账套内新建员工档案并校验工号与姓名必填。"""
         employee_no = str(employee_no or "").strip()
         name = str(name or "").strip()
         if not employee_no or not name:
@@ -43,6 +46,7 @@ class PayrollService:
         employer_contributions=0,
         individual_income_tax=0,
     ):
+        """保存或更新员工单月应发工资、扣款、社保与个税记录。"""
         period = PayrollService._validate_period(period)
         gross_salary = int(gross_salary or 0)
         employee_deductions = int(employee_deductions or 0)
@@ -74,6 +78,7 @@ class PayrollService:
 
     @staticmethod
     def get_department_summary(ledger_id, start_period, end_period):
+        """按期间区间汇总各部门人工成本与薪资构成统计。"""
         start_period = PayrollService._validate_period(start_period)
         end_period = PayrollService._validate_period(end_period)
         if start_period > end_period:
@@ -86,4 +91,5 @@ class PayrollService:
 
     @staticmethod
     def get_periods(ledger_id):
+        """查询指定账套下已录入工资记录的全部会计期间列表。"""
         return run_async(_payroll_repo.get_periods(ledger_id))

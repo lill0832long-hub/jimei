@@ -258,6 +258,166 @@ class AlembicVersionedMigrationTests(unittest.TestCase):
         for tbl in ("revoked_tokens", "api_idempotency_records", "portal_tickets", "counterparties"):
             self.assertIn(f"CREATE TABLE {tbl}", ddl)
 
+    def test_06_balance_sheet_income_export_and_self_hosted_fonts(self):
+        """回归验证资产负债表/利润表导出期初期末准确、同名科目同比不串值、无 Calibri 默认样式、旧 PDF 隔离真值导出与自托管字体"""
+        import zipfile
+        import openpyxl
+        from pypdf import PdfReader
+        from unittest.mock import patch as _patch
+        import database.connection as db_conn
+        from app.components.state import state
+        from app.pages.reports_export import (
+            _export_balance_sheet,
+            _export_balance_sheet_pdf,
+            _export_income_statement,
+        )
+        from app.services import LedgerService, ReportService, VoucherService
+        from tests.test_cross_form_burnin import IsolatedBurnInTestCase
+
+        # 1) 校验 app.py 已移除 Google Fonts 外链且随仓保留 3 份上游开源字体授权文本
+        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root_dir, "app.py"), encoding="utf-8") as _fh:
+            app_py_src = _fh.read()
+        self.assertNotIn("fonts.googleapis.com", app_py_src)
+        self.assertIn("/static/fonts/fonts.css", app_py_src)
+        for lic in ("OFL-Inter.txt", "OFL-JetBrainsMono.txt", "IPA_Font_License_v1.0-LXGWNeoXiHei.txt"):
+            lic_path = os.path.join(root_dir, "app", "static", "fonts", "licenses", lic)
+            self.assertTrue(os.path.isfile(lic_path) and os.path.getsize(lic_path) > 500, f"missing {lic}")
+
+        # 2) 构造隔离账套：期初现金 ¥12,345.00，本期收入现金 ¥5,000.00 -> 期末 ¥17,345.00（期初 != 期末，严防静默导出 0）
+        iso = IsolatedBurnInTestCase()
+        iso.setUp()
+        burnin_db = os.path.join(iso._tmp_dir.name, "burnin.db")
+        try:
+            lid = iso._bootstrap_ledger("导出精准核验账套")
+            LedgerService.set_opening_balance(lid, "1001", 2026, 5, 12345.00)
+            LedgerService.set_opening_balance(lid, "4001", 2026, 5, 12345.00)
+            VoucherService.create(
+                lid, "2026-05-10", "收到服务费现金",
+                [
+                    {"account_code": "1001", "account_name": "库存现金", "debit": 5000.00, "credit": 0},
+                    {"account_code": "5001", "account_name": "主营业务收入", "debit": 0, "credit": 5000.00},
+                ],
+                status="posted",
+            )
+
+            orig_lid, orig_y, orig_m = state.selected_ledger_id, state.selected_year, state.selected_month
+            state.selected_ledger_id, state.selected_year, state.selected_month = lid, 2026, 5
+            isolated_pool = []
+            try:
+                with tempfile.TemporaryDirectory() as tmp, \
+                     _patch("app.pages.reports_export.show_toast"), \
+                     _patch("app.pages.reports_export.refresh_main"), \
+                     _patch.object(db_conn, "DB_PATH", burnin_db), \
+                     _patch.object(db_conn, "_connection_pool", isolated_pool):
+                    db_conn.clear_query_cache()
+                    bs_xlsx = os.path.join(tmp, "bs.xlsx")
+                    bs_pdf = os.path.join(tmp, "bs.pdf")
+                    inc_xlsx = os.path.join(tmp, "inc.xlsx")
+
+                    self.assertEqual(_export_balance_sheet(filepath=bs_xlsx), bs_xlsx)
+                    self.assertEqual(_export_balance_sheet_pdf(filepath=bs_pdf), bs_pdf)
+                    self.assertEqual(_export_income_statement(filepath=inc_xlsx), inc_xlsx)
+
+                    # 校验 Excel 资产负债表期初=12345.0, 期末=17345.0, 变动=5000.0，且 styles.xml 零 Calibri
+                    wb = openpyxl.load_workbook(bs_xlsx)
+                    rows = list(wb.active.iter_rows(values_only=True))
+                    wb.close()
+                    cash_row = next((r for r in rows if r[1] == "库存现金"), None)
+                    self.assertIsNotNone(cash_row, f"库存现金 row missing in {rows}")
+                    self.assertAlmostEqual(float(cash_row[2]), 12345.00, places=2)
+                    self.assertAlmostEqual(float(cash_row[3]), 17345.00, places=2)
+                    self.assertAlmostEqual(float(cash_row[4]), 5000.00, places=2)
+                    with zipfile.ZipFile(bs_xlsx) as _zf:
+                        styles_xml = _zf.read("xl/styles.xml").decode("utf-8")
+                    self.assertNotIn("Calibri", styles_xml)
+
+                    # 校验 PDF 资产负债表包含真实期初/期末/变动数值且中文可读
+                    pdf_txt = "".join(p.extract_text() or "" for p in PdfReader(bs_pdf).pages)
+                    self.assertIn("12,345.00", pdf_txt)
+                    self.assertIn("17,345.00", pdf_txt)
+                    self.assertIn("5,000.00", pdf_txt)
+                    self.assertIn("库存现金", pdf_txt)
+
+                    # 校验利润表 Excel 真实导出非零本年累计与本月金额（5000.00）且零 Calibri
+                    wb_inc = openpyxl.load_workbook(inc_xlsx)
+                    inc_rows = list(wb_inc.active.iter_rows(values_only=True))
+                    wb_inc.close()
+                    rev_row = next((r for r in inc_rows if "主营业务收入" in str(r[1] or "")), None)
+                    self.assertIsNotNone(rev_row, f"主营业务收入 missing in {inc_rows}")
+                    self.assertAlmostEqual(float(rev_row[3]), 5000.00, places=2)
+                    self.assertAlmostEqual(float(rev_row[4]), 5000.00, places=2)
+                    with zipfile.ZipFile(inc_xlsx) as _zf:
+                        inc_styles_xml = _zf.read("xl/styles.xml").decode("utf-8")
+                    self.assertNotIn("Calibri", inc_styles_xml)
+
+                    # 校验同名不同科目代码（600101 / 600102）利润表同比严格按代码匹配不串值
+                    dup_inc_xlsx = os.path.join(tmp, "inc_dup_yoy.xlsx")
+                    curr_mock = {
+                        "rows": [
+                            {"code": "600101", "name": "同口径服务收入", "type": "rev_item", "ytd": 300.0, "month": 100.0},
+                            {"code": "600102", "name": "同口径服务收入", "type": "rev_item", "ytd": 300.0, "month": 200.0},
+                            {"code": "", "name": "营业收入合计", "type": "rev_total", "ytd": 600.0, "month": 300.0},
+                        ]
+                    }
+                    prev_mock = {
+                        "rows": [
+                            {"code": "600101", "name": "同口径服务收入", "type": "rev_item", "ytd": 111.0, "month": 50.0},
+                            {"code": "600102", "name": "同口径服务收入", "type": "rev_item", "ytd": 222.0, "month": 80.0},
+                            {"code": "", "name": "营业收入合计", "type": "rev_total", "ytd": 333.0, "month": 130.0},
+                        ]
+                    }
+                    with _patch.object(
+                        ReportService,
+                        "get_income_statement",
+                        side_effect=lambda _l, y, _m: curr_mock if y == 2026 else prev_mock,
+                    ):
+                        self.assertEqual(_export_income_statement(filepath=dup_inc_xlsx), dup_inc_xlsx)
+                    wb_dup = openpyxl.load_workbook(dup_inc_xlsx)
+                    dup_rows = list(wb_dup.active.iter_rows(values_only=True))
+                    wb_dup.close()
+                    r601 = next(r for r in dup_rows if str(r[0]) == "600101")
+                    r602 = next(r for r in dup_rows if str(r[0]) == "600102")
+                    rtot = next(r for r in dup_rows if str(r[1]) == "营业收入合计")
+                    self.assertAlmostEqual(float(r601[5]), 111.00, places=2)
+                    self.assertEqual(r601[6], "'+170.3%")
+                    self.assertAlmostEqual(float(r602[5]), 222.00, places=2)
+                    self.assertEqual(r602[6], "'+35.1%")
+                    self.assertAlmostEqual(float(rtot[5]), 333.00, places=2)
+
+                    # 校验 database/report.py 4 个旧 PDF 导出入口全部在隔离库上零 NameError 且真实导出样本数据
+                    from database.report import (
+                        export_account_balances_pdf,
+                        export_balance_sheet_pdf,
+                        export_income_statement_pdf,
+                        export_vouchers_pdf,
+                    )
+                    for fn, name, expected_tokens in (
+                        (export_balance_sheet_pdf, "db_bs.pdf", ("库存现金", "17,345.00")),
+                        (export_income_statement_pdf, "db_inc.pdf", ("主营业务收入", "5,000.00")),
+                        (export_account_balances_pdf, "db_ab.pdf", ("库存现金", "12,345.00", "17,345.00")),
+                        (export_vouchers_pdf, "db_v.pdf", ("收到服务费现金", "5,000.00")),
+                    ):
+                        out_p = os.path.join(tmp, name)
+                        fn(lid, 2026, 5, out_p)
+                        self.assertTrue(os.path.getsize(out_p) > 500, f"{name} too small")
+                        with open(out_p, "rb") as _pf:
+                            self.assertTrue(_pf.read(5) == b"%PDF-")
+                        extracted = "".join(p.extract_text() or "" for p in PdfReader(out_p).pages)
+                        for tok in expected_tokens:
+                            self.assertIn(tok, extracted, f"{name} missing {tok}; got: {extracted[:300]}")
+            finally:
+                for _c in isolated_pool:
+                    try:
+                        _c.close()
+                    except Exception:
+                        pass
+                isolated_pool.clear()
+                db_conn.clear_query_cache()
+                state.selected_ledger_id, state.selected_year, state.selected_month = orig_lid, orig_y, orig_m
+        finally:
+            iso.tearDown()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,10 +24,12 @@ class VoucherService:
 
     @staticmethod
     def count(ledger_id, **filters):
+        """按条件统计指定账套下的记账凭证总条数。"""
         return run_async(_voucher_repo.count(ledger_id, **filters))
 
     @staticmethod
     def _validate_date(date_str):
+        """校验凭证日期必须为合法的 YYYY-MM-DD 格式。"""
         val = str(date_str or "").strip()
         if not val:
             raise ValueError("凭证日期不能为空")
@@ -39,6 +41,7 @@ class VoucherService:
 
     @staticmethod
     def _parse_amount(raw, idx: int, side_label: str) -> float:
+        """解析并校验单条分录借/贷方金额为有限非负数且不超安全上限。"""
         if isinstance(raw, bool):
             raise ValueError(f"第 {idx} 行{side_label}金额无效")
         try:
@@ -57,6 +60,7 @@ class VoucherService:
 
     @staticmethod
     def _validate_entries(entries):
+        """校验凭证分录非空、至少两条、单行不同时有借贷且借贷平衡。"""
         if not entries or len(entries) == 0:
             raise ValueError("凭证明细不能为空")
         if len(entries) < 2:
@@ -212,10 +216,12 @@ class VoucherService:
 
     @staticmethod
     def get_all(ledger_id, year=None, month=None, status=None, limit=100):
+        """按账套、期间与状态分页查询记账凭证列表。"""
         return to_dict(run_async(_voucher_repo.get_all(ledger_id, year=year, month=month, status=status, limit=limit)))
 
     @staticmethod
     def get_detail(ledger_id, voucher_no):
+        """查询单张凭证主表及其全部借贷分录明细字典。"""
         voucher = run_async(_voucher_repo.get_with_entries(ledger_id, voucher_no))
         if not voucher:
             return None
@@ -228,10 +234,12 @@ class VoucherService:
 
     @staticmethod
     def search(ledger_id, **kwargs):
+        """按摘要、凭证号、科目或日期条件检索凭证并返回字典列表。"""
         return to_dict(run_async(_voucher_repo.search(ledger_id, **kwargs)))
 
     @staticmethod
     def search_history(ledger_id, **kwargs):
+        """检索历史凭证记录供 AI 助手与自动补全参考。"""
         return run_async(_voucher_repo.search(ledger_id, **kwargs))
 
     @staticmethod
@@ -248,10 +256,12 @@ class VoucherService:
     # ── 凭证模板 ──
     @staticmethod
     def get_templates(ledger_id, include_inactive=False):
+        """查询指定账套的常用凭证模板列表。"""
         return to_dict(run_async(_template_repo.get_all(ledger_id, include_inactive=include_inactive)))
 
     @staticmethod
     def create_template(ledger_id, name, description="", entries=None, category="general"):
+        """创建新的常用记账凭证模板。"""
         return to_dict(run_async(_template_repo.create(
             ledger_id=ledger_id, name=name, description=description,
             entries=entries or [], category=category,
@@ -259,14 +269,17 @@ class VoucherService:
 
     @staticmethod
     def update_template(template_id, ledger_id=None, **kwargs):
+        """更新指定凭证模板的名称、说明或预置分录。"""
         return to_dict(run_async(_template_repo.update(template_id, ledger_id=ledger_id, **kwargs)))
 
     @staticmethod
     def delete_template(template_id, ledger_id=None):
+        """删除指定的记账凭证模板。"""
         return run_async(_template_repo.delete(template_id, ledger_id=ledger_id))
 
     @staticmethod
     def save_template(ledger_id, name, entries, description="", voucher_type="记"):
+        """保存当前分录结构为可复用的常用凭证模板。"""
         return to_dict(run_async(_template_repo.save(
             ledger_id=ledger_id, name=name, entries=entries,
             description=description, voucher_type=voucher_type,
@@ -275,10 +288,12 @@ class VoucherService:
     # ── 计划凭证 ──
     @staticmethod
     def get_scheduled(ledger_id):
+        """查询指定账套配置的全部定时自动凭证规则。"""
         return to_dict(run_async(_scheduled_repo.get_all(ledger_id)))
 
     @staticmethod
     def add_scheduled(ledger_id, **kwargs):
+        """新增按周期自动生成记账凭证的定时任务规则。"""
         name = str(kwargs.get("name") or "").strip()
         if not name:
             raise ValueError("任务名称不能为空")

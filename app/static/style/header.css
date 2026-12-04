@@ -20,7 +20,7 @@
     overflow: hidden;
     color: var(--header-text-primary) !important;
 }
-/* 顶部极细 2px 瑞银正红建筑标识线（仅左段点睛，渐隐入银灰） */
+/* 顶部极细 2px 瑞士正红建筑标识线（仅左段点睛，渐隐入银灰） */
 .header-bar::before {
     content: '';
     position: absolute;
@@ -74,7 +74,7 @@
     font-family: var(--font-stack) !important;
 }
 
-/* ── 左区：瑞士红徽章 Logo + 微软雅黑标题 + 银灰账套胶囊 ── */
+/* ── 左区：瑞士红徽章 Logo + 标题 + 银灰账套胶囊 ── */
 .header-left {
     display: flex;
     align-items: center;
@@ -98,7 +98,7 @@
     flex-shrink: 0;
 }
 .header-bar .header-title {
-    font-family: "Inter", "Microsoft YaHei", "微软雅黑", sans-serif !important;
+    font-family: var(--font-display) !important;
     font-size: 19px;
     font-weight: 700 !important;
     color: #121721 !important;
@@ -231,7 +231,7 @@
 }
 .header-select .q-field__native,
 .header-select .q-field__native > span {
-    font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", var(--font-stack) !important;
+    font-family: var(--font-stack) !important;
     font-size: 13.5px !important;
     font-weight: 600 !important;
     letter-spacing: 0.03em;
@@ -301,7 +301,7 @@
     letter-spacing: 0.01em;
 }
 .header-period-label {
-    font-family: "Microsoft YaHei", "微软雅黑", "PingFang SC", sans-serif !important;
+    font-family: var(--font-stack) !important;
     font-size: 12.5px !important;
     font-weight: 600 !important;
     color: #64748B !important;
@@ -363,7 +363,7 @@
     50%      { opacity: 0.55; transform: scale(0.86); }
 }
 
-/* 用户头像 — 瑞银正红漆面印章 */
+/* 用户头像 — 瑞士正红漆面印章 */
 .header-avatar {
     width: 32px;
     height: 32px;

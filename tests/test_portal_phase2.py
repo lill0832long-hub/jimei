@@ -110,7 +110,7 @@ class PortalPhase2EndToEndTests(IsolatedBurnInTestCase):
         p_h = self._portal_headers("portal_a", "Client@123")
         self.assertEqual(self.client.get(f"/api/v1/portal/accounts?ledger_id={self.lid1}", headers=p_h).status_code, 403)
         self.assertEqual(self.client.get(f"/api/v1/counterparties?ledger_id={self.lid1}", headers=p_h).status_code, 403)
-        self.assertEqual(self.client.get(f"/api/v3/fa/list?ledger_id={self.lid1}", headers=p_h).status_code, 403)
+        self.assertEqual(self.client.get(f"/api/v1/arap/bills?ledger_id={self.lid1}", headers=p_h).status_code, 403)
 
         # 停用账号后立即无法登录
         r_off = self.client.post(

@@ -80,6 +80,7 @@ class PortalApplicationReviewRequest(BaseModel):
 
 
 def _map_err(exc: Exception) -> HTTPException:
+    """将注册与短信服务层异常统一映射为 HTTP 状态码（含 429 频率受限）。"""
     if isinstance(exc, HTTPException):
         return exc
     if isinstance(exc, (FileNotFoundError, LookupError)):
@@ -95,6 +96,7 @@ def _map_err(exc: Exception) -> HTTPException:
 
 @reg_router.post("/auth/sms/send")
 def api_v1_sms_send(body: SmsSendRequest, request: Request):
+    """公开短信验证码发送接口（含同号 60 秒冷却与 IP 防刷限制）。"""
     try:
         res = SmsService.send_code(body.phone, body.purpose, client_ip=get_client_ip(request))
         return {"success": True, "data": res}
@@ -106,6 +108,7 @@ def api_v1_sms_send(body: SmsSendRequest, request: Request):
 
 @reg_router.post("/auth/register")
 def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
+    """公开 SaaS 企业注册接口：受环境变量开关保护，自动新建隔离账套并登录。"""
     from app.security import is_production_env
     default_allow = "false" if is_production_env() else "true"
     allow_public = os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER", default_allow).strip().lower() in ("1", "true", "yes")
@@ -152,6 +155,7 @@ def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
 
 @reg_router.get("/portal/invites/verify/{code}")
 def api_v1_verify_invite(code: str):
+    """公开核验客户门户邀请码有效性并返回绑定企业与往来客户信息。"""
     try:
         info = RegistrationService.inspect_portal_invite(code)
         return {"success": True, "data": info}
@@ -161,6 +165,7 @@ def api_v1_verify_invite(code: str):
 
 @reg_router.post("/portal/auth/register-invite")
 def api_v1_register_via_invite(body: PortalInviteRegisterRequest, request: Request):
+    """客户凭有效邀请码与短信验证码自助设密注册并直接签发登录态。"""
     try:
         user = RegistrationService.register_via_portal_invite(
             invite_code=body.invite_code,
@@ -210,6 +215,7 @@ def api_v1_register_via_invite(body: PortalInviteRegisterRequest, request: Reque
 
 @reg_router.post("/portal/auth/apply")
 def api_v1_portal_apply(body: PortalApplyRequest):
+    """无邀请码客户提交门户自助开通申请（待对应账套会计审核绑定）。"""
     try:
         req = RegistrationService.submit_portal_application(
             company_name=body.company_name,
@@ -233,6 +239,7 @@ def api_v1_list_invites(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计查询本账套已生成的全部客户门户邀请码列表。"""
     lid = ledger_id if ledger_id is not None else user.get("ledger_id")
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -248,6 +255,7 @@ def api_v1_create_invite(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计生成带过期天数与次数上限的客户门户邀请码。"""
     lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -273,6 +281,7 @@ def api_v1_revoke_invite(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计吊销未过期的客户门户邀请码。"""
     lid = ledger_id if ledger_id is not None else user.get("ledger_id")
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -291,6 +300,7 @@ def api_v1_list_registrations(
     status: Optional[str] = Query(default=None),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计查询本账套收到的客户自主开通申请列表。"""
     lid = ledger_id if ledger_id is not None else user.get("ledger_id")
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -307,6 +317,7 @@ def api_v1_review_registration(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计审核通过或驳回客户自主开通申请。"""
     lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -328,4 +339,5 @@ def api_v1_review_registration(
 
 
 def register_api_registration(app) -> None:
+    """向 FastAPI 应用挂载注册与短信验证码路由组（/api/v1）。"""
     app.include_router(reg_router)

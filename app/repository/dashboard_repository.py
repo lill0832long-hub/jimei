@@ -10,7 +10,7 @@ class DashboardRepository:
     """Read-only queries for dashboard data."""
 
     async def get_dashboard_kpi(self, ledger_id: int, year: int, month: int) -> dict:
-        """Get dashboard KPI data."""
+        """聚合计算仪表盘总资产、现金、营收、净利润及环比 KPI。"""
         async with get_db() as session:
             year_str = str(year)
             month_int = month
@@ -175,7 +175,7 @@ class DashboardRepository:
             }
 
     async def get_monthly_trend(self, ledger_id: int, months: int = 12) -> list:
-        """Get monthly revenue/expense trend for the last N months."""
+        """按月统计最近多期的营业收入、成本费用与净利润趋势。"""
         async with get_db() as session:
             stmt = (
                 select(
@@ -231,7 +231,7 @@ class DashboardRepository:
             return result_list
 
     async def get_expense_breakdown(self, ledger_id: int, year: int, month: int) -> list:
-        """Get expense breakdown by sub-category."""
+        """汇总指定期间各费用科目的金额分布与占比。"""
         async with get_db() as session:
             year_str = str(year)
             month_int = month
@@ -269,10 +269,7 @@ class DashboardRepository:
             return [{"category": r.category or "其他", "amount": r.amount} for r in rows]
 
     async def get_period_compare_income(self, ledger_id: int, periods: list) -> dict:
-        """Multi-period income comparison.
-        periods: [(year, month), ...]
-        Returns: {periods: [...], items: [{name, code, values, changes}], summary: {...}}
-        """
+        """按期间列表批量汇总利润表多期对比数据。"""
         from app.repository.report_repository import ReportRepository
         report_repo = ReportRepository()
         results = []
@@ -344,10 +341,7 @@ class DashboardRepository:
         }
 
     async def get_period_compare_balance(self, ledger_id: int, periods: list) -> dict:
-        """Multi-period balance sheet comparison.
-        periods: [(year, month), ...]
-        Returns: {periods: [...], items: [{name, code, category, values, changes}], summary: {...}}
-        """
+        """按期间列表批量汇总资产负债表多期对比数据。"""
         from app.repository.report_repository import ReportRepository
         report_repo = ReportRepository()
         results = []
@@ -410,6 +404,6 @@ class DashboardRepository:
 
 
 def db_integer():
-    """SQLite INTEGER type for CAST expressions."""
+    """将 SQLite/SQLAlchemy 返回的聚合整数安全转换为 Python int。"""
     from sqlalchemy import Integer
     return Integer

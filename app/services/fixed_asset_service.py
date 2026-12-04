@@ -9,6 +9,7 @@ _MAX_USEFUL_LIFE_MONTHS = 12000  # 1000 年
 
 
 def _validate_cents_amount(raw, field_name: str, allow_zero: bool = False) -> int:
+    """校验以分为单位的固资金额为有限非负整数且不超过安全上限。"""
     if isinstance(raw, bool):
         raise ValueError(f"{field_name}必须是有效数字")
     if isinstance(raw, float) and not math.isfinite(raw):
@@ -31,23 +32,28 @@ class FixedAssetService:
 
     @staticmethod
     def get_all(ledger_id, status=None):
+        """按账套及可选资产状态查询固定资产 ORM 列表。"""
         return run_async(_fa_repo.get_by_ledger(ledger_id, status=status))
 
     @staticmethod
     def get_all_dicts(ledger_id, status=None):
+        """按账套查询固定资产字典列表供前端表格渲染。"""
         return run_async(_fa_repo.get_dicts_by_ledger(ledger_id, status=status))
 
     @staticmethod
     def get_by_id(asset_id):
+        """按主键 ID 查询单条固定资产档案记录。"""
         return run_async(_fa_repo.get_by_id(asset_id))
 
     @staticmethod
     def get_summary(ledger_id, dimension="department"):
+        """按部门或类别等维度汇总固定资产原值、累计折旧与净值。"""
         return run_async(_fa_repo.get_summary(ledger_id, dimension=dimension))
 
     @staticmethod
     def create(ledger_id, asset_code, asset_name, original_value,
                useful_life_months, **kwargs):
+        """校验编码、原值与使用年限后登记新的固定资产卡片。"""
         code = str(asset_code or "").strip()
         name = str(asset_name or "").strip()
         if not code or not name:
@@ -79,6 +85,7 @@ class FixedAssetService:
 
     @staticmethod
     def dispose(asset_id, dispose_type, proceeds=0):
+        """执行固定资产报废或出售处置并校验处置收入合法性。"""
         proceeds_cents = _validate_cents_amount(0 if proceeds is None else proceeds, "处置收入", allow_zero=True)
         return run_async(_fa_repo.dispose(asset_id, dispose_type, proceeds=proceeds_cents))
 

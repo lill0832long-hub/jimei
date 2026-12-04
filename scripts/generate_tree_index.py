@@ -35,7 +35,9 @@ DIR_DESCRIPTIONS = {
     "app/pages": "NiceGUI 业务页面模块（总账、凭证、报表、往来、门户、设置等）",
     "app/repository": "数据访问仓储层（封装 SQL / ORM 查询与事务操作）",
     "app/services": "领域业务服务层（凭证过账、发票、报表、认证、AI、存储等）",
-    "app/static": "静态前端资源（模块化 CSS 样式表、交互脚本、SVG 图标）",
+    "app/static": "静态前端资源（模块化 CSS 样式表、交互脚本、SVG 图标、本地开源字体）",
+    "app/static/fonts": "本地自托管免费可商用字体与样式表（Inter / JetBrains Mono / 霞鹜新晰黑 Plus）",
+    "app/static/fonts/licenses": "随仓保留的上游开源字体正式授权协议全文（SIL OFL 1.1 / IPA Font License v1.0）",
     "app/static/icons": "自定义矢量 SVG 导航与品牌图标",
     "app/static/style": "模块化 CSS（Tokens / 侧边栏 / 仪表盘 / 凭证 / 报表等）",
     "app/utils": "通用工具模块（安全 JSON 读写、PDF 导出、会计期间工具）",
@@ -85,6 +87,7 @@ FILE_HINTS = {
 
 
 def should_include(path: Path) -> bool:
+    """判断目标路径是否属于 Nivo V2.1 仓库本体文件（过滤缓存与敏感配置）。"""
     rel = path.relative_to(REPO_ROOT)
     for part in rel.parts[:-1]:
         if part in EXCLUDE_DIRS:
@@ -99,6 +102,7 @@ def should_include(path: Path) -> bool:
 
 
 def count_lines(fp: Path) -> int:
+    """统计文本类源码或文档文件的总行数，二进制文件返回 0。"""
     text_exts = {".py", ".js", ".css", ".md", ".html", ".ini", ".txt", ".bat", ".conf", ".json", ".svg", ".example", ""}
     if fp.suffix.lower() not in text_exts and fp.name not in {"Caddyfile", ".gitignore"}:
         return 0
@@ -109,6 +113,7 @@ def count_lines(fp: Path) -> int:
 
 
 def summarize_file(fp: Path) -> str:
+    """提取文件的一句话中文用途摘要（优先预设映射，其次解析模块/标题注释）。"""
     rel = fp.relative_to(REPO_ROOT).as_posix()
     if rel in FILE_HINTS:
         return FILE_HINTS[rel]
@@ -162,6 +167,7 @@ def summarize_file(fp: Path) -> str:
 
 
 def collect_files() -> list[Path]:
+    """递归扫描仓库并收集所有纳入索引的文件路径列表。"""
     files = []
     for root, dirs, filenames in os.walk(REPO_ROOT):
         root_p = Path(root)
@@ -175,6 +181,7 @@ def collect_files() -> list[Path]:
 
 def build_ascii_tree(files: list[Path]) -> str:
     # 构建嵌套字典树
+    """将文件列表构建为带目录说明与行号注释的完整 ASCII 文件树。"""
     root_node: dict = {}
     for fp in files:
         parts = fp.relative_to(REPO_ROOT).parts
@@ -218,6 +225,7 @@ def build_ascii_tree(files: list[Path]) -> str:
 
 
 def fmt_size(n: int) -> str:
+    """将字节数格式化为易读的 B / KB / MB 体积字符串。"""
     if n >= 1024 * 1024:
         return f"{n / (1024 * 1024):.2f} MB"
     if n >= 1024:
@@ -226,6 +234,7 @@ def fmt_size(n: int) -> str:
 
 
 def generate() -> str:
+    """聚合仓库统计信息、架构图与目录树，生成完整的 TREE_INDEX.md 内容。"""
     files = collect_files()
     # 按顶层与二级目录统计
     top_stats: dict[str, list[int]] = {}
@@ -280,9 +289,29 @@ def generate() -> str:
 
     ascii_tree = build_ascii_tree(files)
 
+    # 动态计算架构图节点文件数，避免硬编码计数漂移
+    app_cnt = top_stats.get("app", [0])[0]
+    db_cnt = top_stats.get("database", [0])[0]
+    tests_cnt = top_stats.get("tests", [0])[0]
+    docs_cnt = top_stats.get("docs", [0])[0]
+    pages_cnt = sub_stats.get("app/pages", [0])[0]
+    comp_cnt = sub_stats.get("app/components", [0])[0]
+    svc_cnt = sub_stats.get("app/services", [0])[0]
+    repo_cnt = sub_stats.get("app/repository", [0])[0]
+    models_cnt = sub_stats.get("app/models", [0])[0]
+    audit_main_cnt = sum(
+        1 for f in files
+        if f.relative_to(REPO_ROOT).parts[:2] == ("docs", "audit-reports")
+        and len(f.relative_to(REPO_ROOT).parts) == 3
+    )
+    evid_cnt = sum(
+        1 for f in files
+        if f.relative_to(REPO_ROOT).parts[:3] == ("docs", "audit-reports", "codex_evidence")
+    )
+
     md = f"""---
 title: Nivo V2.1 仓库全景树图索引
-version: V2.1 (Codex R6 VERDICT PASS WITH NOTES)
+version: V2.1 (Pre-Launch R3 Three-Party Engineering Sign-Off)
 repo: E:\\ClaudeCode\\my-project
 updated: {now_str}
 tags: [nivo, tree-index, architecture, catalog]
@@ -292,7 +321,7 @@ tags: [nivo, tree-index, architecture, catalog]
 
 > **统一仓库路径**：`E:\\ClaudeCode\\my-project`（远端 `origin`: `git@github.com:lill0832long-hub/jimei.git`）  
 > **同步快照**：共收录 **{len(files)} 个**仓库文件 · **{total_lines:,} 行**源码/文档 · **{fmt_size(total_bytes)}**（自动生成于 `{now_str}`，可执行 `python scripts/generate_tree_index.py` 一键刷新）  
-> **质量基线**：Codex Round 6 独立签认 `VERDICT: PASS WITH NOTES`（0 P0 / 0 P1 / 0 P2 · `118/118` unittest + `5/5` JSON + `33/33` 跨解析器上传矩阵 · SQLite `23/23` 复合索引全就绪）
+> **质量基线**：Codex Round 6 + 上线前 6 项三方联合终审（Antigravity + Codex R3 + OpenCode R3）工程侧一致签认 `PASS / PASS WITH NOTES`（0 P0 / 0 P1 · `162/162` 回归全绿 · 全站自托管开源字体零外链 · SQLite `23/23` 复合索引全就绪）
 
 ---
 
@@ -303,20 +332,20 @@ flowchart TD
     ROOT["Nivo V2.1 统一仓库 (E:/ClaudeCode/my-project)"]
 
     ROOT --> ENTRY["入口与配置: app.py · alembic.ini · start.bat"]
-    ROOT --> APP["核心应用 app/ (156 文件)"]
-    ROOT --> DB["底层账务引擎 database/ (21 文件)"]
+    ROOT --> APP["核心应用 app/ ({app_cnt} 文件)"]
+    ROOT --> DB["底层账务引擎 database/ ({db_cnt} 文件)"]
     ROOT --> MIG["数据库迁移 migrations/ (0001~0003)"]
-    ROOT --> TESTS["自动化测试 tests/ (20 套件)"]
-    ROOT --> DOCS["设计文档与审计证据 docs/ (25 份)"]
+    ROOT --> TESTS["自动化测试 tests/ ({tests_cnt} 套件)"]
+    ROOT --> DOCS["设计文档与审计证据 docs/ ({docs_cnt} 份)"]
     ROOT --> OPS["部署与运维 deploy/ · scripts/"]
 
-    APP --> PAGES["页面层 app/pages/ (41 页面)"]
-    APP --> COMP["组件层 app/components/ (4 模块)"]
-    APP --> STATIC["静态资源 app/static/ (CSS/JS/SVG)"]
+    APP --> PAGES["页面层 app/pages/ ({pages_cnt} 页面)"]
+    APP --> COMP["组件层 app/components/ ({comp_cnt} 模块)"]
+    APP --> STATIC["静态资源 app/static/ (CSS/JS/SVG/自托管字体)"]
     APP --> API["API 与安全层: routes · api_v1 · api_portal · api_registration · security"]
-    APP --> SVC["业务服务层 app/services/ (24 服务)"]
-    APP --> REPO["仓储层 app/repository/ (20 仓储)"]
-    APP --> MODELS["数据模型层 app/models/ (34 模型)"]
+    APP --> SVC["业务服务层 app/services/ ({svc_cnt} 服务)"]
+    APP --> REPO["仓储层 app/repository/ ({repo_cnt} 仓储)"]
+    APP --> MODELS["数据模型层 app/models/ ({models_cnt} 模型)"]
 
     PAGES --> API
     API --> SVC
@@ -328,8 +357,8 @@ flowchart TD
     MIG --> SQLITE
 
     DOCS --> DESIGN["设计蓝图 docs/design/ & UI设计方案"]
-    DOCS --> AUDIT["审计报告 docs/audit-reports/ (6 主报告)"]
-    AUDIT --> EVID["原始证据 codex_evidence/ (R1~R6 · 16 份)"]
+    DOCS --> AUDIT["审计报告 docs/audit-reports/ ({audit_main_cnt} 主报告)"]
+    AUDIT --> EVID["原始证据 codex_evidence/ (R1~R6 · {evid_cnt} 份)"]
 ```
 
 ### 核心请求与安全数据流图

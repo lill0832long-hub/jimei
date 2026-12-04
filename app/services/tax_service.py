@@ -10,10 +10,12 @@ class TaxService:
 
     @staticmethod
     def get_config(ledger_id):
+        """获取指定账套的纳税人类型与默认增值税率配置。"""
         return to_dict(run_async(_tax_repo.get_config(ledger_id)))
 
     @staticmethod
     def set_config(ledger_id, taxpayer_type="general", default_tax_rate=0.13):
+        """保存账套纳税人资质（一般纳税人/小规模）及默认税率。"""
         if taxpayer_type not in ("general", "small", "small_scale"):
             raise ValueError("纳税人类型必须为一般纳税人或小规模纳税人")
         rate = float(default_tax_rate if default_tax_rate is not None else 0.13)
@@ -23,10 +25,12 @@ class TaxService:
 
     @staticmethod
     def get_rates(ledger_id):
+        """获取指定账套已维护的全部税率档次配置列表。"""
         return to_dict(run_async(_tax_repo.get_rates(ledger_id)))
 
     @staticmethod
     def add_rate(ledger_id, rate, name, description="", is_default=0):
+        """为账套新增自定义税率档次并校验税率名称与数值合法性。"""
         clean_name = str(name or "").strip()
         if not clean_name:
             raise ValueError("税率名称不能为空")
@@ -37,8 +41,10 @@ class TaxService:
 
     @staticmethod
     def get_summary(ledger_id, year, month):
+        """汇总指定账套当月的销项税额、进项税额与应交增值税概览。"""
         return run_async(_tax_repo.get_tax_summary(ledger_id, year, month))
 
     @staticmethod
     def get_detail(ledger_id, year, month, tax_type="input"):
+        """查询指定账套当月进项税或销项税的逐笔明细数据。"""
         return run_async(_tax_repo.get_tax_detail(ledger_id, year, month, tax_type=tax_type))

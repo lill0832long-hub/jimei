@@ -31,11 +31,7 @@ class ClassificationRepository(BaseRepository):
 
     @staticmethod
     def parse_bank_csv(file_content, encoding="utf-8"):
-        """Parse bank CSV/TSV file, supporting common bank formats.
-
-        Returns list of transaction dicts with keys: date, summary, amount,
-        direction, counterparty, balance.
-        """
+        """解析上传的银行对账单 CSV 内容为标准化交易字典列表。"""
         text_content = file_content.decode(encoding) if isinstance(file_content, bytes) else file_content
         lines = text_content.strip().split("\n")
         if not lines:
@@ -130,7 +126,7 @@ class ClassificationRepository(BaseRepository):
 
     async def classify_transaction(self, ledger_id: int, summary: str, amount: float,
                                    direction: str, counterparty: str = "") -> dict:
-        """Classify a single transaction using keyword rules and history matching."""
+        """结合历史模式与规则对单笔银行流水执行智能科目分类。"""
         text = f"{summary} {counterparty}"
 
         best_match = None
@@ -175,7 +171,7 @@ class ClassificationRepository(BaseRepository):
         }
 
     async def _match_history(self, ledger_id: int, summary: str) -> dict:
-        """Match transaction to historical account by summary keyword."""
+        """在历史已过账凭证中匹配相似摘要与交易对手的科目记录。"""
         keywords = summary[:10] if len(summary) >= 3 else summary
         async with get_db() as session:
             result = await session.execute(
@@ -197,7 +193,7 @@ class ClassificationRepository(BaseRepository):
             return None
 
     async def _detect_anomaly(self, ledger_id: int, amount: float):
-        """Detect anomalous transactions (amount > 3x average)."""
+        """检测单笔交易金额或频次是否存在异常波动预警。"""
         async with get_db() as session:
             result = await session.execute(
                 text("""
@@ -217,7 +213,7 @@ class ClassificationRepository(BaseRepository):
             return False, ""
 
     async def batch_classify(self, ledger_id: int, transactions: list) -> list:
-        """Classify a batch of transactions. Each txn needs summary, amount, direction."""
+        """批量对多条银行流水执行智能科目分类与异常标注。"""
         results = []
         for txn in transactions:
             classification = await self.classify_transaction(
@@ -231,7 +227,7 @@ class ClassificationRepository(BaseRepository):
         return results
 
     async def get_classification_rules(self, ledger_id: int) -> list:
-        """Get user's historical classification rules (frequent account+summary patterns)."""
+        """获取账套当前生效的交易分类规则列表。"""
         async with get_db() as session:
             result = await session.execute(
                 text("""
@@ -248,7 +244,7 @@ class ClassificationRepository(BaseRepository):
             return [dict(r._mapping) for r in result]
 
     async def save_classified_transactions(self, ledger_id: int, transactions: list) -> list:
-        """Save classified transactions as draft vouchers. Returns list of voucher_nos."""
+        """将人工确认后的分类交易批量写入持久化记录。"""
         from datetime import date
         voucher_nos = []
         async with get_db() as session:

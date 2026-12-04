@@ -11,10 +11,12 @@ from app.services import LedgerService
 
 
 def _get_ledgers():
+    """获取全部账套列表供全局状态代理回退使用。"""
     return LedgerService.get_all()
 
 
 def _get_ledger(ledger_id):
+    """按账套 ID 查询单个账套基础信息。"""
     return LedgerService.get_by_id(ledger_id)
 
 
@@ -60,6 +62,7 @@ class State:
     }
 
     def __init__(self, base=None):
+        """初始化单个客户端会话的状态实例（可选继承默认状态中的账套与期间）。"""
         self.current_page = "dashboard"
         self.selected_ledger_id = base.selected_ledger_id if base else None
         self.selected_year = base.selected_year if base else datetime.now().year
@@ -131,43 +134,53 @@ class State:
 
     @property
     def tabs(self):
+        """读取或设置当前客户端会话已打开的顶部页面标签列表。"""
         if self._tabs is None:
             self._tabs = [{"key": "dashboard", "label": self._tab_labels.get("dashboard", "仪表盘")}]
         return self._tabs
 
     @tabs.setter
     def tabs(self, value):
+        """读取或设置当前客户端会话已打开的顶部页面标签列表。"""
         self._tabs = value
 
     @property
     def active_tab_idx(self):
+        """读取或设置当前激活标签页在标签列表中的索引。"""
         return self._active_tab_idx
 
     @active_tab_idx.setter
     def active_tab_idx(self, value):
+        """读取或设置当前激活标签页在标签列表中的索引。"""
         self._active_tab_idx = value
 
     @property
     def tab_bar_container(self):
+        """读取或设置顶部标签栏 NiceGUI 容器引用。"""
         return self._tab_bar_container
 
     @tab_bar_container.setter
     def tab_bar_container(self, value):
+        """读取或设置顶部标签栏 NiceGUI 容器引用。"""
         self._tab_bar_container = value
 
     @property
     def tab_contents(self):
+        """读取或设置主内容区 NiceGUI 容器引用。"""
         return self._tab_contents
 
     @tab_contents.setter
     def tab_contents(self, value):
+        """读取或设置主内容区 NiceGUI 容器引用。"""
         self._tab_contents = value
 
     def get_tab_label(self, page_key):
+        """根据页面标识 key 返回对应的中文标签标题。"""
         return self._tab_labels.get(page_key, page_key)
 
     @property
     def ledger(self):
+        """解析当前用户有效账套对象（非全局管理员强制锁定其绑定账套）。"""
         user = self.current_user if isinstance(self.current_user, dict) else None
         if user and user.get("role") != "admin":
             bound_lid = user.get("ledger_id")
@@ -190,10 +203,12 @@ class _ClientStateProxy:
     _MAX_CLIENTS = 64
 
     def __init__(self):
+        """初始化按 NiceGUI 客户端 ID 隔离的状态代理容器。"""
         object.__setattr__(self, "_default", State())
         object.__setattr__(self, "_clients", OrderedDict())
 
     def _current(self) -> State:
+        """根据当前 NiceGUI 客户端上下文定位独立的 State 实例（自动回退进程默认态）。"""
         cid = None
         try:
             # 必须直接读取 Slot.get_stack()，避免导入期访问 context.client 触发 NiceGUI script_mode
@@ -226,9 +241,11 @@ class _ClientStateProxy:
         return st
 
     def __getattr__(self, name):
+        """将属性读取透明委托给当前客户端专属的 State 实例。"""
         return getattr(self._current(), name)
 
     def __setattr__(self, name, value):
+        """将属性写入透明委托给当前客户端专属的 State 实例。"""
         setattr(self._current(), name, value)
 
 

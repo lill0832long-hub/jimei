@@ -5,15 +5,12 @@
    ============================================================ */
 
 :root {
-    /* ── 三轨字体架构（圆润幼圆菜单 + 微软雅黑/Inter 标题 + 金融等宽数据） ── */
-    --font-stack:      "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
-                       "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
-    --font-display:    "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-    --font-serif-menu: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", "宋体", serif;
-    --font-round-menu: "YouYuan", "幼圆", "PingFang SC", "DengXian", "Microsoft YaHei", sans-serif;
-    --font-mono:       "JetBrains Mono", "SF Mono", "Consolas", "Monaco", monospace;
+    /* ── 本地自托管免费可商用字体架构（Inter/JetBrains Mono: SIL OFL 1.1；霞鹜新晰黑 Plus: IPA Font License v1.0） ── */
+    --font-stack:      "Inter", "LXGW Neo XiHei Plus", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display:    "Inter", "LXGW Neo XiHei Plus", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono:       "JetBrains Mono", ui-monospace, monospace;
 
-    /* ── 全局色板（瑞银正红 / 深松石绿 / 沉稳琥珀 / 精钢银灰） ── */
+    /* ── 全局色板（瑞士正红 / 深松石绿 / 沉稳琥珀 / 精钢银灰） ── */
     --c-primary:       #C8102E;                   /* 瑞士正红主锚点（端正高贵、零荧光） */
     --c-primary-deep:  #A40B24;                   /* 漆面深正红（实底按钮 / 强焦点） */
     --c-primary-light: rgba(200, 16, 46, 0.075);  /* 极淡朱砂丝雾底 */
@@ -111,7 +108,7 @@
     --header-h:              60px;
     --header-padding-x:      20px;
 
-    /* ── 渐变色（瑞银漆面正红 / 拉丝铂银 / 冷白建筑光雾） ── */
+    /* ── 渐变色（漆面正红 / 拉丝铂银 / 冷白建筑光雾） ── */
     --gradient-primary:  linear-gradient(135deg, #D21232 0%, #A90B24 100%);
     --gradient-success:  linear-gradient(135deg, #0F766E 0%, #14B8A6 100%);
     --gradient-danger:   linear-gradient(135deg, #C8102E 0%, #9E0A22 100%);

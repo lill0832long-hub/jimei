@@ -1,8 +1,8 @@
 """Nivo V2.1 P0-P2 安全漏洞修复与防御回归测试套件
 
 覆盖全部 11 项漏洞与 P2 安全增强：
-1. /api/v1/annotations/* 强制管理员鉴权 + 256KB 体积上限
-2. /api/v3/* 4 处对象级 IDOR（bank reconciliation/reconcile, fa depreciate/dispose）跨账套阻断
+1. /api/v1/annotations/* 与遗留 /api/v3/* 废弃接口已彻底下线（全部返回 404）
+2. 跨账套对象级 IDOR 在标准 /api/v1/* 接口与服务层严格阻断
 3. 移除明文未签名 sess Cookie 回退 + 首页会话实时黑名单/改密/停用校验
 4. 一次性 cookie_exchange 令牌服务端换取 HttpOnly Cookie（防重放、拒绝普通 JWT）
 5. X-Forwarded-For 可信代理白名单 + 纯 username 二级防爆破桶
@@ -57,12 +57,10 @@ class SecurityP0ToP2RegressionTests(IsolatedBurnInTestCase):
         login_rate_limiter.reset_all()
         clear_auth_live_cache()
         self._upload_tmp = tempfile.TemporaryDirectory()
-        self._annot_tmp = tempfile.TemporaryDirectory()
         self._env_patch = patch.dict(
             os.environ,
             {
                 "NIVO_UPLOAD_DIR": self._upload_tmp.name,
-                "ANNOTATIONS_DIR": self._annot_tmp.name,
             },
         )
         self._env_patch.start()
@@ -97,7 +95,6 @@ class SecurityP0ToP2RegressionTests(IsolatedBurnInTestCase):
         finally:
             self._env_patch.stop()
             self._upload_tmp.cleanup()
-            self._annot_tmp.cleanup()
             super().tearDown()
 
     def _login(self, username: str, password: str, portal: bool = False) -> dict:
@@ -110,79 +107,40 @@ class SecurityP0ToP2RegressionTests(IsolatedBurnInTestCase):
         data = self._login(username, password, portal=portal)
         return {"Authorization": f"Bearer {data['access_token']}"}
 
-    def test_01_annotations_require_admin_and_bound_size(self):
-        # 未认证 -> 401
-        self.assertEqual(self.client.get("/api/v1/annotations/test_sec").status_code, 401)
-        self.assertEqual(self.client.post("/api/v1/annotations/test_sec", json={"a": 1}).status_code, 401)
-
-        # 非管理员（会计 / 门户客户）-> 403
-        acc_h = self._headers("sec_acc1", "Acc1@1234")
-        portal_h = self._headers("sec_portal1", "Port@1234", portal=True)
-        self.assertEqual(self.client.get("/api/v1/annotations/test_sec", headers=acc_h).status_code, 403)
-        self.assertEqual(self.client.post("/api/v1/annotations/test_sec", headers=acc_h, json={"a": 1}).status_code, 403)
-        self.assertEqual(self.client.get("/api/v1/annotations/test_sec", headers=portal_h).status_code, 403)
-
-        # 管理员读写 -> 200
+    def test_01_legacy_dev_annotations_route_removed(self):
+        # 开发期页面标注路由已在 V2.1 上线前彻底移除 -> 无论是否携带管理员令牌均返回 404
         adm_h = self._headers("sec_admin", "Admin@1234")
-        r_save = self.client.post(
-            "/api/v1/annotations/test_sec",
-            headers=adm_h,
-            json={"page": "test_sec", "annotations": [{"id": 1, "note": "ok"}]},
+        self.assertEqual(self.client.get("/api/v1/annotations/test_sec").status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/annotations/test_sec", headers=adm_h).status_code, 404)
+        self.assertEqual(
+            self.client.post("/api/v1/annotations/test_sec", headers=adm_h, json={"a": 1}).status_code,
+            404,
         )
-        self.assertEqual(r_save.status_code, 200, r_save.text)
-        r_get = self.client.get("/api/v1/annotations/test_sec", headers=adm_h)
-        self.assertEqual(r_get.status_code, 200)
-        self.assertEqual(r_get.json()["data"]["annotations"][0]["note"], "ok")
 
-        # 超过 256KB -> 413
-        huge = {"blob": "x" * (270 * 1024)}
-        r_huge = self.client.post("/api/v1/annotations/test_sec", headers=adm_h, json=huge)
-        self.assertEqual(r_huge.status_code, 413)
-
-    def test_02_v3_object_level_idor_blocked(self):
-        bank2 = AccountService.create_bank_account(
-            self.lid2, account_no="6222021001122334455", bank_name="账套二银行", opening_balance=100000,
-        )
-        bank2_id = bank2["id"] if isinstance(bank2, dict) else bank2.id
-        fa2 = FixedAssetService.create(
-            self.lid2, "FA-L2-001", "账套二设备", 1200000, 36, purchase_date="2026-01-01",
-        )
-        fa2_id = fa2["id"] if isinstance(fa2, dict) else fa2.id
-
+    def test_02_legacy_v3_routes_removed_and_v1_idor_blocked(self):
+        # 1) 遗留 /api/v3/* 废弃接口已全部清理 -> 一律返回 404
         acc1_h = self._headers("sec_acc1", "Acc1@1234")
         acc2_h = self._headers("sec_acc2", "Acc2@1234")
+        for method, path in (
+            ("GET", f"/api/v3/fa/list?ledger_id={self.lid2}"),
+            ("GET", "/api/v3/bank/1/reconciliation"),
+            ("POST", "/api/v3/bank/1/reconcile"),
+            ("POST", "/api/v3/fa/1/depreciate?year=2026&month=5"),
+            ("POST", "/api/v3/fa/1/dispose?dispose_type=scrap&proceeds=0"),
+        ):
+            r = self.client.request(method, path, headers=acc2_h)
+            self.assertEqual(r.status_code, 404, f"{method} {path} should be 404, got {r.status_code}")
 
-        # 账套一会计试图越权操作账套二的对象 ID -> 全部 403
-        self.assertEqual(
-            self.client.get(f"/api/v3/bank/{bank2_id}/reconciliation", headers=acc1_h).status_code, 403
+        # 2) 标准 /api/v1/* 对象级跨账套 IDOR 阻断（账套一会计无法访问账套二往来对象）
+        cp2 = CounterpartyService.create(
+            self.lid2, code="CP-SEC2", name="账套二客户", role_type="customer", payment_term_days=30,
         )
         self.assertEqual(
-            self.client.post(f"/api/v3/bank/{bank2_id}/reconcile", headers=acc1_h).status_code, 403
-        )
-        self.assertEqual(
-            self.client.post(f"/api/v3/fa/{fa2_id}/depreciate?year=2026&month=5", headers=acc1_h).status_code, 403
-        )
-        self.assertEqual(
-            self.client.post(
-                f"/api/v3/fa/{fa2_id}/dispose?dispose_type=scrap&proceeds=0", headers=acc1_h
-            ).status_code,
+            self.client.get(f"/api/v1/counterparties/{cp2['id']}?ledger_id={self.lid2}", headers=acc1_h).status_code,
             403,
         )
-
-        # 账套二自身会计正常访问 -> 200
         self.assertEqual(
-            self.client.get(f"/api/v3/bank/{bank2_id}/reconciliation", headers=acc2_h).status_code, 200
-        )
-        self.assertEqual(
-            self.client.post(f"/api/v3/bank/{bank2_id}/reconcile", headers=acc2_h).status_code, 200
-        )
-        self.assertEqual(
-            self.client.post(f"/api/v3/fa/{fa2_id}/depreciate?year=2026&month=5", headers=acc2_h).status_code, 200
-        )
-        self.assertEqual(
-            self.client.post(
-                f"/api/v3/fa/{fa2_id}/dispose?dispose_type=scrap&proceeds=0", headers=acc2_h
-            ).status_code,
+            self.client.get(f"/api/v1/counterparties/{cp2['id']}?ledger_id={self.lid2}", headers=acc2_h).status_code,
             200,
         )
 
@@ -403,7 +361,8 @@ class SecurityP0ToP2RegressionTests(IsolatedBurnInTestCase):
             ("app/pages/reports_balance_sheet.py", "_html.escape"),
             ("app/pages/reports_income_statement.py", "_html.escape"),
             ("app/pages/trial_balance.py", "_html.escape"),
-            ("app/pages/journal_form_v2.py", "_v5EscAttr"),
+            ("app/pages/journal_form_v2.py", "html_mod.escape"),
+            ("app/static/script.js", "_escHtmlAttr"),
         ):
             with open(os.path.join(root, rel), "r", encoding="utf-8") as fh:
                 content = fh.read()

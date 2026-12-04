@@ -10,6 +10,7 @@ class TaxRepository(BaseRepository):
     model = TaxConfig
 
     async def get_config(self, ledger_id: int):
+        """查询指定账套的纳税人身份与默认税率配置。"""
         async with get_db() as session:
             stmt = select(TaxConfig).where(
                 and_(TaxConfig.ledger_id == ledger_id, TaxConfig.is_active == 1)
@@ -18,6 +19,7 @@ class TaxRepository(BaseRepository):
             return result.scalar_one_or_none()
 
     async def set_config(self, ledger_id: int, taxpayer_type: str = "general", default_tax_rate: float = 0.13):
+        """保存或更新账套纳税人身份及默认增值税率。"""
         async with get_db() as session:
             stmt = select(TaxConfig).where(
                 and_(TaxConfig.ledger_id == ledger_id, TaxConfig.is_active == 1)
@@ -40,6 +42,7 @@ class TaxRepository(BaseRepository):
             return config
 
     async def get_rates(self, ledger_id: int):
+        """查询指定账套已配置的全部税率档次列表。"""
         async with get_db() as session:
             stmt = select(TaxRate).where(
                 and_(TaxRate.ledger_id == ledger_id, TaxRate.is_active == 1)
@@ -48,6 +51,7 @@ class TaxRepository(BaseRepository):
             return result.scalars().all()
 
     async def add_rate(self, ledger_id: int, rate: float, name: str, description: str = "", is_default: int = 0):
+        """为账套新增一条自定义税率配置记录。"""
         async with get_db() as session:
             tr = TaxRate(
                 ledger_id=ledger_id, rate=rate, name=name,
@@ -59,10 +63,7 @@ class TaxRepository(BaseRepository):
             return tr
 
     async def get_tax_summary(self, ledger_id: int, year: int, month: int) -> dict:
-        """Get VAT summary (input tax / output tax) for a given period.
-
-        Supports both explicit tax_type/tax_amount fields and standard 222101/222102 VAT entries.
-        """
+        """汇总指定账套当月的销项税额、进项税额与应交税额。"""
         from sqlalchemy import case, or_
         async with get_db() as session:
             input_cond = or_(
@@ -132,7 +133,7 @@ class TaxRepository(BaseRepository):
             }
 
     async def get_tax_detail(self, ledger_id: int, year: int, month: int, tax_type: str = "input") -> list:
-        """Get detailed tax entries (input or output) for a given period."""
+        """查询指定账套当月进项或销项税额的逐笔明细。"""
         from sqlalchemy import case, or_
         async with get_db() as session:
             if tax_type == "input":

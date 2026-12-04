@@ -17,6 +17,7 @@ _stop_event = threading.Event()
 
 
 def _auto_backup_worker():
+    """后台定时备份工作线程：按周期遍历全部账套并导出 JSON 快照。"""
     import time
     logger = logging.getLogger("auto_backup")
     logger.setLevel(logging.INFO)
@@ -51,6 +52,7 @@ def _auto_backup_worker():
 
 
 def start_auto_backup():
+    """启动后台定时自动备份守护线程并返回线程句柄。"""
     _stop_event.clear()
     t = threading.Thread(target=_auto_backup_worker, daemon=True, name="auto-backup")
     t.start()
@@ -58,4 +60,5 @@ def start_auto_backup():
 
 
 def stop_auto_backup():
+    """通知后台自动备份线程安全停止。"""
     _stop_event.set()

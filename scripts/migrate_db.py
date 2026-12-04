@@ -22,6 +22,7 @@ VERSIONS_DIR = os.path.join(ROOT, "migrations", "versions")
 
 
 def _sync_url(db_path: Optional[str] = None, database_url: Optional[str] = None) -> str:
+    """将异步数据库 URL 或本地文件路径标准化为 SQLAlchemy 同步连接串。"""
     if db_path:
         return "sqlite:///" + str(db_path).replace("\\", "/")
     if database_url:
@@ -36,6 +37,7 @@ def _sync_url(db_path: Optional[str] = None, database_url: Optional[str] = None)
 
 
 def load_migration_modules() -> list:
+    """按文件名顺序扫描并动态加载 migrations/versions 下的迁移脚本模块。"""
     if not os.path.isdir(VERSIONS_DIR):
         return []
     files = sorted(f for f in os.listdir(VERSIONS_DIR) if f.endswith(".py") and not f.startswith("__"))
@@ -50,12 +52,14 @@ def load_migration_modules() -> list:
 
 
 def _ensure_version_table(conn) -> None:
+    """确保 alembic_version 版本记录表存在（幂等建表）。"""
     conn.execute(
         text("CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(64) NOT NULL PRIMARY KEY)")
     )
 
 
 def get_current_revision(db_path: Optional[str] = None, database_url: Optional[str] = None) -> Optional[str]:
+    """查询当前数据库已应用的最新迁移版本号。"""
     eng = create_engine(_sync_url(db_path, database_url), future=True)
     try:
         with eng.begin() as conn:
@@ -67,6 +71,7 @@ def get_current_revision(db_path: Optional[str] = None, database_url: Optional[s
 
 
 def run_upgrade(db_path: Optional[str] = None, database_url: Optional[str] = None) -> dict:
+    """按版本顺序执行所有未应用的数据库迁移脚本并更新 alembic_version。"""
     mods = load_migration_modules()
     eng = create_engine(_sync_url(db_path, database_url), future=True)
     applied = []
@@ -99,6 +104,7 @@ def run_upgrade(db_path: Optional[str] = None, database_url: Optional[str] = Non
 
 
 def run_downgrade(db_path: Optional[str] = None, database_url: Optional[str] = None) -> dict:
+    """回滚当前最新版本的数据库迁移脚本并恢复上一版本号。"""
     mods = load_migration_modules()
     eng = create_engine(_sync_url(db_path, database_url), future=True)
     try:

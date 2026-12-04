@@ -20,6 +20,7 @@ class AccountService:
     # ── 科目 ──
     @staticmethod
     def get_all(ledger_id=None, active_only=True):
+        """获取会计科目全量列表（默认仅返回启用状态科目）。"""
         return to_dict(run_async(_account_repo.get_all(active_only=active_only)))
 
     @staticmethod
@@ -82,10 +83,12 @@ class AccountService:
 
     @staticmethod
     def search(keyword, limit=10):
+        """按科目编码或名称关键词模糊检索会计科目。"""
         return to_dict(run_async(_account_repo.search(keyword, limit=limit)))
 
     @staticmethod
     def get_defaults(system_type=None):
+        """获取内置标准企业/小企业会计准则默认科目列表。"""
         if system_type is not None:
             from database.account import get_default_accounts
             return get_default_accounts(system_type)
@@ -93,14 +96,17 @@ class AccountService:
 
     @staticmethod
     def import_from_template(ledger_id, template_name):
+        """按指定会计准则模板批量导入科目体系。"""
         return run_async(_account_repo.import_from_template(ledger_id, template_name))
 
     @staticmethod
     def get_suggestions(ledger_id, account_code):
+        """基于历史凭证统计返回常用配套对方科目智能推荐。"""
         return to_dict(run_async(_account_repo.get_suggestions(ledger_id, account_code)))
 
     @staticmethod
     def get_avg_amount(ledger_id, account_code):
+        """计算指定科目在账套历史凭证中的平均发生金额。"""
         return run_async(_account_repo.get_avg_amount(ledger_id, account_code))
 
     @staticmethod
@@ -116,18 +122,22 @@ class AccountService:
     # ── 银行账号 ──
     @staticmethod
     def create_bank_account(ledger_id, **kwargs):
+        """在指定账套下新增银行资金账户及期初余额。"""
         return to_dict(run_async(_bank_repo.create(ledger_id=ledger_id, **kwargs)))
 
     @staticmethod
     def get_bank_accounts(ledger_id):
+        """查询指定账套下维护的全部银行账户列表。"""
         return to_dict(run_async(_bank_repo.get_by_ledger(ledger_id)))
 
     @staticmethod
     def get_bank_account(bank_id):
+        """按主键 ID 查询单个银行账户详情。"""
         return to_dict(run_async(_bank_repo.get_by_id(int(bank_id))))
 
     @staticmethod
     def get_cash_report(ledger_id, start_date=None, end_date=None):
+        """汇总指定账套及日期区间内的现金与银行资金收支日报。"""
         return run_async(_bank_repo.get_cash_report(
             ledger_id,
             start_date=start_date,
@@ -136,23 +146,28 @@ class AccountService:
 
     @staticmethod
     def update_bank_account(account_id, **kwargs):
+        """更新指定银行账户的开户行、账号或余额信息。"""
         return to_dict(run_async(_bank_repo.update(account_id, **kwargs)))
 
     @staticmethod
     def delete_bank_account(account_id):
+        """删除指定的银行账户记录。"""
         return to_dict(run_async(_bank_repo.delete(account_id)))
 
     # ── 银行对账 ──
     @staticmethod
     def get_bank_reconciliation(ledger_id, account_id, year=None, month=None):
+        """查询指定银行账户的银行存款余额调节表及未达账项。"""
         return run_async(_bank_repo.get_reconciliation(account_id, year=year, month=month))
 
     @staticmethod
     def get_bank_statements(ledger_id, account_id):
+        """查询指定银行账户导入的全部银行流水明细。"""
         return to_dict(run_async(_bank_repo.get_statements(account_id)))
 
     @staticmethod
     def get_unmatched(ledger_id, account_id):
+        """查询指定银行账户尚未与记账凭证勾稽的未对账流水。"""
         return to_dict(run_async(_bank_repo.get_unmatched_statements(account_id)))
 
     @staticmethod
@@ -165,14 +180,17 @@ class AccountService:
 
     @staticmethod
     def auto_match(ledger_id, account_id):
+        """按金额与日期规则自动匹配银行流水与系统记账凭证。"""
         return run_async(_bank_repo.auto_match(account_id))
 
     @staticmethod
     def match_statement(ledger_id, statement_id, voucher_no=None):
+        """手动将单条银行流水与指定记账凭证标记为已勾稽。"""
         return to_dict(run_async(_bank_repo.match_statement(statement_id, voucher_no=voucher_no)))
 
     @staticmethod
     def unmatch_statement(ledger_id, statement_id):
+        """取消单条银行流水的已对账勾稽状态。"""
         return to_dict(run_async(_bank_repo.unmatch_statement(statement_id)))
 
     @staticmethod
@@ -183,6 +201,7 @@ class AccountService:
     # ── 辅助核算 ──
     @staticmethod
     def create_auxiliary(ledger_id, name, category=None, code=None, aux_type=None):
+        """在指定账套下新增辅助核算档案（客户/供应商/部门/员工/项目）。"""
         real_type = aux_type or category
         if not name or not str(name).strip():
             raise ValueError("辅助核算名称不能为空")
@@ -196,14 +215,17 @@ class AccountService:
 
     @staticmethod
     def get_auxiliaries(ledger_id, category=None):
+        """按账套及可选分类查询辅助核算档案列表。"""
         return to_dict(run_async(_aux_repo.get_by_ledger(ledger_id, aux_type=category)))
 
     @staticmethod
     def update_auxiliary(aux_id, **kwargs):
+        """更新指定辅助核算档案的名称、编码或分类属性。"""
         return to_dict(run_async(_aux_repo.update(aux_id, **kwargs)))
 
     @staticmethod
     def delete_auxiliary(aux_id):
+        """删除指定的辅助核算档案记录。"""
         return to_dict(run_async(_aux_repo.delete(aux_id)))
 
     @staticmethod

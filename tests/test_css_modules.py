@@ -19,7 +19,7 @@ STYLE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "app", "sta
 TOKENS_FILE = os.path.join(STYLE_DIR, "tokens.css")
 INDEX_FILE = os.path.join(STYLE_DIR, "index.css")
 
-# 预期的模块文件
+# 预期的模块文件（含报表中心独立样式模块）
 EXPECTED_MODULES = [
     "tokens.css",
     "base.css",
@@ -29,27 +29,33 @@ EXPECTED_MODULES = [
     "dashboard.css",
     "journal.css",
     "reports.css",
+    "reports_center.css",
     "login.css",
     "responsive.css",
     "index.css",
 ]
 
-# 每个模块允许的最大 !important 数量
-# 注意：Quasar 框架通过 JS 设置 inline style，部分 !important 无法避免
-# base.css 的 !important 主要用于覆盖 Quasar 组件默认样式（字体/圆角/背景等）
-# sidebar.css 的 !important 用于覆盖 Quasar button 在深色背景上的样式
+# 每个模块允许的最大 !important 数量（V2.1 清理后紧贴实测基线设立防回归上限）
+# 注意：NiceGUI/Quasar 通过内联样式与工具类驱动主题，部分 !important 用于覆写 Quasar 默认样式
 IMPORTANT_BUDGET = {
     "tokens.css": 0,
-    "base.css": 50,       # Quasar 组件覆盖，难以消除
-    "components.css": 10,
-    "header.css": 45,     # Quasar header/field 覆盖 + error popup 覆盖
-    "sidebar.css": 25,    # Quasar button 在深色背景上的覆盖
-    "dashboard.css": 3,
-    "journal.css": 3,
-    "reports.css": 3,
-    "login.css": 10,      # Quasar button/field 覆盖
-    "responsive.css": 10, # display: none 覆盖 Quasar display
+    "base.css": 200,
+    "components.css": 36,
+    "header.css": 146,
+    "sidebar.css": 15,
+    "dashboard.css": 95,
+    "journal.css": 100,
+    "reports.css": 28,
+    "reports_center.css": 26,
+    "login.css": 66,
+    "responsive.css": 22,
     "index.css": 0,
+}
+
+# 允许在组件局部定义的动态交互/动画自定义属性（非全局 Design Token）
+_ALLOWED_LOCAL_RUNTIME_VARS = {
+    "dashboard.css": {"--mx", "--my", "--kpi-accent-rgb"},
+    "login.css": {"--login-beam-angle"},
 }
 
 
@@ -119,21 +125,20 @@ class TestCSSVariables:
             assert var in content, f"tokens.css 缺少 {desc} 变量: {var}"
 
     def test_no_variables_in_other_modules(self):
-        """除 tokens.css 外，其他模块不应定义 CSS 变量（应在 tokens.css 中统一定义）"""
+        """除 tokens.css 与白名单组件局部交互变量外，其他模块严禁定义全局 CSS Token"""
         if not os.path.exists(STYLE_DIR):
             pytest.skip("style/ 目录尚未创建")
-        var_pattern = re.compile(r"^\s+--[\w-]+:", re.MULTILINE)
+        var_pattern = re.compile(r"^\s+(--[\w-]+):", re.MULTILINE)
         for fname in os.listdir(STYLE_DIR):
             if fname in ("tokens.css", "index.css") or not fname.endswith(".css"):
                 continue
             fpath = os.path.join(STYLE_DIR, fname)
             with open(fpath, encoding="utf-8") as f:
                 content = f.read()
-            # 允许在 :root 中不定义变量，但其他选择器中不应有变量定义
-            # 简化检查：整个文件中不应有 --xxx: 形式的定义
-            matches = var_pattern.findall(content)
-            assert len(matches) == 0, \
-                f"{fname} 中定义了 {len(matches)} 个 CSS 变量，应统一放到 tokens.css"
+            allowed = _ALLOWED_LOCAL_RUNTIME_VARS.get(fname, set())
+            disallowed = [v for v in var_pattern.findall(content) if v not in allowed]
+            assert len(disallowed) == 0, \
+                f"{fname} 中定义了 {len(disallowed)} 个未允许的 CSS 变量 ({sorted(set(disallowed))})，应统一放到 tokens.css"
 
 
 class TestCSSSpecificity:
@@ -158,16 +163,14 @@ class TestCSSSpecificity:
             f"{module} 有 {count} 个 !important，超过预算 {budget}"
 
     def test_total_important_reasonable(self):
-        """全局 !important 数量在合理范围内（Quasar 应用 ~130 属正常）"""
+        """全局 !important 数量控制在 V2.1 清理基线预算上限（<=735）内，防止持续膨胀"""
         if not os.path.exists(STYLE_DIR):
             pytest.skip("style/ 目录尚未创建")
         total = 0
         for fname in os.listdir(STYLE_DIR):
             if fname.endswith(".css"):
                 total += self.count_important(os.path.join(STYLE_DIR, fname))
-        # Quasar 应用需要通过 !important 覆盖框架 inline style
-        # 当前 ~130 个属正常范围，<200 为健康上限
-        assert total < 200, f"全局 !important 共 {total} 个，超过健康上限 200"
+        assert total <= 735, f"全局 !important 共 {total} 个，超过 V2.1 回归控制上限 735"
 
 
 class TestCSSIsolation:

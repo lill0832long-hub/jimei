@@ -5,6 +5,7 @@ from app.services import LedgerService, VoucherService, AccountService
 
 
 def get_ledgers():
+    """获取全部账套列表供顶部切换器与页面组件调用。"""
     return LedgerService.get_all()
 
 
@@ -84,11 +85,13 @@ def render_guarded_page():
         render_dashboard()
 
 def search_vouchers(keyword, limit=10):
+    """按关键词在当前选中账套中快速检索凭证摘要与凭证号。"""
     if not state.selected_ledger_id:
         return []
     return VoucherService.search(state.selected_ledger_id, keyword=keyword, limit=limit)
 
 def search_accounts_by_kw(keyword, limit=10):
+    """按科目编码或名称关键词模糊检索会计科目。"""
     return AccountService.search(keyword, limit)
 # show_voucher_detail imported locally in open_global_search to avoid circular import
 
@@ -119,12 +122,15 @@ def apply_table_style(table):
     return table
 
 def get_table_classes():
+    """返回统一风格数据表格的公共 CSS 类名。"""
     return "w-full text-sm bordered"
 
 def get_table_header_classes():
+    """返回统一风格表头单元格的公共 CSS 类名。"""
     return "table-header-cell"
 
 def show_toast(message, msg_type="info", duration=4000, icon=None, close_button=False):
+    """在页面顶部弹出统一配色的轻量级操作提示通知。"""
     colors = {
         "success": ("positive", "✓"),
         "error": ("negative", "✗"),
@@ -139,6 +145,7 @@ def show_toast(message, msg_type="info", duration=4000, icon=None, close_button=
     ui.notify(f"{display_icon} {message}", **kwargs)
 
 def show_field_error(input_elem, message):
+    """为指定输入框标记校验错误状态并附带错误悬浮提示。"""
     try:
         input_elem.props("error")
         input_elem.props(f'title="{message}"')
@@ -146,6 +153,7 @@ def show_field_error(input_elem, message):
         pass
 
 def show_page_error(container, title="出错了", message="请稍后重试", retry_fn=None):
+    """在主内容容器中渲染带可选重试按钮的页面级错误占位视图。"""
     container.clear()
     with container:
         with ui.column().classes("items-center justify-center py-12 gap-3"):
@@ -156,6 +164,7 @@ def show_page_error(container, title="出错了", message="请稍后重试", ret
                 ui.button("重试", color="primary", on_click=retry_fn).props("dense")
 
 def show_modal_error(title="错误", message=""):
+    """弹出模态错误提示对话框，展示错误标题与详细说明。"""
     with ui.dialog() as dialog, ui.card():
         ui.label(title).classes("text-lg font-semibold mb-2")
         ui.label(message).classes("text-sm").style("color:var(--c-text-secondary)")
@@ -292,7 +301,7 @@ def render_kpi_cards(kpis):
 
 
 def do_inline_search(search_input):
-    """Inline search — show results in dialog"""
+    """执行顶部快捷搜索框检索并在弹窗中展示匹配的凭证与科目结果。"""
     kw = search_input.value
     if not kw or not kw.strip():
         return
@@ -428,6 +437,7 @@ def open_global_search():
     dialog.open()
 
 def show_loading(text="加载中..."):
+    """弹出全局半透明加载遮罩对话框，防止重复提交。"""
     dlg = getattr(state, "_loading_dialog", None)
     if dlg is not None:
         try:
@@ -442,6 +452,7 @@ def show_loading(text="加载中..."):
     state._loading_dialog = dlg
 
 def hide_loading():
+    """关闭当前打开的全局加载遮罩对话框。"""
     dlg = getattr(state, "_loading_dialog", None)
     if dlg is not None:
         try:
@@ -803,11 +814,6 @@ def render_header():
                                 "poster": "记账员",
                             }.get(_r_code, "操作员")
                             ui.label(role_text).classes("header-role")
-                    ui.button(icon="biotech", color=None, on_click=lambda: ui.run_javascript("window.swarmHud&&window.swarmHud.toggle()")) \
-                        .props("flat dense round").classes("header-icon-btn").props('id=swarmHudToggleBtn').tooltip("Swarm 布局体检 (Ctrl+Shift+D)")
-                    ui.button(icon="edit_note", color=None, on_click=lambda: ui.run_javascript("window._annot&&window._annot.toggle()")) \
-                        .props("flat dense round").classes("header-icon-btn").tooltip("标注页面")
-
                     def _logout():
                         from app.pages.auth import do_logout
                         do_logout()
@@ -887,6 +893,7 @@ _ITEM_SVG_ICONS = {
 
 # ── 瑞士精工单线矢量图标库（currentColor 自适应曜石墨 / 瑞士正红焦点态） ──
 def _svg(paths: str, size: int = 18, stroke: float = 1.8) -> str:
+    """按给定路径与尺寸拼装统一线性风格的内联 SVG 图标字符串。"""
     return (
         f'<svg viewBox="0 0 24 24" width="{size}" height="{size}" fill="none" '
         f'stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" '
@@ -971,6 +978,7 @@ _RESET_SVG = _svg('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3.5 
 
 
 def _get_item_svg(key: str) -> str:
+    """根据二级菜单页面 key 获取对应的侧边栏矢量图标 SVG。"""
     return _ITEM_SVGS.get(key, _svg('<circle cx="12" cy="12" r="3"/>', 14, 1.8))
 
 
@@ -1011,7 +1019,7 @@ def _build_sidebar_content(sidebar_el):
                 with ui.element("div").props(
                     f'data-group="{gkey}" data-group-label="{glabel}" draggable="true"'
                 ).classes(block_cls):
-                    # 一级分组头（含拖拽手柄 + 矢量主图标 + 幼圆标题 + 手风琴旋转箭头）
+                    # 一级分组头（含拖拽手柄 + 矢量主图标 + 分组标题 + 手风琴旋转箭头）
                     header_cls = "sidebar-group-header" + (" sidebar-group-header--expanded" if is_expanded else "")
                     expanded_str = "true" if is_expanded else "false"
                     ui.html(

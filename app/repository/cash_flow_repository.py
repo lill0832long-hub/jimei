@@ -19,7 +19,7 @@ class CashFlowRepository(BaseRepository):
     model = CashFlowCategory
 
     async def get_cash_flow_categories(self, ledger_id: int) -> list:
-        """Get all active cash flow categories for a ledger."""
+        """查询账套维护的现金流量分类目录。"""
         async with get_db() as session:
             stmt = (
                 select(CashFlowCategory)
@@ -38,7 +38,7 @@ class CashFlowRepository(BaseRepository):
     async def add_cash_flow_category(
         self, ledger_id: int, code: str, name: str, category: str, parent_code: str = None
     ):
-        """Add or replace a cash flow category (INSERT OR REPLACE)."""
+        """为账套新增自定义现金流量分类项。"""
         async with get_db() as session:
             # Try to find existing
             stmt = select(CashFlowCategory).where(
@@ -66,7 +66,7 @@ class CashFlowRepository(BaseRepository):
             await session.flush()
 
     async def init_cash_flow_categories(self, ledger_id: int):
-        """Initialize default cash flow categories for a ledger."""
+        """幂等初始化账套标准经营/投资/筹资现金流分类。"""
         default_categories = [
             ("OI01", "销售商品/提供劳务收到的现金", "operating_inflow"),
             ("OI02", "收到的税费返还", "operating_inflow"),
@@ -91,10 +91,7 @@ class CashFlowRepository(BaseRepository):
     async def get_cash_flow_statement(
         self, ledger_id: int, year: int, month: int, method: str = "direct"
     ) -> dict:
-        """Generate cash flow statement.
-
-        method: 'direct' for direct method, 'indirect' for indirect method.
-        """
+        """按直接法或间接法汇总生成现金流量表数据。"""
         async with get_db() as session:
             year_str = str(year)
             month_str = f"{month:02d}"
@@ -408,7 +405,7 @@ class CashFlowRepository(BaseRepository):
             }
 
     async def _infer_cash_flow(self, session, ledger_id: int, year: int, month: int) -> list:
-        """Infer operating/investing/financing cash flows from all cash/bank sub-accounts (1001%/1002%/1012%)."""
+        """根据对方科目编码自动推断资金流向对应的现金流大类。"""
         year_str = str(year)
         month_str = f"{month:02d}"
 
@@ -491,7 +488,7 @@ class CashFlowRepository(BaseRepository):
 
     @staticmethod
     def _category_to_dict(obj) -> dict:
-        """Convert CashFlowCategory ORM object to dict matching old sqlite3 format."""
+        """将现金流分类 ORM 实例序列化为标准字典。"""
         return {
             "id": obj.id,
             "ledger_id": obj.ledger_id,
@@ -504,7 +501,7 @@ class CashFlowRepository(BaseRepository):
         }
 
     async def get_cash_flow_detail(self, ledger_id: int, cf_type: str, year: int, month: int) -> list:
-        """Get detailed journal entries for a specific cash flow type."""
+        """查询指定现金流大类在当期的逐笔资金明细。"""
         async with get_db() as session:
             date_str = f"{year}-{month:02d}"
             stmt = (

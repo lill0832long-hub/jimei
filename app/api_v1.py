@@ -155,6 +155,7 @@ class BillVoidRequest(BaseModel):
 # ── 工具函数 ──
 
 def _resolve_ledger_id(user: dict, query_ledger_id: Optional[int], body_ledger_id: Optional[int] = None) -> int:
+    """解析并校验当前请求的目标账套 ID，强制执行跨账套租户边界守卫。"""
     lid = query_ledger_id if query_ledger_id is not None else body_ledger_id
     if lid is None:
         lid = user.get("ledger_id")
@@ -168,6 +169,7 @@ def _resolve_ledger_id(user: dict, query_ledger_id: Optional[int], body_ledger_i
 
 
 def _map_domain_error(exc: Exception) -> HTTPException:
+    """将业务层领域异常统一映射为标准 FastAPI HTTPException 状态码。"""
     if isinstance(exc, HTTPException):
         return exc
     if isinstance(exc, LookupError) or isinstance(exc, FileNotFoundError):
@@ -187,6 +189,7 @@ router = APIRouter(prefix="/api/v1", tags=["Customer & AR/AP Backend v1"])
 # 1) 认证接口（sync def 由 FastAPI 派发线程池，使 bcrypt 与同步 DB I/O 绝不阻塞事件循环）
 @router.post("/auth/login")
 def api_v1_login(body: LoginRequest, request: Request):
+    """统一密码登录接口：校验防爆破限流、签发 JWT 令牌对与 HttpOnly 会话 Cookie。"""
     uname = body.username.strip()
     ip = get_client_ip(request)
     login_rate_limiter.check_allowed(ip, uname)
@@ -263,6 +266,7 @@ def api_v1_exchange_cookie(body: CookieExchangeRequest, request: Request):
 @router.post("/auth/refresh")
 def api_v1_refresh(body: RefreshRequest):
     # 原子校验并一次性吊销旧 refresh_token（防并发重放与吊销失败时静默签发）
+    """刷新令牌轮换接口：原子消费旧 refresh_token 并签发全新令牌对。"""
     user_payload = consume_refresh_token(body.refresh_token, reason="refresh_rotate")
     new_access = create_access_token(user_payload)
     new_refresh = create_refresh_token(user_payload)
@@ -277,6 +281,7 @@ def api_v1_refresh(body: RefreshRequest):
 
 @router.post("/auth/logout")
 async def api_v1_logout(request: Request):
+    """统一退出登录接口：吊销当前访问/刷新令牌并清除浏览器会话 Cookie。"""
     extra_refresh = None
     try:
         raw_body = await request.body()
@@ -303,6 +308,7 @@ async def api_v1_logout(request: Request):
 
 @router.get("/auth/me")
 def api_v1_me(user: dict = Depends(require_api_user)):
+    """查询当前已登录用户身份声明及其有权访问的账套列表。"""
     if user.get("role") != "admin":
         lid = user.get("ledger_id")
         if lid is None:
@@ -328,6 +334,7 @@ def api_v1_list_counterparties(
     active_only: bool = Query(default=True),
     user: dict = Depends(require_api_user),
 ):
+    """分页查询当前账套下的往来单位（客户/供应商）主档列表。"""
     lid = _resolve_ledger_id(user, ledger_id)
     enforce_permission(user, "view_arap")
     try:
@@ -342,6 +349,7 @@ def api_v1_create_counterparty(
     body: CounterpartyCreate,
     user: dict = Depends(require_api_user),
 ):
+    """新建往来单位主档并同步维护对应辅助核算档案。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
     enforce_permission(user, "manage_counterparty")
     try:
@@ -358,6 +366,7 @@ def api_v1_get_counterparty(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """查询单个往来单位的完整基础信息与信用账期配置。"""
     lid = _resolve_ledger_id(user, ledger_id)
     enforce_permission(user, "view_arap")
     cp = CounterpartyService.get(lid, cp_id)
@@ -373,6 +382,7 @@ def api_v1_update_counterparty(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """更新指定往来单位主档字段并同步刷新辅助核算名称。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
     enforce_permission(user, "manage_counterparty")
     try:
@@ -389,6 +399,7 @@ def api_v1_delete_counterparty(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """软删除无未清账单的往来单位主档记录。"""
     lid = _resolve_ledger_id(user, ledger_id)
     enforce_permission(user, "manage_counterparty")
     try:
@@ -408,6 +419,7 @@ def api_v1_list_bills(
     limit: int = Query(default=200, ge=1, le=1000),
     user: dict = Depends(require_api_user),
 ):
+    """按类型、状态与往来单位筛选查询应收/应付单据列表。"""
     lid = _resolve_ledger_id(user, ledger_id)
     enforce_permission(user, "view_arap")
     try:
@@ -425,6 +437,7 @@ def api_v1_create_bill(
     idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: dict = Depends(require_api_user),
 ):
+    """创建应收/应付单据，支持 Idempotency-Key 幂等防重复提交。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
     enforce_permission(user, "manage_arap")
     scope = f"POST:/api/v1/arap/bills:L{lid}"
@@ -454,6 +467,7 @@ def api_v1_get_bill(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """查询单笔应收/应付单据详情及其关联核销记录。"""
     lid = _resolve_ledger_id(user, ledger_id)
     enforce_permission(user, "view_arap")
     bill = ArApService.get_bill(lid, bill_id)
@@ -470,6 +484,7 @@ def api_v1_confirm_bill(
     idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: dict = Depends(require_api_user),
 ):
+    """确认应收/应付单据并按需自动生成对应记账凭证（支持幂等键）。"""
     req = body or BillConfirmRequest()
     lid = _resolve_ledger_id(user, ledger_id, req.ledger_id)
     enforce_permission(user, "manage_arap")
@@ -506,6 +521,7 @@ def api_v1_settle_bill(
     idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: dict = Depends(require_api_user),
 ):
+    """登记应收收款或应付付款核销并自动过账资金凭证（支持幂等键）。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
     enforce_permission(user, "manage_arap")
     if body.direct_post:
@@ -537,6 +553,7 @@ def api_v1_void_bill(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """作废未核销状态的应收/应付单据。"""
     req = body or BillVoidRequest()
     lid = _resolve_ledger_id(user, ledger_id, req.ledger_id)
     enforce_permission(user, "manage_arap")
@@ -554,6 +571,7 @@ def api_v1_bill_visibility(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """设置单笔应收/应付单据是否对外部客户自助门户展示。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
     enforce_permission(user, "manage_arap")
     try:
@@ -569,6 +587,7 @@ def api_v1_create_invoice(
     idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: dict = Depends(require_api_user),
 ):
+    """通过标准 REST API 登记发票，支持 Idempotency-Key 幂等防重。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
     enforce_permission(user, "manage_invoice")
     scope = f"POST:/api/v1/invoices:L{lid}"
@@ -611,6 +630,7 @@ def api_v1_aging_report(
     as_of_date: Optional[str] = Query(default=None),
     user: dict = Depends(require_api_user),
 ):
+    """获取当前账套应收/应付六档账龄分析与超信用预警报表。"""
     lid = _resolve_ledger_id(user, ledger_id)
     enforce_permission(user, "view_arap")
     try:
@@ -629,6 +649,7 @@ def api_v1_statement(
     end_date: Optional[str] = Query(default=None),
     user: dict = Depends(require_api_user),
 ):
+    """获取指定往来单位在日期区间内的在线对账单汇总与明细。"""
     lid = _resolve_ledger_id(user, ledger_id)
     enforce_permission(user, "view_arap")
     try:

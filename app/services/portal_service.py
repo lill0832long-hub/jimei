@@ -25,6 +25,7 @@ class PortalService:
 
     @staticmethod
     def list_accounts(ledger_id: int) -> list[dict]:
+        """查询指定账套下已开通的全部外部客户门户账号列表。"""
         return run_async(_portal_repo.list_portal_accounts(ledger_id))
 
     @staticmethod
@@ -36,6 +37,7 @@ class PortalService:
         phone: str = "",
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """由内部会计为客户开通外部自助门户账号并绑定往来单位。"""
         if not password or len(str(password)) < 6:
             raise ValueError("初始密码长度不能少于 6 位")
         pwd_hash = AuthService.hash_password(str(password))
@@ -52,6 +54,7 @@ class PortalService:
 
     @staticmethod
     def toggle_account(ledger_id: int, user_id: int, is_active: bool) -> dict:
+        """启用或停用指定外部客户门户账号并实时失效其认证缓存。"""
         res = run_async(_portal_repo.toggle_portal_account(ledger_id, user_id, is_active))
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
@@ -59,6 +62,7 @@ class PortalService:
 
     @staticmethod
     def reset_account_password(ledger_id: int, user_id: int, new_password: str) -> dict:
+        """由会计重置客户门户账号密码并强制吊销其历史登录会话。"""
         if not new_password or len(str(new_password)) < 6:
             raise ValueError("新密码长度不能少于 6 位")
         pwd_hash = AuthService.hash_password(str(new_password))
@@ -69,6 +73,7 @@ class PortalService:
 
     @staticmethod
     def change_own_password(user_id: int, old_password: str, new_password: str) -> dict:
+        """校验旧密码后由客户自助修改本人的门户登录密码。"""
         if not old_password:
             raise ValueError("请输入当前原密码")
         if not new_password or len(str(new_password)) < 6:
@@ -98,6 +103,7 @@ class PortalService:
         uploaded_by: Optional[int] = None,
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """接收并校验客户上传的发票/回单二进制附件后登记票据记录。"""
         stored = StorageService.save_upload(ledger_id, file_name, content)
         return run_async(
             _portal_repo.submit_document(
@@ -124,6 +130,7 @@ class PortalService:
         uploaded_by: Optional[int] = None,
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """仅提交外部已存票据的元数据记录（用于对象存储直传场景）。"""
         return run_async(
             _portal_repo.submit_document(
                 ledger_id=ledger_id,
@@ -146,6 +153,7 @@ class PortalService:
         doc_category: Optional[str] = None,
         limit: int = 200,
     ) -> list[dict]:
+        """按往来单位、审核状态与票据类别分页查询客户上传票据。"""
         return run_async(
             _portal_repo.list_documents(
                 ledger_id,
@@ -158,6 +166,7 @@ class PortalService:
 
     @staticmethod
     def get_document(ledger_id: int, doc_id: int, counterparty_id: Optional[int] = None) -> Optional[dict]:
+        """在账套与往来单位行级隔离下查询单条客户票据详情。"""
         return run_async(_portal_repo.get_document(ledger_id, doc_id, counterparty_id=counterparty_id))
 
     @staticmethod
@@ -169,6 +178,7 @@ class PortalService:
         review_note: str = "",
         linked_voucher_no: Optional[str] = None,
     ) -> dict:
+        """由会计审核客户票据（标记已入账或退回补传并记录审核备注）。"""
         return run_async(
             _portal_repo.review_document(
                 ledger_id=ledger_id,
@@ -189,6 +199,7 @@ class PortalService:
         year: Optional[int] = None,
         month: Optional[int] = None,
     ) -> dict:
+        """汇总客户工作台或企业老板视角的账单、票据与经营简报指标。"""
         today = date.today()
         yr = int(year or today.year)
         mn = int(month or today.month)
@@ -210,6 +221,7 @@ class PortalService:
         bill_type: Optional[str] = None,
         status: Optional[str] = None,
     ) -> list[dict]:
+        """查询对当前客户门户可见的应收/应付账单列表。"""
         return run_async(_portal_repo.list_portal_bills(ledger_id, counterparty_id, bill_type, status))
 
     @staticmethod
@@ -219,6 +231,7 @@ class PortalService:
         user_id: int,
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """由客户在门户中对单笔账单执行在线确认操作。"""
         return run_async(_portal_repo.confirm_portal_bill(ledger_id, bill_id, user_id, counterparty_id))
 
     @staticmethod
@@ -229,6 +242,7 @@ class PortalService:
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
     ) -> dict:
+        """按日期区间生成当前客户专属的往来对账单明细。"""
         stmt = ArApService.get_statement(
             ledger_id, counterparty_id, bill_type=bill_type, start_date=start_date, end_date=end_date
         )
@@ -250,6 +264,7 @@ class PortalService:
         client_comment: str = "",
         create_ticket_on_dispute: bool = True,
     ) -> dict:
+        """提交客户对账单签认或异议反馈（异议时自动创建协同工单）。"""
         return run_async(
             _portal_repo.confirm_statement(
                 ledger_id=ledger_id,
@@ -271,6 +286,7 @@ class PortalService:
         counterparty_id: Optional[int] = None,
         limit: int = 50,
     ) -> list[dict]:
+        """查询账套或指定客户的历史对账签认记录列表。"""
         return run_async(_portal_repo.list_statement_confirmations(ledger_id, counterparty_id, limit))
 
     # ── 工单沟通 ──
@@ -282,6 +298,7 @@ class PortalService:
         status: Optional[str] = None,
         limit: int = 100,
     ) -> list[dict]:
+        """按往来单位与工单状态查询客户与会计协同工单列表。"""
         return run_async(_portal_repo.list_tickets(ledger_id, counterparty_id, status, limit))
 
     @staticmethod
@@ -298,6 +315,7 @@ class PortalService:
         related_bill_id: Optional[int] = None,
         related_document_id: Optional[int] = None,
     ) -> dict:
+        """创建客户咨询、票据或对账异议协同工单并写入首条消息。"""
         return run_async(
             _portal_repo.create_ticket(
                 ledger_id=ledger_id,
@@ -321,6 +339,7 @@ class PortalService:
         counterparty_id: Optional[int] = None,
         viewer_role: Optional[str] = None,
     ) -> Optional[dict]:
+        """查询工单详情及全部往来对话记录并同步清除对应方未读计数。"""
         return run_async(
             _portal_repo.get_ticket_detail(ledger_id, ticket_id, counterparty_id, viewer_role)
         )
@@ -336,6 +355,7 @@ class PortalService:
         counterparty_id: Optional[int] = None,
         attachment_path: Optional[str] = None,
     ) -> dict:
+        """在指定协同工单下发送纯文本回复消息。"""
         return run_async(
             _portal_repo.post_message(
                 ledger_id=ledger_id,
@@ -356,6 +376,7 @@ class PortalService:
         new_status: str,
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """更新协同工单流转状态（待受理/处理中/已解决/已关闭）。"""
         return run_async(
             _portal_repo.update_ticket_status(ledger_id, ticket_id, new_status, counterparty_id)
         )
@@ -372,6 +393,7 @@ class PortalService:
         file_name: Optional[str] = None,
         file_bytes: Optional[bytes] = None,
     ) -> dict:
+        """在协同工单中发送带安全校验附件文件的回复消息。"""
         att_path = None
         clean_body = (body or "").strip()
         if file_bytes is not None and file_name:
@@ -403,6 +425,7 @@ class PortalService:
         message_id: int,
         counterparty_id: Optional[int] = None,
     ) -> Optional[dict]:
+        """按行级隔离权限获取工单单条消息关联的附件元数据与存储路径。"""
         return run_async(_portal_repo.get_message_for_download(ledger_id, message_id, counterparty_id))
 
     # ── 客户传票一键转单（生成凭证 / 转入发票台账并自动回填入账状态） ──
@@ -419,6 +442,7 @@ class PortalService:
         direct_post: bool = False,
         reviewer_id: Optional[int] = None,
     ) -> dict:
+        """由会计将客户上传票据一键转换为记账凭证并自动标记票据已入账。"""
         doc = PortalService.get_document(ledger_id, doc_id)
         if not doc:
             raise FileNotFoundError("客户票据不存在")
@@ -472,6 +496,7 @@ class PortalService:
         auto_voucher: bool = True,
         reviewer_id: Optional[int] = None,
     ) -> dict:
+        """由会计将客户上传票据一键登记为发票档案并自动回写审核状态。"""
         doc = PortalService.get_document(ledger_id, doc_id)
         if not doc:
             raise FileNotFoundError("客户票据不存在")
@@ -540,6 +565,7 @@ class PortalService:
 
     @staticmethod
     def get_accountant_notifications(ledger_id: int) -> dict:
+        """聚合会计顶部通知中心的待审票据、未读工单、注册待审与逾期催收提醒。"""
         snap = run_async(_portal_repo.get_notification_snapshot(ledger_id))
         over_credit_cnt = int(snap.get("over_credit_count") or 0)
 
@@ -625,6 +651,7 @@ class PortalService:
         sender_name: str,
         custom_note: str = "",
     ) -> dict:
+        """针对存在逾期应收款的往来客户一键发送催收通知工单。"""
         cp = CounterpartyService.get(ledger_id, int(counterparty_id))
         if not cp:
             raise FileNotFoundError("往来单位不存在")

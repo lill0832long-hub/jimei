@@ -194,11 +194,8 @@ def index():
         else:
             ui.add_head_html(f'<link rel="stylesheet" href="/static/style/index.css?v={_ts}">')
     # JS 延迟到登录后主界面加载，减少登录页初始 HTML 体积
-    ui.add_head_html(
-        '<link rel="preconnect" href="https://fonts.googleapis.com">'
-        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-        '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">'
-    )
+    # 加载本地同源免费可商用字体表（Inter/JetBrains Mono: SIL OFL 1.1；LXGW Neo XiHei Plus: IPA Font License v1.0），零外部 CDN 依赖
+    ui.add_head_html(f'<link rel="stylesheet" href="/static/fonts/fonts.css?v={_ts}">')
 
     # 仅接受经 HMAC-SHA256 签名且通过实时黑名单/停用/改密校验的会话 Cookie（彻底移除明文未签名 sess 回退）
     import urllib.parse as _urlparse

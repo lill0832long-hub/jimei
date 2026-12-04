@@ -160,6 +160,7 @@ class DunningRequest(BaseModel):
 
 
 def _map_err(exc: Exception) -> HTTPException:
+    """将门户业务层异常统一转换为规范的 HTTPException 响应。"""
     if isinstance(exc, HTTPException):
         return exc
     if isinstance(exc, (FileNotFoundError, LookupError)):
@@ -175,6 +176,7 @@ def _map_err(exc: Exception) -> HTTPException:
 
 @portal_router.post("/auth/login")
 def portal_login(body: PortalLoginRequest, request: Request):
+    """外部客户门户专属登录接口：校验 client_portal 角色、防爆破并签发门户令牌。"""
     uname = body.username.strip()
     ip = get_client_ip(request)
     login_rate_limiter.check_allowed(ip, uname)
@@ -222,6 +224,7 @@ def portal_login(body: PortalLoginRequest, request: Request):
 
 @portal_router.post("/auth/logout")
 async def portal_logout(request: Request):
+    """外部客户门户退出接口：吊销门户访问/刷新令牌并清理门户 Cookie。"""
     extra_refresh = None
     try:
         raw_body = await request.body()
@@ -249,6 +252,7 @@ def portal_change_own_password(
     body: PortalChangePasswordRequest,
     user: dict = Depends(require_portal_user),
 ):
+    """外部客户自助修改本人登录密码（即时失效其他历史会话）。"""
     uid = user.get("id")
     if not uid:
         raise HTTPException(status_code=401, detail="无效登录态")
@@ -269,6 +273,7 @@ def portal_summary(
     month: Optional[int] = Query(default=None, ge=1, le=12),
     user: dict = Depends(require_portal_user),
 ):
+    """获取客户自助工作台或企业老板视角的月度经营与往来概览。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, counterparty_id)
     try:
         data = PortalService.get_summary(lid, counterparty_id=cp_id, year=year, month=month)
@@ -288,6 +293,7 @@ def portal_list_documents(
     limit: int = Query(default=200, ge=1, le=500),
     user: dict = Depends(require_portal_user),
 ):
+    """在行级隔离范围内查询客户上传票据列表及审核状态。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, counterparty_id)
     try:
         items = PortalService.list_documents(
@@ -307,6 +313,7 @@ async def portal_upload_document(
     counterparty_id: Optional[int] = Form(default=None),
     user: dict = Depends(require_portal_user),
 ):
+    """客户上传票据文件接口：流式限流 10MB 与魔数校验后落盘入库。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, counterparty_id)
     try:
         raw = await _read_upload_bounded(file, MAX_FILE_BYTES)
@@ -331,6 +338,7 @@ def portal_download_document(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
 ):
+    """安全下载客户上传票据附件，防路径穿越并附加 RFC 5987 下载头。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, None)
     doc = PortalService.get_document(lid, doc_id, counterparty_id=cp_id)
     if not doc:
@@ -358,6 +366,7 @@ def portal_review_document(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """内部会计审核客户票据接口（标记已入账或退回补传）。"""
     lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -384,6 +393,7 @@ def portal_convert_document(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """内部会计一键将客户票据转换为记账凭证或发票台账记录。"""
     lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -431,6 +441,7 @@ def portal_list_bills(
     status: Optional[str] = Query(default=None),
     user: dict = Depends(require_portal_user),
 ):
+    """查询对当前客户门户可见的应收/应付账单列表。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, counterparty_id)
     try:
         bills = PortalService.list_bills(lid, counterparty_id=cp_id, bill_type=bill_type, status=status)
@@ -445,6 +456,7 @@ def portal_confirm_bill(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
 ):
+    """由客户在门户对单笔账单点击在线确认。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, None)
     try:
         bill = PortalService.confirm_bill(lid, bill_id, user_id=int(user.get("id") or 0), counterparty_id=cp_id)
@@ -462,6 +474,7 @@ def portal_get_statement(
     end_date: Optional[str] = Query(default=None),
     user: dict = Depends(require_portal_user),
 ):
+    """获取当前客户专属往来对账单明细。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, counterparty_id)
     if cp_id is None:
         raise HTTPException(status_code=400, detail="请指定往来单位 counterparty_id")
@@ -478,6 +491,7 @@ def portal_confirm_statement(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
 ):
+    """提交客户对账单在线签认或异议反馈（异议时自动建工单）。"""
     lid, cp_id = enforce_portal_scope(
         user,
         ledger_id if ledger_id is not None else body.ledger_id,
@@ -512,6 +526,7 @@ def portal_list_tickets(
     limit: int = Query(default=100, ge=1, le=500),
     user: dict = Depends(require_portal_user),
 ):
+    """查询当前客户或账套范围内的在线协同工单列表。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, counterparty_id)
     try:
         items = PortalService.list_tickets(lid, counterparty_id=cp_id, status=status, limit=limit)
@@ -526,6 +541,7 @@ def portal_create_ticket(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
 ):
+    """由客户或会计发起新的在线财务协同工单。"""
     lid, cp_id = enforce_portal_scope(
         user,
         ledger_id if ledger_id is not None else body.ledger_id,
@@ -556,6 +572,7 @@ def portal_get_ticket(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
 ):
+    """获取协同工单详情及全部历史对话消息。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, None)
     detail = PortalService.get_ticket_detail(lid, ticket_id, counterparty_id=cp_id, viewer_role=user.get("role"))
     if not detail:
@@ -570,6 +587,7 @@ def portal_post_message(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
 ):
+    """在指定协同工单下发送纯文本回复消息。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id if ledger_id is not None else body.ledger_id, None)
     try:
         msg = PortalService.post_message(
@@ -593,6 +611,7 @@ def portal_update_ticket_status(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
 ):
+    """更新协同工单处理状态（待受理/处理中/已解决/已关闭）。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id if ledger_id is not None else body.ledger_id, None)
     try:
         res = PortalService.update_ticket_status(lid, ticket_id, body.status, counterparty_id=cp_id)
@@ -609,6 +628,7 @@ async def portal_post_message_upload(
     ledger_id: Optional[int] = Form(default=None),
     user: dict = Depends(require_portal_user),
 ):
+    """在协同工单中发送附带文件附件的对话消息（含流式体积校验）。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, None)
     try:
         raw = await _read_upload_bounded(file, MAX_FILE_BYTES) if file is not None else None
@@ -636,6 +656,7 @@ def portal_download_message_attachment(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_portal_user),
 ):
+    """按行级隔离权限安全下载工单对话消息中的附件文件。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, None)
     meta = PortalService.get_message_attachment(lid, message_id, counterparty_id=cp_id)
     if not meta:
@@ -664,6 +685,7 @@ def portal_list_accounts(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计查询当前账套下已开通的全部外部客户门户账号。"""
     lid = ledger_id if ledger_id is not None else user.get("ledger_id")
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -678,6 +700,7 @@ def portal_create_account(
     body: PortalAccountCreate,
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计手动创建外部客户门户账号并绑定指定往来单位。"""
     enforce_ledger_access(user, body.ledger_id, allow_portal=False)
     enforce_permission(user, "manage_counterparty")
     try:
@@ -701,6 +724,7 @@ def portal_toggle_account(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计启用或停用指定外部客户门户账号。"""
     lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -720,6 +744,7 @@ def portal_reset_account_password(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计强制重置指定客户门户账号登录密码。"""
     lid = ledger_id if ledger_id is not None else (body.ledger_id or user.get("ledger_id"))
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -739,6 +764,7 @@ def portal_accountant_notifications(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """获取会计顶部通知中心的待审票据、工单与逾期催收聚合提醒。"""
     lid = ledger_id if ledger_id is not None else user.get("ledger_id")
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
@@ -758,6 +784,7 @@ def portal_send_dunning(
     ledger_id: Optional[int] = Query(default=None, gt=0),
     user: dict = Depends(require_api_user),
 ):
+    """由内部会计向存在逾期应收款的客户发送催收提醒工单。"""
     req = body or DunningRequest()
     lid = ledger_id if ledger_id is not None else (req.ledger_id or user.get("ledger_id"))
     if not lid:

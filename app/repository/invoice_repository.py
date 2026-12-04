@@ -10,7 +10,7 @@ class InvoiceRepository(BaseRepository):
     model = Invoice
 
     async def get_for_ledger(self, ledger_id: int, invoice_id: int):
-        """Return an invoice only when it belongs to the requested ledger."""
+        """在账套隔离条件下按 ID 查询单张发票记录。"""
         async with get_db() as session:
             stmt = select(Invoice).where(
                 Invoice.id == invoice_id,
@@ -26,7 +26,7 @@ class InvoiceRepository(BaseRepository):
         invoice_code: str = None,
         exclude_id: int = None,
     ):
-        """Find duplicate invoice identities inside the same ledger."""
+        """按账套与发票号码（invoice_no）检索重复发票记录，可选排除指定 ID。"""
         async with get_db() as session:
             stmt = select(Invoice).where(
                 Invoice.ledger_id == ledger_id,
@@ -38,7 +38,7 @@ class InvoiceRepository(BaseRepository):
             return result.scalars().all()
 
     async def update_fields(self, ledger_id: int, invoice_id: int, **fields):
-        """Update an invoice while preserving ledger isolation."""
+        """按发票 ID 局部更新核验状态、税额或备注字段。"""
         allowed_fields = {
             "invoice_type",
             "invoice_code",
@@ -74,6 +74,7 @@ class InvoiceRepository(BaseRepository):
             return invoice
 
     async def get_by_ledger(self, ledger_id: int, status: str = None, invoice_type: str = None, limit: int = 100):
+        """按账套、发票类型、核验状态与日期筛选查询发票列表。"""
         async with get_db() as session:
             stmt = select(Invoice).where(Invoice.ledger_id == ledger_id)
             if status:
@@ -85,7 +86,7 @@ class InvoiceRepository(BaseRepository):
             return result.scalars().all()
 
     async def create(self, ledger_id: int, **kwargs):
-        """Create an invoice with a ledger-scoped duplicate guard."""
+        """持久化新建进项或销项发票记录。"""
         async with get_db() as session:
             await session.execute(text("BEGIN IMMEDIATE"))
             duplicate = await session.execute(
@@ -103,7 +104,7 @@ class InvoiceRepository(BaseRepository):
             return invoice
 
     async def link_voucher(self, ledger_id: int, invoice_id: int, voucher_no: str):
-        """Link a same-ledger invoice and voucher, allowing only one voucher per invoice."""
+        """写入发票与记账凭证号的关联记录（一票一凭证约束）。"""
         async with get_db() as session:
             await session.execute(text("BEGIN IMMEDIATE"))
             invoice_result = await session.execute(
@@ -151,7 +152,7 @@ class InvoiceRepository(BaseRepository):
         description: str,
         entries: list,
     ):
-        """Atomically create a draft voucher, link it, and mark the invoice verified."""
+        """在单事务内根据发票自动生成记账凭证并建立关联。"""
         async with get_db() as session:
             await session.execute(text("BEGIN IMMEDIATE"))
             invoice_result = await session.execute(
@@ -225,7 +226,7 @@ class InvoiceRepository(BaseRepository):
             return voucher
 
     async def get_vouchers(self, ledger_id: int, invoice_id: int):
-        """Get same-ledger voucher links for an invoice."""
+        """查询指定发票已关联的全部记账凭证摘要列表。"""
         async with get_db() as session:
             stmt = (
                 select(Voucher, InvoiceVoucher)
@@ -252,7 +253,7 @@ class InvoiceRepository(BaseRepository):
             } for voucher, link in rows]
 
     async def get_summary(self, ledger_id: int, year: int = None, month: int = None):
-        """Get the dashboard-oriented invoice summary in one aggregate query."""
+        """汇总指定账套及期间的进销项发票张数、不含税金额与税额。"""
         async with get_db() as session:
             stmt = select(
                 func.count(Invoice.id).label("total_count"),

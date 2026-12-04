@@ -12,7 +12,7 @@ class BudgetRepository(BaseRepository):
     # ── Budget CRUD ──────────────────────────────────────────────────────
 
     async def get_by_ledger(self, ledger_id: int, year: int = None, month: int = None):
-        """Return budgets for a ledger, optionally filtered by year and month."""
+        """按账套及可选年月查询预算条目列表。"""
         async with get_db() as session:
             stmt = select(Budget).where(Budget.ledger_id == ledger_id)
             if year is not None:
@@ -24,7 +24,7 @@ class BudgetRepository(BaseRepository):
             return result.scalars().all()
 
     async def get_by_account(self, ledger_id: int, account_code: str, year: int):
-        """Return budget rows for a specific account in a given year."""
+        """查询指定账套、科目及期间的单条预算记录。"""
         async with get_db() as session:
             stmt = select(Budget).where(
                 and_(
@@ -46,7 +46,7 @@ class BudgetRepository(BaseRepository):
         amount: float,
         description: str = "",
     ):
-        """Insert or update a budget row (upsert by unique key)."""
+        """创建或更新指定科目与会计期间的预算额度。"""
         from datetime import datetime
 
         async with get_db() as session:
@@ -90,10 +90,7 @@ class BudgetRepository(BaseRepository):
     # ── Budget Execution ────────────────────────────────────────────────
 
     async def get_execution(self, ledger_id: int, year: int, month: int = None) -> list[dict]:
-        """Return budget-vs-actual execution rows for a given period (or full year when month is None).
-
-        Excludes closing vouchers and rolls up child accounts under parent budget codes.
-        """
+        """计算指定期间各科目的预算执行金额与完成率。"""
         async with get_db() as session:
             b_conds = [Budget.ledger_id == ledger_id, Budget.budget_year == year]
             if month is not None:
@@ -150,7 +147,7 @@ class BudgetRepository(BaseRepository):
             return results
 
     async def get_summary(self, ledger_id: int, year: int, month: int = None) -> dict:
-        """Return aggregated budget summary for a period (or full year)."""
+        """汇总指定账套年度或月度的预算总览指标。"""
         execution = await self.get_execution(ledger_id, year, month)
         total_budget = sum(e["budget_amount"] for e in execution)
         total_actual = sum(e["actual_amount"] for e in execution)
@@ -171,11 +168,7 @@ class BudgetRepository(BaseRepository):
         month: int,
         additional_amount: float = 0,
     ) -> dict:
-        """Check whether adding *additional_amount* would exceed the budget.
-
-        Returns a dict with has_budget, budget_amount, actual_amount,
-        projected, exceeded, remaining.
-        """
+        """核查指定科目追加金额后是否超出当期预算上限。"""
         async with get_db() as session:
             # Fetch the budget row
             budget_stmt = select(Budget).where(
@@ -231,7 +224,7 @@ class BudgetRepository(BaseRepository):
         month: int,
         actual_amount: float,
     ):
-        """Insert a BudgetExecution snapshot row."""
+        """记录一条预算实际消耗流水。"""
         from datetime import datetime
 
         async with get_db() as session:
@@ -251,7 +244,7 @@ class BudgetRepository(BaseRepository):
     async def get_execution_history(
         self, ledger_id: int, account_code: str, year: int
     ):
-        """Return BudgetExecution history for an account in a given year."""
+        """查询指定预算条目的历史执行记录。"""
         async with get_db() as session:
             stmt = select(BudgetExecution).where(
                 and_(

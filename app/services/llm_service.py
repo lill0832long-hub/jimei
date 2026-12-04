@@ -38,6 +38,7 @@ _client = None
 
 
 def _get_client():
+    """延迟初始化并缓存 OpenAI 兼容大模型客户端实例。"""
     global _client
     if _client is None:
         if not API_KEY:
@@ -52,6 +53,7 @@ def _get_client():
 
 
 def _build_anthropic_prompt(messages):
+    """将多轮对话消息列表拼接为 Anthropic 旧版文本补全格式提示词。"""
     parts = []
     for msg in messages:
         role = msg.get("role")
@@ -66,6 +68,7 @@ def _build_anthropic_prompt(messages):
 
 
 def _anthropic_request(prompt, temperature=None, max_tokens=None):
+    """向 Anthropic 兼容接口发起同步文本补全 HTTP 请求并返回回答内容。"""
     url = BASE_URL.rstrip("/") + "/complete" if BASE_URL else "https://api.anthropic.com/v1/complete"
     body = {
         "model": MODEL,

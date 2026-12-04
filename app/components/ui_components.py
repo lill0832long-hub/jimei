@@ -196,7 +196,7 @@ def HeroKpiCard(title, value, trend=None, subtitle=None, sparkline_values=None,
         if featured:
             ui.html('<div class="kpi-beam" aria-hidden="true"></div>')
         with ui.card_section().classes("kpi-hero-body"):
-            # 顶行：微软雅黑加粗标签 + 克制涨跌微胶囊
+            # 顶行：加粗标签 + 克制涨跌微胶囊
             with ui.row(wrap=False).classes("w-full items-center justify-between gap-2"):
                 ui.label(title).classes("kpi-hero-label")
                 if trend and t_cls:

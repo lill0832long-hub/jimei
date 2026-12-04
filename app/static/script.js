@@ -11,7 +11,6 @@
  *   6. 一级分组 / 二级子项 / 底部工具项原生拖拽排序（保留 NiceGUI 事件 + 持久化 + 一键重置）
  * - Ctrl+K / ⌘K 全局快捷搜索聚焦
  * - KPI 卡片克制光标径向光斑 + 邻近边框局部提亮 + ≤2.2° 轻微 3D 倾斜
- * - 可选 /swarm-visual 深色工蜂布局体检 HUD（Ctrl+Shift+D）
  * - 手机端底部导航栏与抽屉式侧边栏
  */
 
@@ -1007,13 +1006,6 @@
         }
     });
 
-    // ── 暗色主题 ──
-    window.toggleDarkTheme = function() {
-        var isDark = document.body.getAttribute('data-theme') !== 'dark';
-        document.body.setAttribute('data-theme', isDark ? 'dark' : 'light');
-        _lsSet('theme', isDark ? 'dark' : 'light');
-    };
-
     // ── 手机端导航函数 ──
     window.navigateTo = function(page) {
         document.querySelectorAll('.bottom-nav-item').forEach(function(el) {
@@ -1077,7 +1069,7 @@
         }
     }, { passive: true });
 
-    // ── Ctrl+K / ⌘K 聚焦快捷搜索 + Ctrl+Shift+D 切换 Swarm HUD + Esc 关闭浮层 ──
+    // ── Ctrl+K / ⌘K 聚焦快捷搜索 + Esc 关闭浮层 ──
     document.addEventListener('keydown', function(e) {
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
             var inp = document.querySelector('.header-search-input input');
@@ -1088,118 +1080,14 @@
             }
             return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
-            e.preventDefault();
-            if (window.swarmHud) window.swarmHud.toggle();
-            return;
-        }
         if (e.key === 'Escape') {
             _hideFlyout(true);
             var active = document.activeElement;
             if (active && active.closest && active.closest('.header-search-input')) {
                 active.blur();
-            } else if (window.swarmHud && window.swarmHud.isOpen()) {
-                window.swarmHud.close();
             }
         }
     });
-
-    // ── 可选 /swarm-visual 深色工蜂布局体检 HUD ──
-    window.swarmHud = (function() {
-        var _open = false;
-        var _bar = null;
-        var _swarmLoaded = false;
-
-        function _loadSwarmCore() {
-            if (_swarmLoaded || window.SwarmCore) {
-                _swarmLoaded = true;
-                return;
-            }
-            var s = document.createElement('script');
-            s.src = '/static/swarm-core.js';
-            s.async = true;
-            s.onload = function() { _swarmLoaded = true; _updateStats(); };
-            document.head.appendChild(s);
-        }
-
-        function _scanOverflow() {
-            document.querySelectorAll('.swarm-overflow-flag').forEach(function(el) {
-                el.classList.remove('swarm-overflow-flag');
-            });
-            var count = 0;
-            var docOverflow = document.documentElement.scrollWidth > window.innerWidth + 2;
-            if (docOverflow) count++;
-            document.querySelectorAll('.q-card, .tb-grid-card__content, .kpi-value').forEach(function(el) {
-                if (el.scrollWidth > el.clientWidth + 4 && el.offsetParent !== null) {
-                    el.classList.add('swarm-overflow-flag');
-                    count++;
-                }
-            });
-            return count;
-        }
-
-        function _updateStats() {
-            if (!_bar) return;
-            var ov = _scanOverflow();
-            var activeItem = document.querySelector('.sidebar-menu-item.sidebar-menu-active');
-            var pageName = activeItem ? (activeItem.getAttribute('data-page') || 'dashboard') : 'dashboard';
-            var dot = _bar.querySelector('.swarm-hud-dot');
-            var txt = _bar.querySelector('.swarm-hud-text');
-            if (dot) dot.classList.toggle('is-warn', ov > 0);
-            if (txt) {
-                txt.textContent =
-                    'SWARM HUD · ' + window.innerWidth + '×' + window.innerHeight +
-                    ' · ' + pageName +
-                    ' · 溢出:' + ov +
-                    (window.SwarmCore ? ' · CORE:OK' : '');
-            }
-        }
-
-        function open() {
-            if (_open) return;
-            _open = true;
-            _loadSwarmCore();
-            document.body.classList.add('swarm-hud-outline');
-            var btn = document.getElementById('swarmHudToggleBtn');
-            if (btn) btn.classList.add('is-active');
-
-            _bar = document.createElement('div');
-            _bar.id = 'swarmHudBar';
-            _bar.className = 'swarm-hud-bar';
-            _bar.innerHTML =
-                '<span class="swarm-hud-dot"></span>' +
-                '<span class="swarm-hud-text">SWARM HUD · 扫描中...</span>' +
-                '<button class="swarm-hud-btn" type="button" data-act="rescan">重扫</button>' +
-                '<button class="swarm-hud-btn" type="button" data-act="close">关闭</button>';
-            _bar.addEventListener('click', function(ev) {
-                var act = ev.target && ev.target.getAttribute ? ev.target.getAttribute('data-act') : '';
-                if (act === 'rescan') _updateStats();
-                if (act === 'close') close();
-            });
-            document.body.appendChild(_bar);
-            _updateStats();
-        }
-
-        function close() {
-            _open = false;
-            document.body.classList.remove('swarm-hud-outline');
-            document.querySelectorAll('.swarm-overflow-flag').forEach(function(el) {
-                el.classList.remove('swarm-overflow-flag');
-            });
-            var btn = document.getElementById('swarmHudToggleBtn');
-            if (btn) btn.classList.remove('is-active');
-            if (_bar && _bar.parentNode) _bar.parentNode.removeChild(_bar);
-            _bar = null;
-        }
-
-        return {
-            open: open,
-            close: close,
-            toggle: function() { _open ? close() : open(); },
-            isOpen: function() { return _open; },
-            rescan: _updateStats
-        };
-    })();
 
     // ── DOMContentLoaded 初始化 ──
     document.addEventListener('DOMContentLoaded', function() {
@@ -1284,12 +1172,6 @@
         window.addEventListener('resize', function() {
             _hideFlyout(false);
             _syncSidebarCapsule(false);
-            if (window.swarmHud && window.swarmHud.isOpen()) window.swarmHud.rescan();
         });
-
-        // 4. 恢复主题
-        if (_lsGet('theme') === 'dark') {
-            document.body.setAttribute('data-theme', 'dark');
-        }
     });
 })();

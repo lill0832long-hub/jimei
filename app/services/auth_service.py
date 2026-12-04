@@ -72,6 +72,7 @@ class AuthService:
 
     @staticmethod
     def create(username, password, role="user", ledger_id=None, **kwargs):
+        """创建系统用户账号并对密码执行 bcrypt 安全哈希后入库。"""
         password_hash = AuthService.hash_password(password)
         return run_async(_auth_repo.create(
             username=username, password_hash=password_hash,
@@ -114,6 +115,7 @@ class AuthService:
 
     @staticmethod
     def get_by_id(user_id):
+        """按用户 ID 查询账号基础信息字典（剔除密码哈希敏感字段）。"""
         user = run_async(_auth_repo.get_by_id(int(user_id)))
         if user is None:
             return None
@@ -132,6 +134,7 @@ class AuthService:
 
     @staticmethod
     def authenticate(username, password):
+        """校验用户名密码与启用状态，并在命中遗留 SHA-256 哈希时自动升级为 bcrypt。"""
         user = run_async(_auth_repo.get_by_username(username=username))
         if user is None:
             return None
@@ -161,10 +164,12 @@ class AuthService:
 
     @staticmethod
     def get_all(ledger_id=None):
+        """查询全部用户或指定账套下的内部成员账号列表。"""
         return to_dict(run_async(_auth_repo.get_all(ledger_id=ledger_id)))
 
     @staticmethod
     def update(user_id, **kwargs):
+        """更新用户资料、角色或启停状态，并立即失效其进程内认证缓存。"""
         res = to_dict(run_async(_auth_repo.update(user_id, **kwargs)))
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
@@ -172,6 +177,7 @@ class AuthService:
 
     @staticmethod
     def delete(user_id):
+        """删除指定用户账号并立即失效其进程内认证缓存。"""
         res = to_dict(run_async(_auth_repo.delete(user_id)))
         from app.security import invalidate_user_auth_cache
         invalidate_user_auth_cache(user_id)
@@ -179,6 +185,7 @@ class AuthService:
 
     @staticmethod
     def change_password(user_id, new_password):
+        """修改用户登录密码、递增 token_version 使历史会话即时失效。"""
         password_hash = AuthService.hash_password(new_password)
         res = to_dict(run_async(_auth_repo.update(user_id, password_hash=password_hash)))
         from app.security import invalidate_user_auth_cache
@@ -187,6 +194,7 @@ class AuthService:
 
     @staticmethod
     def check_permission(user, permission):
+        """依据角色权限矩阵判断当前用户是否具备指定业务操作权限。"""
         if not user:
             return False
         role = user.get("role", ROLE_VIEWER)
@@ -196,4 +204,5 @@ class AuthService:
 
     @staticmethod
     def get_audit_logs(ledger_id, limit=50, module=None, action=None, start_date=None, end_date=None):
+        """按模块、动作与日期区间分页查询指定账套的操作审计日志。"""
         return to_dict(run_async(_audit_repo.get_logs(ledger_id, limit=limit, module=module, action=action)))

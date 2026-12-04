@@ -44,6 +44,7 @@ def _ensure_bg_loop() -> asyncio.AbstractEventLoop:
 
 
 def _shutdown_bg_loop() -> None:
+    """进程退出时优雅释放异步数据库引擎并停止后台常驻事件循环线程。"""
     global _BG_LOOP, _BG_THREAD
     loop = _BG_LOOP
     th = _BG_THREAD

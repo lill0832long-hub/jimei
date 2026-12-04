@@ -17,6 +17,7 @@ VALID_PAY_METHODS = {"bank", "cash", "other"}
 
 
 def _parse_iso_date(val: str, field_label: str = "日期") -> date:
+    """解析 YYYY-MM-DD 格式日期字符串为 Python date 对象。"""
     raw = str(val or "").strip()
     if not raw:
         raise ValueError(f"{field_label}不能为空")
@@ -46,6 +47,7 @@ async def _resolve_account(session, preferred_code: Optional[str], fallbacks: li
 
 
 async def _next_voucher_no(session, ledger_id: int) -> str:
+    """在当前数据库事务内生成指定账套的下一个连续凭证号。"""
     prefix = f"PZ{ledger_id:02d}"
     stmt = select(Voucher.voucher_no).where(
         and_(Voucher.ledger_id == ledger_id, Voucher.voucher_no.like(f"{prefix}%"))
@@ -166,6 +168,7 @@ class CounterpartyRepository(BaseRepository):
         keyword: Optional[str] = None,
         active_only: bool = True,
     ) -> list[dict]:
+        """按角色类型、关键词与状态查询账套下往来单位列表。"""
         tbl = Counterparty.__table__
         async with get_read_db() as session:
             stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
@@ -190,6 +193,7 @@ class CounterpartyRepository(BaseRepository):
             return [dict(r) for r in res.mappings().all()]
 
     async def get_for_ledger(self, ledger_id: int, counterparty_id: int) -> Optional[Counterparty]:
+        """在账套隔离条件下查询单个往来单位记录。"""
         async with get_read_db() as session:
             res = await session.execute(
                 select(Counterparty).where(
@@ -199,6 +203,7 @@ class CounterpartyRepository(BaseRepository):
             return res.scalar_one_or_none()
 
     async def create_with_aux_sync(self, ledger_id: int, **data) -> Counterparty:
+        """在单事务内新建往来单位并同步写入对应辅助核算档案。"""
         code = str(data.get("code") or "").strip()
         name = str(data.get("name") or "").strip()
         role_type = str(data.get("role_type") or "customer").strip().lower()
@@ -255,6 +260,7 @@ class CounterpartyRepository(BaseRepository):
             return cp
 
     async def update_with_aux_sync(self, ledger_id: int, counterparty_id: int, **data) -> Counterparty:
+        """在单事务内更新往来单位并同步修改关联辅助核算名称。"""
         async with get_db() as session:
             res = await session.execute(
                 select(Counterparty).where(
@@ -324,6 +330,7 @@ class CounterpartyRepository(BaseRepository):
             return cp
 
     async def soft_delete(self, ledger_id: int, counterparty_id: int) -> bool:
+        """校验无未清应收应付余额后软删除往来单位。"""
         async with get_db() as session:
             res = await session.execute(
                 select(Counterparty).where(
@@ -356,6 +363,7 @@ class ArApRepository(BaseRepository):
     model = ArApBill
 
     async def _next_bill_no(self, session, ledger_id: int, bill_type: str, bill_date: str) -> str:
+        """生成账套内唯一的应收/应付单据编号。"""
         prefix_tag = "AR" if bill_type == "receivable" else "AP"
         ym = bill_date.replace("-", "")[:6]
         prefix = f"{prefix_tag}{ym}"
@@ -372,6 +380,7 @@ class ArApRepository(BaseRepository):
         return f"{prefix}{max_seq + 1:04d}"
 
     async def _next_settlement_no(self, session, ledger_id: int, settle_date: str) -> str:
+        """生成账套内唯一的收款/付款核销单编号。"""
         ym = settle_date.replace("-", "")[:6]
         prefix = f"STL{ym}"
         res = await session.execute(
@@ -387,6 +396,7 @@ class ArApRepository(BaseRepository):
         return f"{prefix}{max_seq + 1:04d}"
 
     def _serialize_bill(self, bill: ArApBill, cp_map: dict) -> dict:
+        """将应收/应付单据 ORM 实例序列化为含元/分金额的响应字典。"""
         cp = cp_map.get(bill.counterparty_id)
         return {
             "id": bill.id,
@@ -421,6 +431,7 @@ class ArApRepository(BaseRepository):
         status: Optional[str] = None,
         limit: int = 200,
     ) -> list[dict]:
+        """按类型、往来单位、状态与门户可见性查询应收/应付单据。"""
         tbl = ArApBill.__table__
         async with get_read_db() as session:
             stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
@@ -471,6 +482,7 @@ class ArApRepository(BaseRepository):
             return out
 
     async def get_bill_detail(self, ledger_id: int, bill_id: int) -> Optional[dict]:
+        """查询单笔应收/应付单据详情及其关联核销记录列表。"""
         async with get_read_db() as session:
             res = await session.execute(
                 select(ArApBill).where(and_(ArApBill.ledger_id == ledger_id, ArApBill.id == bill_id))
@@ -506,6 +518,7 @@ class ArApRepository(BaseRepository):
             return data
 
     async def create_bill(self, ledger_id: int, **data) -> dict:
+        """创建新的应收或应付单据并初始化未核销余额。"""
         bill_type = str(data.get("bill_type") or "receivable").strip().lower()
         if bill_type not in VALID_BILL_TYPES:
             raise ValueError("单据类型须为 receivable（应收）或 payable（应付）")
@@ -570,6 +583,7 @@ class ArApRepository(BaseRepository):
         direct_post: bool = False,
         user_id: Optional[int] = None,
     ) -> dict:
+        """确认单据状态并在同一事务内按需自动生成关联记账凭证。"""
         async with get_write_db() as session:
             bill = (
                 await session.execute(
@@ -672,6 +686,7 @@ class ArApRepository(BaseRepository):
         remark: str = "",
         user_id: Optional[int] = None,
     ) -> dict:
+        """校验核销金额上限后登记收付款核销记录并同步生成资金凭证。"""
         method = str(payment_method or "bank").strip().lower()
         if method not in VALID_PAY_METHODS:
             raise ValueError("结算方式须为 bank / cash / other")
@@ -836,6 +851,7 @@ class ArApRepository(BaseRepository):
             }
 
     async def void_bill(self, ledger_id: int, bill_id: int) -> dict:
+        """在校验未发生核销后将单据标记为作废状态。"""
         async with get_db() as session:
             bill = (
                 await session.execute(
@@ -857,6 +873,7 @@ class ArApRepository(BaseRepository):
             return self._serialize_bill(bill, {cp.id: cp} if cp else {})
 
     async def set_portal_visibility(self, ledger_id: int, bill_id: int, visible: bool) -> dict:
+        """更新单笔应收/应付单据对客户自助门户的可见性开关。"""
         async with get_db() as session:
             bill = (
                 await session.execute(
@@ -878,6 +895,7 @@ class ArApRepository(BaseRepository):
         bill_type: str = "receivable",
         as_of_date: Optional[str] = None,
     ) -> dict:
+        """按六档账龄区间统计未清应收/应付余额与超授信预警。"""
         if bill_type not in VALID_BILL_TYPES:
             raise ValueError("账龄类型须为 receivable 或 payable")
         ref_date = _parse_iso_date(as_of_date, "截止日期") if as_of_date else date.today()
@@ -990,6 +1008,7 @@ class ArApRepository(BaseRepository):
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
     ) -> dict:
+        """按日期区间汇总指定往来单位的期初、本期发生与期末对账明细。"""
         if bill_type not in VALID_BILL_TYPES:
             raise ValueError("对账类型须为 receivable 或 payable")
         today = date.today()

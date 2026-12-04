@@ -13,6 +13,7 @@ class FixedAssetRepository(BaseRepository):
     model = FixedAsset
 
     async def get_by_ledger(self, ledger_id: int, status: str = None):
+        """按账套及可选状态查询固定资产 ORM 列表。"""
         async with get_read_db() as session:
             stmt = select(FixedAsset).where(FixedAsset.ledger_id == ledger_id)
             if status:
@@ -22,6 +23,7 @@ class FixedAssetRepository(BaseRepository):
             return result.scalars().all()
 
     async def get_dicts_by_ledger(self, ledger_id: int, status: str = None) -> list[dict]:
+        """按账套查询固定资产字典列表（含元金额换算）。"""
         tbl = FixedAsset.__table__
         async with get_read_db() as session:
             stmt = select(tbl).where(tbl.c.ledger_id == ledger_id)
@@ -32,11 +34,13 @@ class FixedAssetRepository(BaseRepository):
             return [dict(r) for r in result.mappings().all()]
 
     async def get_by_id(self, asset_id: int):
+        """按主键 ID 查询单条固定资产卡片记录。"""
         async with get_read_db() as session:
             return await session.get(FixedAsset, asset_id)
 
     async def create(self, ledger_id: int, asset_code: str, asset_name: str,
                      original_value: int, useful_life_months: int, **kwargs):
+        """创建新的固定资产卡片并初始化累计折旧与净值。"""
         async with get_db() as session:
             category_id = kwargs.get("category_id")
             if category_id is not None:
@@ -67,6 +71,7 @@ class FixedAssetRepository(BaseRepository):
             return asset
 
     async def dispose(self, asset_id: int, dispose_type: str, proceeds: int = 0):
+        """执行固定资产报废或出售处置并写入资产变动记录。"""
         async with get_db() as session:
             asset = await session.get(FixedAsset, asset_id)
             if not asset:
@@ -147,11 +152,7 @@ class FixedAssetRepository(BaseRepository):
             } for row in result]
 
     async def calculate_depreciation(self, asset_id: int, year: int, month: int, apply_change: bool = True) -> int:
-        """Calculate and (by default) persist monthly depreciation for a single asset (in fen).
-
-        Supports: straight_line, double_declining, sum_of_years.
-        Guards against duplicate depreciation for the same (asset_id, year, month).
-        """
+        """按直线法计提单台固定资产指定月份折旧并防重。"""
         period_key = f"depreciation_{int(year):04d}-{int(month):02d}"
         async with get_db() as session:
             asset = await session.get(FixedAsset, asset_id)
@@ -184,11 +185,7 @@ class FixedAssetRepository(BaseRepository):
             return amount
 
     async def batch_calculate_depreciation(self, ledger_id: int, year: int, month: int) -> list:
-        """Batch calculate and persist monthly depreciation for all in-use assets.
-
-        Skips assets already depreciated in the same (year, month).
-        Returns list of (asset_id, amount) tuples where amount > 0.
-        """
+        """批量计提账套下全部在用固定资产当月折旧。"""
         assets = await self.get_by_ledger(ledger_id, status="in_use")
         results = []
         for asset in assets:
@@ -202,8 +199,7 @@ class FixedAssetRepository(BaseRepository):
 
 
 def _calc_depreciation(asset, year: int, month: int) -> int:
-    """Pure in-memory depreciation calculation — mirrors FixedAssetRepository.calculate_depreciation
-    but reads from the already-fetched asset object instead of hitting the DB."""
+    """内部折旧计算辅助函数：在事务内完成单资产月折旧额计算与落库。"""
     if not asset or asset.status != "in_use":
         return 0
 

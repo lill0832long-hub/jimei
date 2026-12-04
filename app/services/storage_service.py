@@ -30,16 +30,19 @@ MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 def _backend_mode() -> str:
+    """读取当前附件存储后端模式配置（local 本地目录或 s3 对象存储）。"""
     return (os.getenv("NIVO_STORAGE_BACKEND") or "local").strip().lower()
 
 
 def _upload_root() -> str:
+    """获取并确保本地附件上传根目录存在，返回规范化绝对路径。"""
     root = os.getenv("NIVO_UPLOAD_DIR") or DEFAULT_UPLOAD_ROOT
     os.makedirs(root, exist_ok=True)
     return os.path.abspath(root)
 
 
 def _sanitize_filename(name: str) -> str:
+    """清洗上传文件名，剥离路径片段与危险字符防止路径穿越攻击。"""
     base = os.path.basename(str(name or "").strip())
     if not base:
         return "upload.bin"
@@ -171,10 +174,12 @@ def _validate_file_signature(ext: str, content: bytes) -> None:
 # ── 纯标准库 AWS Signature Version 4 客户端（兼容 MinIO / S3 / R2 / OSS） ──
 
 def _hmac_sha256(key: bytes, msg: str) -> bytes:
+    """计算 AWS SigV4 签名所需的二进制 HMAC-SHA256 摘要。"""
     return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
 
 
 def _s3_config() -> dict:
+    """读取并校验 S3 / MinIO 兼容对象存储的连接端点与密钥配置。"""
     endpoint = (os.getenv("NIVO_S3_ENDPOINT") or "").strip().rstrip("/")
     bucket = (os.getenv("NIVO_S3_BUCKET") or "").strip()
     access_key = (os.getenv("NIVO_S3_ACCESS_KEY") or "").strip()
@@ -257,6 +262,7 @@ class StorageService:
 
     @staticmethod
     def save_upload(ledger_id: int, original_name: str, content: bytes) -> dict:
+        """校验文件体积上限、扩展名白名单与真实文件魔数后安全落盘上传附件。"""
         if content is None:
             raise ValueError("上传文件内容不能为空")
         size = len(content)
@@ -319,6 +325,7 @@ class StorageService:
 
     @staticmethod
     def resolve_safe_path(stored_path: Optional[str]) -> Optional[str]:
+        """解析本地附件存储路径并用 commonpath 严防目录穿越访问。"""
         if not stored_path or stored_path.startswith("s3://"):
             return None
         root = _upload_root()
@@ -333,6 +340,7 @@ class StorageService:
 
     @staticmethod
     def read_bytes(stored_path: Optional[str]) -> Optional[bytes]:
+        """按存储路径安全读取本地或 S3 对象存储中的附件原始字节内容。"""
         if not stored_path:
             return None
         if stored_path.startswith("s3://"):

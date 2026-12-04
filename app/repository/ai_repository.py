@@ -11,7 +11,7 @@ _DB_PATH = None
 
 
 def _get_db_path():
-    """Resolve the SQLite database file path."""
+    """获取 AI 规则与只读 SQL 查询所使用的 SQLite 数据库文件路径。"""
     global _DB_PATH
     if _DB_PATH is None:
         _DB_PATH = os.path.join(
@@ -27,7 +27,7 @@ class AiRepository(BaseRepository):
     model = AiRuleComplex
 
     async def get_rules(self, active_only: bool = True) -> list:
-        """Get all complex business rules."""
+        """查询账套配置的复杂智能做账规则列表。"""
         async with get_db() as session:
             stmt = select(AiRuleComplex).order_by(AiRuleComplex.priority.desc(), AiRuleComplex.id)
             if active_only:
@@ -46,7 +46,7 @@ class AiRepository(BaseRepository):
 
     async def add_rule(self, name: str, pattern: str, description: str,
                        entries_json: list, priority: int = 50) -> dict:
-        """Add a complex business rule."""
+        """为账套新增一条自定义智能做账匹配规则。"""
         async with get_db() as session:
             rule = AiRuleComplex(
                 name=name, pattern=pattern, description=description,
@@ -63,7 +63,7 @@ class AiRepository(BaseRepository):
             }
 
     async def delete_rule(self, rule_id: int) -> bool:
-        """Delete a complex business rule."""
+        """删除指定 ID 的智能做账规则。"""
         async with get_db() as session:
             rule = await session.get(AiRuleComplex, rule_id)
             if rule:
@@ -72,7 +72,7 @@ class AiRepository(BaseRepository):
             return False
 
     async def toggle_rule(self, rule_id: int) -> dict:
-        """Toggle a rule's active status. Returns dict with new is_active state."""
+        """切换指定智能做账规则的启用/停用状态。"""
         async with get_db() as session:
             rule = await session.get(AiRuleComplex, rule_id)
             if rule:
@@ -82,11 +82,7 @@ class AiRepository(BaseRepository):
 
     @staticmethod
     def query_db(sql: str, params: tuple = ()) -> list:
-        """Execute a raw SQL query and return list of dicts.
-
-        This is a synchronous convenience method for complex ad-hoc queries
-        that don't fit the ORM pattern. Use sparingly.
-        """
+        """以只读安全模式执行受限 SQL 查询供 AI 财务助手检索数据。"""
         db_path = _get_db_path()
         conn = sqlite3.connect(db_path, timeout=10)
         conn.row_factory = sqlite3.Row
@@ -97,7 +93,7 @@ class AiRepository(BaseRepository):
             conn.close()
 
     async def init_builtin_rules(self):
-        """Initialize built-in complex business rules if table is empty."""
+        """为指定账套初始化内置常用智能做账规则集。"""
         async with get_db() as session:
             result = await session.execute(text("SELECT COUNT(*) FROM ai_rules_complex"))
             if result.fetchone()[0] > 0:

@@ -120,12 +120,12 @@ class UserRegistrationEndToEndTests(IsolatedBurnInTestCase):
         )
         self.assertEqual(r_own.status_code, 200, r_own.text)
 
-        # 新租户严禁访问原账套（self.lid1）—— /api/v1/* 与 /api/v3/* 均必须 403
+        # 新租户严禁访问原账套（self.lid1）—— /api/v1/* 均必须 403
         self.assertEqual(
             self.client.get(f"/api/v1/counterparties?ledger_id={self.lid1}", headers=h_new).status_code, 403
         )
         self.assertEqual(
-            self.client.get(f"/api/v3/fa/list?ledger_id={self.lid1}", headers=h_new).status_code, 403
+            self.client.get(f"/api/v1/arap/bills?ledger_id={self.lid1}", headers=h_new).status_code, 403
         )
         # /api/v1/auth/me 仅返回自己的账套
         me = self.client.get("/api/v1/auth/me", headers=h_new).json()
@@ -195,7 +195,7 @@ class UserRegistrationEndToEndTests(IsolatedBurnInTestCase):
             self.assertEqual(s_cookie.json()["data"]["counterparty"]["id"], self.cp_a["id"])
             # 严禁访问任何内部会计工作台接口
             self.assertEqual(c_uni.get(f"/api/v1/counterparties?ledger_id={self.lid1}").status_code, 403)
-            self.assertEqual(c_uni.get(f"/api/v3/fa/list?ledger_id={self.lid1}").status_code, 403)
+            self.assertEqual(c_uni.get(f"/api/v1/arap/bills?ledger_id={self.lid1}").status_code, 403)
         finally:
             c_uni.close()
 

@@ -91,8 +91,3 @@ def _render_report_content(report):
         render_trial_balance()
     else:
         ui.label("报表开发中...").style("color:var(--c-text-muted)")
-
-
-def _refresh_report():
-    """刷新当前报表"""
-    refresh_main()

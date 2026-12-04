@@ -12,7 +12,7 @@ class PeriodRepository(BaseRepository):
     """期间管理 — opening balances and period closing."""
 
     async def get_period_status(self, ledger_id: int, year: int, month: int) -> dict:
-        """Get period closing status as a dict with closed, voucher_no, closed_at keys."""
+        """查询账套指定年月的会计期间结账状态。"""
         period_str = f"{year:04d}-{month:02d}"
         close_vno = f"PZ-{year:04d}{month:02d}-CLOSE"
         async with get_db() as session:
@@ -65,6 +65,7 @@ class PeriodRepository(BaseRepository):
             return {"closed": False, "voucher_no": "", "closed_at": ""}
 
     async def get_opening_balance(self, ledger_id: int, account_code: str, year: int, month: int):
+        """查询账套指定科目与会计期间的期初余额。"""
         async with get_db() as session:
             stmt = select(OpeningBalance).where(
                 and_(
@@ -79,6 +80,7 @@ class PeriodRepository(BaseRepository):
             return ob.balance if ob else 0
 
     async def set_opening_balance(self, ledger_id: int, account_code: str, year: int, month: int, balance: float):
+        """幂等设置或更新指定科目与期间的期初余额。"""
         async with get_db() as session:
             stmt = select(OpeningBalance).where(
                 and_(
@@ -102,7 +104,7 @@ class PeriodRepository(BaseRepository):
             return ob
 
     async def get_close_period_checklist(self, ledger_id: int, year: int, month: int) -> list:
-        """Get period-end closing checklist (items with name/status/description)."""
+        """生成期末结账前检查清单（草稿凭证、借贷试算平衡等）。"""
         period_str = f"{year}-{month:02d}"
         async with get_db() as session:
             items = []
@@ -348,7 +350,7 @@ class PeriodRepository(BaseRepository):
             return voucher_no
 
     async def reverse_close_period(self, ledger_id: int, year: int, month: int) -> dict:
-        """Reverse a period close. Returns dict with success/message."""
+        """执行反结账操作，重新开放目标会计期间。"""
         period_str = f"{year:04d}-{month:02d}"
         async with get_db() as session:
             # Check if next period is closed

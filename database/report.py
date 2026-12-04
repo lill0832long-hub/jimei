@@ -705,9 +705,10 @@ def export_balance_sheet_pdf(ledger_id: int, year: int, month: int, filepath: st
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from .ledger import get_ledger
 
     bs = get_balance_sheet(ledger_id, year, month)
-    ledger = get_ledger(ledger_id)
+    ledger = get_ledger(ledger_id) or {"company": ""}
     cjk_font = _get_cjk_font()
 
     doc = SimpleDocTemplate(filepath, pagesize=A4,
@@ -809,9 +810,10 @@ def export_income_statement_pdf(ledger_id: int, year: int, month: int, filepath:
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from .ledger import get_ledger
 
     inc = get_income_statement(ledger_id, year, month)
-    ledger = get_ledger(ledger_id)
+    ledger = get_ledger(ledger_id) or {"company": ""}
     cjk_font = _get_cjk_font()
 
     doc = SimpleDocTemplate(filepath, pagesize=A4,
@@ -865,6 +867,7 @@ def export_income_statement_pdf(ledger_id: int, year: int, month: int, filepath:
 def export_account_balances_csv(ledger_id, year, month, filepath):
     """导出科目余额表为 CSV"""
     import csv
+    from .account import get_account_balances
     balances = get_account_balances(ledger_id, year, month)
     with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
         writer = csv.writer(f)
@@ -888,9 +891,11 @@ def export_account_balances_pdf(ledger_id: int, year: int, month: int, filepath:
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from .account import get_account_balances
+    from .ledger import get_ledger
 
     balances = get_account_balances(ledger_id, year, month)
-    ledger = get_ledger(ledger_id)
+    ledger = get_ledger(ledger_id) or {"company": ""}
     cjk_font = _get_cjk_font()
 
     doc = SimpleDocTemplate(filepath, pagesize=A4,
@@ -944,6 +949,7 @@ def export_account_balances_pdf(ledger_id: int, year: int, month: int, filepath:
 def export_vouchers_csv(ledger_id, year, month, filepath):
     """导出凭证为 CSV"""
     import csv
+    from .voucher import get_vouchers, get_voucher_detail
     vouchers = get_vouchers(ledger_id, year, month, limit=10000)
     with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
         writer = csv.writer(f)
@@ -964,17 +970,16 @@ def export_vouchers_pdf(ledger_id: int, year: int, month: int, filepath: str):
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from .voucher import get_vouchers, get_voucher_detail
 
-    pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
+    cjk_font = _get_cjk_font()
 
     doc = SimpleDocTemplate(filepath, pagesize=A4,
                             leftMargin=15*mm, rightMargin=15*mm,
                             topMargin=15*mm, bottomMargin=15*mm)
     styles = getSampleStyleSheet()
-    cn_style = ParagraphStyle('Chinese', parent=styles['Normal'], fontName='STSong-Light', fontSize=9)
-    cn_bold = ParagraphStyle('ChineseBold', parent=styles['Normal'], fontName='STSong-Light', fontSize=10, leading=14)
+    cn_style = ParagraphStyle('Chinese', parent=styles['Normal'], fontName=cjk_font, fontSize=9)
+    cn_bold = ParagraphStyle('ChineseBold', parent=styles['Normal'], fontName=cjk_font, fontSize=10, leading=14)
 
     elements = []
     elements.append(Paragraph("凭证列表 - {}年{}月".format(year, month), cn_bold))
@@ -994,12 +999,12 @@ def export_vouchers_pdf(ledger_id: int, year: int, month: int, filepath: str):
         table_data.append(["", "合计", "{:,.2f}".format(v["total_debit"]), "{:,.2f}".format(v["total_credit"])])
         t = Table(table_data, colWidths=[30*mm, 50*mm, 30*mm, 30*mm])
         t.setStyle(TableStyle([
-            ('FONTNAME', (0,0), (-1,-1), 'STSong-Light'),
+            ('FONTNAME', (0,0), (-1,-1), cjk_font),
             ('FONTSIZE', (0,0), (-1,-1), 8),
             ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#1a3a5c')),
             ('TEXTCOLOR', (0,0), (-1,0), colors.white),
             ('GRID', (0,0), (-1,-1), 0.5, colors.grey),
-            ('FONTNAME', (0,-1), (-1,-1), 'STSong-Light'),
+            ('FONTNAME', (0,-1), (-1,-1), cjk_font),
         ]))
         elements.append(t)
         elements.append(Spacer(1, 3*mm))
@@ -1018,12 +1023,6 @@ def _flatten_bs(section):
     return result
 
 def _get_cjk_font():
-    """获取中文字体名称（使用reportlab内置CID字体）"""
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-    try:
-        font = UnicodeCIDFont('STSong-Light')
-        pdfmetrics.registerFont(font)
-        return 'STSong-Light'
-    except:
-        return 'Helvetica'
+    """获取商用合规的开源中文字体名称（优先使用仓库内嵌 IPA Font License v1.0 开源中文字体）。"""
+    from app.utils.pdf import resolve_commercial_safe_cjk_font
+    return resolve_commercial_safe_cjk_font()

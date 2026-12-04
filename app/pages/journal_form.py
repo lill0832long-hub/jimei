@@ -9,7 +9,7 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, navigate
 from app.services import AccountService, LedgerService, VoucherService
 from app.pages.journal_form_v2 import (
-    _VC_JS, _FormValidationError, _generate_voucher_no, _collect_entries,
+    _FormValidationError, _generate_voucher_no, _collect_entries,
     _do_save_v3, _do_edit_v3,
 )
 

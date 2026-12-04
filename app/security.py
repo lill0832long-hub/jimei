@@ -40,6 +40,7 @@ _CONSUMED_EXCHANGE_JTIS: dict[str, int] = {}
 
 
 def _auth_cache_ttl() -> float:
+    """读取认证实时校验微缓存的 TTL 秒数（默认 5 秒，0 表示关闭缓存）。"""
     try:
         return max(0.0, float(os.getenv("NIVO_AUTH_CACHE_TTL", "5.0")))
     except (TypeError, ValueError):
@@ -47,6 +48,7 @@ def _auth_cache_ttl() -> float:
 
 
 def _current_engine_id() -> int:
+    """获取当前 SQLAlchemy 异步引擎对象 ID，用于测试切换数据库时隔离缓存。"""
     try:
         import app.models.base as models_base
         return id(models_base.engine)
@@ -55,6 +57,7 @@ def _current_engine_id() -> int:
 
 
 def _auth_cache_key(claims: dict) -> tuple[int, str, int, int]:
+    """根据引擎 ID、令牌 jti、用户 ID 与 token_version 生成认证微缓存键。"""
     jti = str(claims.get("jti") or "")
     uid = int(claims.get("id") or 0)
     tv_raw = claims.get("tv")
@@ -63,6 +66,7 @@ def _auth_cache_key(claims: dict) -> tuple[int, str, int, int]:
 
 
 def _is_live_cached(claims: dict) -> bool:
+    """检查给定令牌声明是否在认证实时校验微缓存有效期内。"""
     ttl = _auth_cache_ttl()
     if ttl <= 0:
         return False
@@ -78,6 +82,7 @@ def _is_live_cached(claims: dict) -> bool:
 
 
 def _put_live_cache(claims: dict) -> None:
+    """将已通过数据库实时校验的令牌声明写入进程内微缓存。"""
     ttl = _auth_cache_ttl()
     if ttl <= 0:
         return
@@ -114,6 +119,7 @@ def invalidate_user_auth_cache(user_id: Optional[int]) -> None:
 
 
 def clear_auth_live_cache() -> None:
+    """清空全部进程内认证实时校验微缓存（常用于测试或紧急全局失效）。"""
     with _AUTH_CACHE_LOCK:
         _AUTH_LIVE_CACHE.clear()
 
@@ -124,12 +130,14 @@ def is_production_env() -> bool:
 
 
 def _trusted_proxies() -> set[str]:
+    """解析可信反向代理 IP 白名单集合（控制是否采信 X-Forwarded-For）。"""
     default_proxies = "127.0.0.1,::1" if is_production_env() else "127.0.0.1,::1,localhost,testclient"
     raw = os.getenv("NIVO_TRUSTED_PROXIES", default_proxies)
     return {item.strip() for item in raw.split(",") if item.strip()}
 
 
 def _is_from_trusted_proxy(request: Optional[Request]) -> bool:
+    """判断当前 HTTP 请求的直连来源是否位于可信代理白名单内。"""
     if request is None:
         return False
     client = getattr(request, "client", None)
@@ -205,12 +213,14 @@ class LoginRateLimiter:
     """双维度滑动窗口登录失败限流：(client_ip, username) 精准防爆破 + 纯 username 维度防分布式换 IP 撞库。"""
 
     def __init__(self):
+        """初始化内存级防爆破登录限流器的失败计数表、锁定表与线程锁。"""
         self._lock = threading.Lock()
         self._failures: dict[str, list[float]] = {}
         self._locked_until: dict[str, float] = {}
 
     @staticmethod
     def _cfg() -> tuple[int, int, int]:
+        """读取登录限流配置（最大失败次数、统计窗口秒数、锁定时长秒数）。"""
         max_attempts = max(1, int(os.getenv("NIVO_LOGIN_MAX_ATTEMPTS", "5")))
         window_sec = max(10, int(os.getenv("NIVO_LOGIN_WINDOW_SEC", "300")))
         lockout_sec = max(10, int(os.getenv("NIVO_LOGIN_LOCKOUT_SEC", "900")))
@@ -218,13 +228,16 @@ class LoginRateLimiter:
 
     @staticmethod
     def _bucket_key(ip: str, username: str) -> str:
+        """组合客户端 IP 与用户名生成主防爆破限流桶键。"""
         return f"{(ip or 'unknown').strip()}::{(username or '').strip().lower()}"
 
     @staticmethod
     def _user_bucket_key(username: str) -> str:
+        """按纯用户名生成跨 IP 二级防撞库限流桶键。"""
         return f"__user__::{(username or '').strip().lower()}"
 
     def _check_key_locked(self, key: str, now: float) -> None:
+        """检查指定限流桶是否处于锁定期，若锁定则抛出 HTTP 429 异常。"""
         until = self._locked_until.get(key, 0.0)
         if until > now:
             retry_after = max(1, int(until - now))
@@ -238,6 +251,7 @@ class LoginRateLimiter:
             self._locked_until.pop(key, None)
 
     def check_allowed(self, ip: str, username: str) -> None:
+        """登录前校验 IP+账号与纯账号双级限流桶是否允许尝试。"""
         ip_key = self._bucket_key(ip, username)
         user_key = self._user_bucket_key(username)
         now = time.time()
@@ -247,6 +261,7 @@ class LoginRateLimiter:
                 self._check_key_locked(user_key, now)
 
     def record_failure(self, ip: str, username: str) -> int:
+        """记录一次登录失败并在超限时触发锁定，返回剩余可尝试次数。"""
         max_attempts, window_sec, lockout_sec = self._cfg()
         user_max_attempts = max_attempts * 3
         ip_key = self._bucket_key(ip, username)
@@ -281,6 +296,7 @@ class LoginRateLimiter:
             return min(ip_left, user_left)
 
     def record_success(self, ip: str, username: str) -> None:
+        """登录成功后清除当前 IP 与账号对应的失败计数和锁定状态。"""
         ip_key = self._bucket_key(ip, username)
         user_key = self._user_bucket_key(username)
         with self._lock:
@@ -290,6 +306,7 @@ class LoginRateLimiter:
             self._locked_until.pop(user_key, None)
 
     def reset_all(self) -> None:
+        """清空内存中的全部登录失败记录与锁定状态。"""
         with self._lock:
             self._failures.clear()
             self._locked_until.clear()
@@ -299,10 +316,12 @@ login_rate_limiter = LoginRateLimiter()
 
 
 def _b64url_encode(data: bytes) -> str:
+    """将字节串编码为不带尾部等号填充的 Base64URL 字符串。"""
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
 def _b64url_decode(segment: str) -> bytes:
+    """将 Base64URL 字符串自动补齐填充并解码为原始字节串。"""
     pad = "=" * (-len(segment) % 4)
     return base64.urlsafe_b64decode((segment + pad).encode("ascii"))
 
@@ -310,6 +329,7 @@ def _b64url_decode(segment: str) -> bytes:
 # ── 标准 HS256 JWT（含 jti 与 token_version） ──
 
 def encode_jwt(payload: dict, ttl_seconds: int = ACCESS_TOKEN_TTL, token_type: str = "access") -> str:
+    """使用 HMAC-SHA256 签发带 jti 与过期时间的标准 JWT 令牌。"""
     now = int(time.time())
     header = {"alg": "HS256", "typ": "JWT"}
     body = dict(payload)
@@ -326,6 +346,7 @@ def encode_jwt(payload: dict, ttl_seconds: int = ACCESS_TOKEN_TTL, token_type: s
 
 
 def decode_jwt(token: str, expected_type: Optional[str] = "access") -> dict:
+    """验签并解析 JWT 令牌，同时校验有效期、令牌类型与吊销黑名单。"""
     if not token or not isinstance(token, str):
         raise PermissionError("缺少身份令牌")
     parts = token.strip().split(".")
@@ -355,6 +376,7 @@ def decode_jwt(token: str, expected_type: Optional[str] = "access") -> dict:
 
 
 def _user_claims(user: dict) -> dict:
+    """将用户字典裁剪并标准化为 JWT / 会话 Cookie 负载字段。"""
     uid = user.get("id")
     lid = user.get("ledger_id")
     cp_id = user.get("counterparty_id")
@@ -371,10 +393,12 @@ def _user_claims(user: dict) -> dict:
 
 
 def create_access_token(user: dict, ttl_seconds: int = ACCESS_TOKEN_TTL) -> str:
+    """为指定用户签发短期访问令牌（Access Token）。"""
     return encode_jwt(_user_claims(user), ttl_seconds=ttl_seconds, token_type="access")
 
 
 def create_refresh_token(user: dict, ttl_seconds: int = REFRESH_TOKEN_TTL) -> str:
+    """为指定用户签发用于令牌轮换的刷新令牌（Refresh Token）。"""
     return encode_jwt(_user_claims(user), ttl_seconds=ttl_seconds, token_type="refresh")
 
 
@@ -624,10 +648,12 @@ def verify_live_user(claims: Optional[dict]) -> bool:
 # ── HMAC 签名浏览器 Session Cookie（NiceGUI 端与 API 共享） ──
 
 def sign_session_cookie(user: dict, ttl_seconds: int = 86400) -> str:
+    """为内部工作台用户签发 HMAC 签名会话 Cookie 值。"""
     return encode_jwt(_user_claims(user), ttl_seconds=ttl_seconds, token_type="session")
 
 
 def verify_session_cookie(cookie_value: str) -> Optional[dict]:
+    """验证并解析内部工作台会话 Cookie，失败或类型不符返回 None。"""
     if not cookie_value:
         return None
     try:
@@ -646,10 +672,12 @@ def verify_session_cookie(cookie_value: str) -> Optional[dict]:
 
 
 def sign_portal_cookie(user: dict, ttl_seconds: int = 86400) -> str:
+    """为外部客户门户用户签发专用签名会话 Cookie 值。"""
     return encode_jwt(_user_claims(user), ttl_seconds=ttl_seconds, token_type="portal_session")
 
 
 def verify_portal_cookie(cookie_value: str) -> Optional[dict]:
+    """验证并解析外部客户门户会话 Cookie，失败或类型不符返回 None。"""
     if not cookie_value:
         return None
     try:
@@ -697,6 +725,7 @@ def _extract_raw_claims(request: Request, allow_portal_cookie: bool = False) -> 
 
 
 def _claims_to_user_dict(claims: dict) -> dict:
+    """将解析后的令牌声明标准化为统一的接口鉴权用户字典。"""
     return {
         "id": claims.get("id", 0),
         "username": claims.get("username", ""),

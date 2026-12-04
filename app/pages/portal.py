@@ -82,7 +82,7 @@ _PORTAL_CSS = """
 
 _PORTAL_FULLPAGE_CSS = """
 <style>
-  body { background: var(--p-bg, #F3F5F8) !important; color: var(--p-ink, #0F172A); font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+  body { background: var(--p-bg, #F3F5F8) !important; color: var(--p-ink, #0F172A); font-family: 'Inter', 'LXGW Neo XiHei Plus', system-ui, -apple-system, BlinkMacSystemFont, sans-serif; }
 </style>
 """
 

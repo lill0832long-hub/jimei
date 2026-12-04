@@ -94,12 +94,12 @@ body {
     box-shadow: var(--shadow-lg) !important;
 }
 
-/* ===== 字号与标题字体层级（标题统一微软雅黑加粗） ===== */
+/* ===== 字号与标题字体层级（标题统一使用商用安全无衬线加粗） ===== */
 .text-h4, .text-h5, .text-h6, .page-title,
 .card-title, .section-title, .section-header-title,
 .chart-card__title, .report-header__title, .reports-toolbar__title,
 .tb-grid-card__title, .vc-doc-title {
-    font-family: "Microsoft YaHei", "微软雅黑", "Microsoft YaHei UI", sans-serif !important;
+    font-family: var(--font-display) !important;
     font-weight: 700 !important;
 }
 .text-h4, .text-h5, .text-h6, .page-title {
@@ -205,7 +205,7 @@ body, p, .q-table td, .q-btn, .q-field__native, .q-item__label {
 .q-btn:active {
     transform: scale(0.97) !important;
 }
-/* 主要按钮 — 瑞银漆面正红 */
+/* 主要按钮 — 漆面正红 */
 .q-btn--standard.bg-primary,
 .q-btn--flat.bg-primary {
     background: var(--gradient-primary) !important;

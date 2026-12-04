@@ -17,42 +17,51 @@ class ReportService:
     # ── 科目余额表 ──
     @staticmethod
     def get_account_balances(ledger_id, year, month):
+        """查询指定账套与会计期间的科目余额表（试算平衡）明细。"""
         return to_dict(run_async(_report_repo.get_account_balances(ledger_id, year, month)))
 
     # ── 资产负债表 ──
     @staticmethod
     def get_balance_sheet(ledger_id, year, month):
+        """计算并返回指定账套与会计期间的资产负债表结构化数据。"""
         return run_async(_report_repo.get_balance_sheet_data(ledger_id, year, month))
 
     # ── 利润表 ──
     @staticmethod
     def get_income_statement(ledger_id, year, month):
+        """计算并返回指定账套与会计期间的利润表（本月及本年累计）数据。"""
         return run_async(_report_repo.get_income_statement_data(ledger_id, year, month))
 
     # ── 现金流 ──
     @staticmethod
     def get_cash_flow_statement(ledger_id, year, month, method="direct"):
+        """按直接法或间接法生成指定账套与期间的现金流量表数据。"""
         return run_async(_cash_flow_repo.get_cash_flow_statement(ledger_id, year, month, method=method))
 
     @staticmethod
     def get_cash_flow_categories(ledger_id):
+        """获取指定账套配置的现金流量分类目录。"""
         return run_async(_cash_flow_repo.get_cash_flow_categories(ledger_id))
 
     @staticmethod
     def add_cash_flow_category(ledger_id, code, name, flow_type):
+        """为指定账套新增自定义现金流量表分类项目。"""
         return run_async(_cash_flow_repo.add_cash_flow_category(ledger_id, code, name, flow_type))
 
     @staticmethod
     def init_cash_flow_categories(ledger_id):
+        """为指定账套初始化标准经营/投资/筹资三类现金流量分类。"""
         return run_async(_cash_flow_repo.init_cash_flow_categories(ledger_id))
 
     @staticmethod
     def get_cash_flow_detail(ledger_id, cf_type, year, month):
+        """查询指定现金流大类在当期的逐笔资金流入流出明细。"""
         return run_async(_cash_flow_repo.get_cash_flow_detail(ledger_id, cf_type, year, month))
 
     # ── 期间对比 ──
     @staticmethod
     def get_period_compare_income(ledger_id, year, month, months=3):
+        """生成最近多期的利润表横向期间对比分析数据。"""
         from app.utils.period import generate_periods
         count = max(2, min(24, int(months or 3)))
         periods = generate_periods(year, month, count)
@@ -60,6 +69,7 @@ class ReportService:
 
     @staticmethod
     def get_period_compare_balance(ledger_id, year, month, months=3):
+        """生成最近多期的资产负债表横向期间对比分析数据。"""
         from app.utils.period import generate_periods
         count = max(2, min(24, int(months or 3)))
         periods = generate_periods(year, month, count)
@@ -68,48 +78,59 @@ class ReportService:
     # ── Dashboard 指标 ──
     @staticmethod
     def get_dashboard_kpi(ledger_id, year, month):
+        """计算仪表盘核心财务 KPI（资产/现金/收入/利润及环比变化）。"""
         return run_async(_dashboard_repo.get_dashboard_kpi(ledger_id, year, month))
 
     @staticmethod
     def get_monthly_trend(ledger_id, months=6):
+        """查询最近 N 个月的月度营收、费用与净利润趋势序列。"""
         return to_dict(run_async(_report_repo.get_monthly_trend(ledger_id, months=months)))
 
     @staticmethod
     def get_chart_series(ledger_id, periods):
+        """按指定会计期间列表批量生成经营分析图表数据序列。"""
         return run_async(_report_repo.get_chart_series(ledger_id, periods))
 
     @staticmethod
     def get_income_structure(ledger_id, year, month):
+        """计算指定期间各收入科目的营收结构占比分布。"""
         return run_async(_report_repo.get_income_structure(ledger_id, year, month))
 
     @staticmethod
     def get_expense_breakdown(ledger_id, year, month):
+        """计算指定期间各项费用科目的支出构成明细。"""
         return run_async(_dashboard_repo.get_expense_breakdown(ledger_id, year, month))
 
     # ── 预算汇总（委托给 BudgetService） ──
     @staticmethod
     def get_budgets(ledger_id, year=None):
+        """代理查询指定账套的预算编制记录列表。"""
         return BudgetService.get_all(ledger_id, year)
 
     @staticmethod
     def set_budget(ledger_id, account_code, year, month, amount):
+        """代理设置指定科目与会计期间的预算控制额度。"""
         return BudgetService.set(ledger_id, account_code, None, year, month, amount)
 
     @staticmethod
     def get_budget_execution(ledger_id, year, month):
+        """代理查询指定期间的预算执行对比数据。"""
         return BudgetService.get_execution(ledger_id, year, month)
 
     @staticmethod
     def get_budget_summary(ledger_id, year):
+        """代理查询指定年度的预算汇总概览。"""
         return BudgetService.get_summary(ledger_id, year)
 
     # ── 发票（兼容旧调用，业务逻辑统一收敛到 InvoiceService）──
     @staticmethod
     def get_invoices(ledger_id, **kwargs):
+        """代理查询指定账套的发票台账记录。"""
         return InvoiceService.get_all(ledger_id, **kwargs)
 
     @staticmethod
     def add_invoice(ledger_id, invoice_type=None, invoice_no=None, **kwargs):
+        """代理登记新的进项或销项发票记录。"""
         return InvoiceService.create(
             ledger_id,
             invoice_type=invoice_type,
@@ -119,19 +140,23 @@ class ReportService:
 
     @staticmethod
     def link_invoice_voucher(ledger_id, invoice_id, voucher_no):
+        """代理建立发票与记账凭证的关联关系。"""
         return InvoiceService.link_voucher(ledger_id, invoice_id, voucher_no)
 
     @staticmethod
     def get_invoice_vouchers(ledger_id, invoice_id):
+        """代理查询单张发票已关联的凭证列表。"""
         return InvoiceService.get_vouchers(ledger_id, invoice_id)
 
     @staticmethod
     def get_invoice_summary(ledger_id, year=None, month=None):
+        """代理汇总指定期间的进销项发票金额与税额。"""
         return InvoiceService.get_summary(ledger_id, year=year, month=month)
 
     @staticmethod
     def ocr_recognize_invoice(file_path):
         # NOTE: involves file processing + OCR, keep old implementation for now
+        """调用底层发票识别模块解析发票图片或 PDF 关键字段。"""
         from database.invoice import ocr_recognize_invoice
         return ocr_recognize_invoice(file_path)
 
@@ -139,6 +164,7 @@ class ReportService:
     # Data fetching uses async repository; file generation (reportlab/openpyxl/csv) stays sync.
     @staticmethod
     def export_balance_sheet_csv(ledger_id, year, month, filepath):
+        """将指定期间资产负债表导出为 UTF-8 编码 CSV 文件。"""
         import csv
         bs = run_async(_report_repo.get_balance_sheet_data(ledger_id, year, month))
         with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
@@ -165,6 +191,7 @@ class ReportService:
 
     @staticmethod
     def export_income_statement_csv(ledger_id, year, month, filepath):
+        """将指定期间利润表导出为 UTF-8 编码 CSV 文件。"""
         import csv
         inc = run_async(_report_repo.get_income_statement_data(ledger_id, year, month))
         with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
@@ -194,6 +221,7 @@ class ReportService:
 
     @staticmethod
     def export_account_balances_csv(ledger_id, year, month, filepath):
+        """将指定期间科目余额表导出为 UTF-8 编码 CSV 文件。"""
         import csv
         balances = run_async(_report_repo.get_account_balances(ledger_id, year, month))
         with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
@@ -217,6 +245,7 @@ class ReportService:
 
     @staticmethod
     def export_vouchers_csv(ledger_id, year, month, filepath):
+        """将指定期间记账凭证明细导出为 UTF-8 编码 CSV 文件。"""
         import csv
         vouchers = run_async(_report_repo.get_vouchers_for_export(ledger_id, year, month, limit=10000))
         with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
@@ -232,24 +261,20 @@ class ReportService:
 
     @staticmethod
     def export_balance_sheet_pdf(ledger_id, year, month, filepath):
+        """使用仓库内嵌商用合规开源中文字体（LXGWNeoXiHeiPlus.ttf，子集嵌入）将资产负债表导出为 PDF 文件。"""
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4
         from reportlab.lib.units import mm
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
         from datetime import datetime
+        from app.utils.pdf import resolve_commercial_safe_cjk_font
 
         bs = run_async(_report_repo.get_balance_sheet_data(ledger_id, year, month))
         ledger_info = run_async(_report_repo.get_ledger_info(ledger_id))
         company = ledger_info.get("company", "")
 
-        try:
-            pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
-            cjk_font = 'STSong-Light'
-        except Exception:
-            cjk_font = 'Helvetica'
+        cjk_font = resolve_commercial_safe_cjk_font()
 
         doc = SimpleDocTemplate(filepath, pagesize=A4,
                                 leftMargin=15*mm, rightMargin=15*mm,
@@ -334,24 +359,20 @@ class ReportService:
 
     @staticmethod
     def export_income_statement_pdf(ledger_id, year, month, filepath):
+        """使用仓库内嵌商用合规开源中文字体（LXGWNeoXiHeiPlus.ttf，子集嵌入）将利润表导出为 PDF 文件。"""
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4
         from reportlab.lib.units import mm
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
         from datetime import datetime
+        from app.utils.pdf import resolve_commercial_safe_cjk_font
 
         inc = run_async(_report_repo.get_income_statement_data(ledger_id, year, month))
         ledger_info = run_async(_report_repo.get_ledger_info(ledger_id))
         company = ledger_info.get("company", "")
 
-        try:
-            pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
-            cjk_font = 'STSong-Light'
-        except Exception:
-            cjk_font = 'Helvetica'
+        cjk_font = resolve_commercial_safe_cjk_font()
 
         doc = SimpleDocTemplate(filepath, pagesize=A4,
                                 leftMargin=15*mm, rightMargin=15*mm,
@@ -403,24 +424,20 @@ class ReportService:
 
     @staticmethod
     def export_account_balances_pdf(ledger_id, year, month, filepath):
+        """使用仓库内嵌商用合规开源中文字体（LXGWNeoXiHeiPlus.ttf，子集嵌入）将科目余额表导出为 PDF 文件。"""
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4
         from reportlab.lib.units import mm
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
         from datetime import datetime
+        from app.utils.pdf import resolve_commercial_safe_cjk_font
 
         balances = run_async(_report_repo.get_account_balances(ledger_id, year, month))
         ledger_info = run_async(_report_repo.get_ledger_info(ledger_id))
         company = ledger_info.get("company", "")
 
-        try:
-            pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
-            cjk_font = 'STSong-Light'
-        except Exception:
-            cjk_font = 'Helvetica'
+        cjk_font = resolve_commercial_safe_cjk_font()
 
         doc = SimpleDocTemplate(filepath, pagesize=A4,
                                 leftMargin=15*mm, rightMargin=15*mm,
@@ -476,23 +493,23 @@ class ReportService:
 
     @staticmethod
     def export_vouchers_pdf(ledger_id, year, month, filepath):
+        """使用仓库内嵌商用合规开源中文字体（LXGWNeoXiHeiPlus.ttf，子集嵌入）将记账凭证汇总表导出为 PDF 文件。"""
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import A4
         from reportlab.lib.units import mm
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
         from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-        from reportlab.pdfbase import pdfmetrics
-        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
         from datetime import datetime
+        from app.utils.pdf import resolve_commercial_safe_cjk_font
 
-        pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
+        cjk_font = resolve_commercial_safe_cjk_font()
 
         doc = SimpleDocTemplate(filepath, pagesize=A4,
                                 leftMargin=15*mm, rightMargin=15*mm,
                                 topMargin=15*mm, bottomMargin=15*mm)
         styles = getSampleStyleSheet()
-        cn_style = ParagraphStyle('Chinese', parent=styles['Normal'], fontName='STSong-Light', fontSize=9)
-        cn_bold = ParagraphStyle('ChineseBold', parent=styles['Normal'], fontName='STSong-Light', fontSize=10, leading=14)
+        cn_style = ParagraphStyle('Chinese', parent=styles['Normal'], fontName=cjk_font, fontSize=9)
+        cn_bold = ParagraphStyle('ChineseBold', parent=styles['Normal'], fontName=cjk_font, fontSize=10, leading=14)
 
         elements = []
         elements.append(Paragraph("凭证列表 - {}年{}月".format(year, month), cn_bold))
@@ -514,12 +531,12 @@ class ReportService:
             table_data.append(["", "合计", "{:,.2f}".format(v["total_debit"]), "{:,.2f}".format(v["total_credit"])])
             t = Table(table_data, colWidths=[30*mm, 50*mm, 30*mm, 30*mm])
             t.setStyle(TableStyle([
-                ('FONTNAME', (0, 0), (-1, -1), 'STSong-Light'),
+                ('FONTNAME', (0, 0), (-1, -1), cjk_font),
                 ('FONTSIZE', (0, 0), (-1, -1), 8),
                 ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1a3a5c')),
                 ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
                 ('GRID', (0, 0), (-1, -1), 0.5, colors.grey),
-                ('FONTNAME', (0, -1), (-1, -1), 'STSong-Light'),
+                ('FONTNAME', (0, -1), (-1, -1), cjk_font),
             ]))
             elements.append(t)
             elements.append(Spacer(1, 3*mm))

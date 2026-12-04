@@ -8,7 +8,7 @@ from app.services import LedgerService, ReportService
 
 
 # ── 图表排版：适配「瑞士私行 · 冷白 × 银灰 × 正红」主题 ──
-_CHART_FONT = "'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif"
+_CHART_FONT = "'Inter', 'LXGW Neo XiHei Plus', system-ui, -apple-system, sans-serif"
 _CHART_TEXT = "#121721"
 _CHART_TEXT_SUB = "#525E70"
 _CHART_AXIS_LINE = "#D5DCE6"

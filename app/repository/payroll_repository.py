@@ -7,6 +7,7 @@ from app.models.payroll import Employee, PayrollRecord
 
 class PayrollRepository:
     async def get_employees(self, ledger_id: int, active_only: bool = True):
+        """按账套查询员工档案列表（支持仅返回在职员工）。"""
         async with get_db() as session:
             stmt = select(Employee).where(Employee.ledger_id == ledger_id)
             if active_only:
@@ -15,6 +16,7 @@ class PayrollRepository:
             return (await session.execute(stmt)).scalars().all()
 
     async def create_employee(self, ledger_id: int, **fields):
+        """在账套下创建新的员工薪资档案。"""
         async with get_db() as session:
             employee = Employee(ledger_id=ledger_id, **fields)
             session.add(employee)
@@ -23,6 +25,7 @@ class PayrollRepository:
             return employee
 
     async def save_record(self, ledger_id: int, employee_id: int, period: str, **amounts):
+        """创建或更新员工单月工资发放与社保个税明细记录。"""
         async with get_db() as session:
             employee = await session.get(Employee, employee_id)
             if employee is None or employee.ledger_id != ledger_id:
@@ -66,6 +69,7 @@ class PayrollRepository:
         start_period: str,
         end_period: str,
     ) -> list:
+        """按期间区间统计各部门应发、实发与企业承担成本汇总。"""
         async with get_db() as session:
             department = func.coalesce(func.nullif(Employee.department, ""), "未分配部门")
             stmt = (
@@ -103,6 +107,7 @@ class PayrollRepository:
             } for row in result]
 
     async def get_periods(self, ledger_id: int) -> list:
+        """查询账套下已存在工资记录的全部 YYYYMM 期间列表。"""
         async with get_db() as session:
             stmt = (
                 select(PayrollRecord.period)

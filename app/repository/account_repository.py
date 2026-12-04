@@ -14,6 +14,7 @@ class AccountRepository(BaseRepository):
     model = Account
 
     async def get_all(self, category: str = None, active_only: bool = True):
+        """异步查询会计科目列表（支持仅返回启用科目）。"""
         async with get_db() as session:
             stmt = select(Account)
             if category:
@@ -25,12 +26,14 @@ class AccountRepository(BaseRepository):
             return result.scalars().all()
 
     async def get_by_code(self, code: str):
+        """按科目编码异步查询单个会计科目。"""
         async with get_db() as session:
             stmt = select(Account).where(Account.code == code)
             result = await session.execute(stmt)
             return result.scalar_one_or_none()
 
     async def search(self, keyword: str, limit: int = 10):
+        """按编码或名称关键词模糊检索会计科目。"""
         async with get_db() as session:
             stmt = select(Account).where(
                 (Account.code.contains(keyword)) | (Account.name.contains(keyword))
@@ -39,6 +42,7 @@ class AccountRepository(BaseRepository):
             return result.scalars().all()
 
     async def create(self, code, name, category, **kwargs):
+        """新增一条会计科目记录并持久化入库。"""
         async with get_db() as session:
             account = Account(code=code, name=name, category=category, **kwargs)
             session.add(account)
@@ -47,7 +51,7 @@ class AccountRepository(BaseRepository):
             return account
 
     async def get_defaults(self):
-        """Get default chart of accounts (predefined accounts)."""
+        """获取内置标准会计科目默认配置列表。"""
         async with get_db() as session:
             stmt = select(Account).where(Account.is_active == 1).order_by(Account.code)
             result = await session.execute(stmt)
@@ -129,7 +133,7 @@ class AccountRepository(BaseRepository):
             return row[0] if row and row[0] else 0
 
     async def count_journal_entries(self, account_code: str) -> int:
-        """Count journal entries referencing an account code."""
+        """统计指定科目在分录表中的历史引用次数。"""
         async with get_db() as session:
             stmt = select(func.count()).select_from(JournalEntry).where(
                 JournalEntry.account_code == account_code
@@ -144,6 +148,7 @@ class BankAccountRepository(BaseRepository):
     model = BankAccount
 
     async def get_by_ledger(self, ledger_id: int):
+        """按账套 ID 查询全部银行资金账户。"""
         async with get_db() as session:
             stmt = select(BankAccount).where(
                 and_(BankAccount.ledger_id == ledger_id, BankAccount.is_active == 1)
@@ -152,6 +157,7 @@ class BankAccountRepository(BaseRepository):
             return result.scalars().all()
 
     async def create(self, ledger_id: int, account_no: str, **kwargs):
+        """在指定账套下创建银行账户记录。"""
         async with get_db() as session:
             acct = BankAccount(ledger_id=ledger_id, account_no=account_no, **kwargs)
             session.add(acct)
@@ -160,6 +166,7 @@ class BankAccountRepository(BaseRepository):
             return acct
 
     async def get_statements(self, bank_account_id: int):
+        """查询指定银行账户导入的全部银行流水。"""
         async with get_db() as session:
             stmt = select(BankStatement).where(
                 BankStatement.bank_account_id == bank_account_id
@@ -168,6 +175,7 @@ class BankAccountRepository(BaseRepository):
             return result.scalars().all()
 
     async def get_unmatched_statements(self, bank_account_id: int):
+        """查询指定银行账户尚未对账勾稽的流水明细。"""
         async with get_db() as session:
             stmt = select(BankStatement).where(
                 and_(
@@ -179,6 +187,7 @@ class BankAccountRepository(BaseRepository):
             return result.scalars().all()
 
     async def add_statement(self, bank_account_id: int, **kwargs):
+        """向指定银行账户写入一条银行对账单流水记录。"""
         async with get_db() as session:
             stmt = BankStatement(bank_account_id=bank_account_id, **kwargs)
             session.add(stmt)
@@ -187,9 +196,7 @@ class BankAccountRepository(BaseRepository):
             return stmt
 
     async def match_statement(self, statement_id: int, journal_id: int = None, voucher_no: str = None):
-        """Match a bank statement to a journal entry.
-        Provide either journal_id (direct) or voucher_no (will be resolved to a journal entry).
-        """
+        """将指定银行流水与记账凭证号标记为已勾稽。"""
         from app.models.voucher import Voucher, JournalEntry
         async with get_db() as session:
             if journal_id is None and voucher_no is not None:
@@ -213,6 +220,7 @@ class BankAccountRepository(BaseRepository):
             return stmt
 
     async def unmatch_statement(self, statement_id: int):
+        """解除指定银行流水的对账勾稽关联。"""
         async with get_db() as session:
             stmt = await session.get(BankStatement, statement_id)
             if stmt:
@@ -491,6 +499,7 @@ class AuxiliaryRepository(BaseRepository):
     model = AuxiliaryCategory
 
     async def get_by_ledger(self, ledger_id: int, aux_type: str = None):
+        """按账套及可选分类查询辅助核算项目列表。"""
         async with get_db() as session:
             stmt = select(AuxiliaryCategory).where(
                 AuxiliaryCategory.ledger_id == ledger_id
@@ -501,6 +510,7 @@ class AuxiliaryRepository(BaseRepository):
             return result.scalars().all()
 
     async def create(self, ledger_id: int, aux_type: str, code: str, name: str, **kwargs):
+        """在指定账套下创建辅助核算档案项目。"""
         async with get_db() as session:
             aux = AuxiliaryCategory(
                 ledger_id=ledger_id, aux_type=aux_type,
@@ -512,7 +522,7 @@ class AuxiliaryRepository(BaseRepository):
             return aux
 
     async def get_entry_auxiliaries(self, entry_id: int):
-        """Get auxiliary mappings for a journal entry."""
+        """查询单条凭证分录关联的全部辅助核算维度。"""
         async with get_db() as session:
             stmt = select(VoucherEntryAuxiliary).where(
                 VoucherEntryAuxiliary.entry_id == entry_id
@@ -521,6 +531,7 @@ class AuxiliaryRepository(BaseRepository):
             return result.scalars().all()
 
     async def save_entry_auxiliary(self, entry_id: int, aux_type: str, aux_id: int, aux_name: str = ""):
+        """保存凭证分录与辅助核算项目的关联映射。"""
         async with get_db() as session:
             mapping = VoucherEntryAuxiliary(
                 entry_id=entry_id, aux_type=aux_type,
@@ -531,7 +542,7 @@ class AuxiliaryRepository(BaseRepository):
             return mapping
 
     async def save_aux_mapping(self, entry_id: int, aux_type: str, aux_id: int, aux_name: str = None):
-        """Save auxiliary mapping for an entry — deletes existing mapping for same entry+type first."""
+        """批量保存分录级辅助核算映射关系。"""
         async with get_db() as session:
             await session.execute(
                 text("DELETE FROM voucher_entry_auxiliaries WHERE entry_id = :eid AND aux_type = :at"),
@@ -548,7 +559,7 @@ class AuxiliaryRepository(BaseRepository):
             return None
 
     async def get_aux_mapping(self, entry_id: int) -> list:
-        """Get all auxiliary mappings for a journal entry, returned as list of dicts."""
+        """查询指定分录或账套的辅助核算映射明细。"""
         async with get_db() as session:
             stmt = select(VoucherEntryAuxiliary).where(
                 VoucherEntryAuxiliary.entry_id == entry_id
@@ -564,7 +575,7 @@ class AuxiliaryRepository(BaseRepository):
             ]
 
     async def get_aux_balance(self, ledger_id: int, aux_type: str, year: int = None, month: int = None) -> list:
-        """Auxiliary balance report: aggregate debit/credit per auxiliary item."""
+        """按辅助核算维度汇总期初、本期及期末余额。"""
         date_filter = ""
         params = {"ledger_id": ledger_id, "aux_type": aux_type}
         if year is not None:
@@ -590,7 +601,7 @@ class AuxiliaryRepository(BaseRepository):
             return [dict(r._mapping) for r in result]
 
     async def multi_aux_search(self, ledger_id: int, aux_filters: list, year: int = None, month: int = None) -> list:
-        """Multi-dimensional cross query: aux_filters = [(aux_type, aux_id), ...]."""
+        """按多维度辅助核算条件联合检索凭证与分录。"""
         if not aux_filters:
             return []
         joins = []

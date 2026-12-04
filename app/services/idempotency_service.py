@@ -11,11 +11,13 @@ from app.services._utils import run_async
 
 
 def compute_request_hash(payload: dict) -> str:
+    """对请求载荷执行规范化 JSON 序列化并计算 SHA-256 摘要哈希。"""
     canonical = json.dumps(payload or {}, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 async def _lookup_async(scope: str, key: str, req_hash: str) -> Optional[dict]:
+    """异步查询幂等键记录，校验载荷哈希一致性并返回可重放响应。"""
     async with get_db() as session:
         rec = (
             await session.execute(
@@ -45,6 +47,7 @@ async def _save_async(
     status_code: int,
     response_body: dict,
 ) -> None:
+    """异步持久化接口幂等键、请求哈希与最终响应快照。"""
     async with get_db() as session:
         existing = (
             await session.execute(
@@ -75,6 +78,7 @@ class IdempotencyService:
 
     @staticmethod
     def check_replay(scope: str, idempotency_key: Optional[str], payload: dict) -> Optional[dict]:
+        """检查请求幂等键是否已处理；若命中则直接返回缓存响应防止重复写入。"""
         clean_key = (idempotency_key or "").strip()
         if not clean_key:
             return None
@@ -97,6 +101,7 @@ class IdempotencyService:
         response_body: dict,
         status_code: int = 200,
     ) -> None:
+        """将本次写操作响应结果与幂等键落库保存供后续重试安全重放。"""
         clean_key = (idempotency_key or "").strip()
         if not clean_key:
             return

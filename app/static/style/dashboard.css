@@ -440,33 +440,6 @@
     height: 1px !important;
 }
 
-/* ===== 快速操作卡片 ===== */
-.quick-action-card {
-    border-radius: var(--radius-lg) !important;
-    padding: 16px 20px;
-    cursor: pointer;
-    transition: all var(--duration-normal) var(--anim-smooth);
-    border: 1px solid var(--glass-border) !important;
-    background: #FFFFFF !important;
-}
-.quick-action-card:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-card-hover);
-    border-color: var(--c-border-glow);
-}
-.quick-action-card:active {
-    transform: translateY(0) scale(0.98);
-}
-
-/* ===== 最近凭证表格行 ===== */
-.recent-voucher-row {
-    transition: background var(--duration-fast);
-    cursor: pointer;
-}
-.recent-voucher-row:hover {
-    background: var(--c-primary-light);
-}
-
 /* ===== 空状态增强 ===== */
 .empty-state-wrapper {
     text-align: center;
@@ -520,13 +493,6 @@
 .q-card .echarts,
 .q-card canvas {
     border-radius: var(--radius-sm);
-}
-
-.chart-container {
-    min-height: 256px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
 }
 
 .chart-card {
@@ -721,61 +687,6 @@
 }
 .chart-empty-icon { color: var(--c-text-muted); opacity: 0.65; }
 .chart-empty-text { font-size: 15px; font-weight: 600; color: var(--c-text-secondary); }
-
-/* ===== 可选 /swarm-visual 布局体检 HUD ===== */
-.swarm-hud-bar {
-    position: fixed;
-    right: 18px;
-    bottom: 18px;
-    z-index: 9500;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 14px;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.96);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border: 1px solid rgba(200, 16, 46, 0.30);
-    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    color: #121721;
-}
-.swarm-hud-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #0F766E;
-    box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.18);
-}
-.swarm-hud-dot.is-warn {
-    background: #C8102E;
-    box-shadow: 0 0 0 3px rgba(200, 16, 46, 0.20);
-}
-.swarm-hud-btn {
-    background: rgba(200, 16, 46, 0.08);
-    border: 1px solid rgba(200, 16, 46, 0.25);
-    color: #C8102E;
-    border-radius: 6px;
-    padding: 2px 8px;
-    font-size: 11px;
-    cursor: pointer;
-    font-family: var(--font-mono);
-}
-.swarm-hud-btn:hover {
-    background: #C8102E;
-    color: #FFFFFF;
-}
-body.swarm-hud-outline .q-card,
-body.swarm-hud-outline .main-content-area,
-body.swarm-hud-outline .sidebar-nav {
-    outline: 1px dashed rgba(200, 16, 46, 0.34) !important;
-    outline-offset: -1px;
-}
-body.swarm-hud-outline .swarm-overflow-flag {
-    outline: 2px solid #C8102E !important;
-}
 
 @media (prefers-reduced-motion: reduce) {
     .kpi-beam { animation: none !important; }

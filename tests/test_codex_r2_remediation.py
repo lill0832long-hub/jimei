@@ -291,16 +291,17 @@ class TestCodexR2Remediation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run_async(VoucherRepository().create_with_entries(self.lid2, "2026-04-02", "坏值仓库测试", entries))
 
+        # 遗留 /api/v3/fa/create 废弃路由已下线 -> 404
         tok = self._login("r2_admin", "Admin@1234")["access_token"]
-        r_nan = self.client.post(
+        r_v3 = self.client.post(
             f"/api/v3/fa/create?ledger_id={self.lid1}&asset_code=FA-NAN&asset_name=Bad&original_value=nan&useful_life_months=12",
             headers={"Authorization": f"Bearer {tok}"},
         )
-        self.assertEqual(r_nan.status_code, 400)
+        self.assertEqual(r_v3.status_code, 404)
 
-    # ── P1-4: 未绑定账套非管理员默认拒绝 + v3 写路由功能权限 + 早退安全响应头 ──
+    # ── P1-4: 未绑定账套非管理员默认拒绝 + /api/v1/* 写路由功能权限 + 早退安全响应头 ──
 
-    def test_05_p1_unbound_ledger_fail_closed_and_v3_write_permissions(self):
+    def test_05_p1_unbound_ledger_fail_closed_and_v1_write_permissions(self):
         from app.security import enforce_ledger_access
 
         with self.assertRaises(HTTPException) as ctx:
@@ -309,14 +310,21 @@ class TestCodexR2Remediation(unittest.TestCase):
 
         # 未登录早退分支仍携带统一安全响应头（使用无 Cookie 的干净客户端）
         self.client.cookies.clear()
-        r_unauth = self.client.get(f"/api/v3/fa/list?ledger_id={self.lid1}")
+        r_unauth = self.client.get(f"/api/v1/counterparties?ledger_id={self.lid1}")
         self.assertEqual(r_unauth.status_code, 401)
         self.assertEqual(r_unauth.headers.get("x-content-type-options"), "nosniff")
         self.assertEqual(r_unauth.headers.get("x-frame-options"), "SAMEORIGIN")
 
-        # viewer 调用 v3 写路由一律 403
+        # viewer 调用 /api/v1/* 写路由一律 403，遗留 /api/v3/* 写路由已清理（404）
         v_tok = self._login("r2_viewer", "View@1234")["access_token"]
         v_h = {"Authorization": f"Bearer {v_tok}"}
+        r_cp = self.client.post(
+            "/api/v1/counterparties",
+            headers=v_h,
+            json={"ledger_id": self.lid1, "code": "V-DENY", "name": "Viewer禁止新建"},
+        )
+        self.assertEqual(r_cp.status_code, 403, f"viewer create counterparty got {r_cp.status_code}: {r_cp.text}")
+        self.assertEqual(r_cp.headers.get("x-content-type-options"), "nosniff")
         for url in (
             f"/api/v3/fa/create?ledger_id={self.lid1}&asset_code=FA-V1&asset_name=Desk&original_value=1000&useful_life_months=12",
             f"/api/v3/bank/create?ledger_id={self.lid1}&account_no=6222021234567890&bank_name=ICBC",
@@ -325,7 +333,7 @@ class TestCodexR2Remediation(unittest.TestCase):
             f"/api/v3/period/reverse?ledger_id={self.lid1}&year=2026&month=3",
         ):
             r = self.client.post(url, headers=v_h)
-            self.assertEqual(r.status_code, 403, f"{url} returned {r.status_code}: {r.text}")
+            self.assertEqual(r.status_code, 404, f"{url} should be 404, got {r.status_code}")
             self.assertEqual(r.headers.get("x-content-type-options"), "nosniff")
 
     # ── P1-5: 刷新令牌并发轮换与邀请码/短信原子消费 ──
@@ -481,15 +489,14 @@ class TestCodexR2Remediation(unittest.TestCase):
         ok_pdf = StorageService.save_upload(self.lid1, "real_invoice.pdf", b"%PDF-1.4\n%ok\n%%EOF")
         self.assertEqual(ok_pdf["file_type"], "pdf")
 
-        # 超大标注（>256KB）直接 413 拒绝
+        # 开发调试标注路由已在上线前移除 -> 404
         admin_tok = self._login("r2_admin", "Admin@1234")["access_token"]
-        big_payload = '{"pad":"' + ("A" * (270 * 1024)) + '"}'
-        r_big = self.client.post(
+        r_annot = self.client.post(
             "/api/v1/annotations/test_page",
-            content=big_payload.encode("utf-8"),
+            content=b'{"a":1}',
             headers={"Authorization": f"Bearer {admin_tok}", "Content-Type": "application/json"},
         )
-        self.assertEqual(r_big.status_code, 413)
+        self.assertEqual(r_annot.status_code, 404)
 
         # XLSX 公式注入字符转义
         for dangerous in ("=CMD|' /C calc'!A0", "+1+1", "-2+3", "@SUM(A1:A2)", "  =HYPERLINK(\"http://x\")", "\t=1+1"):
@@ -700,31 +707,11 @@ class TestCodexR2Remediation(unittest.TestCase):
         from app.services.voucher_service import VoucherService
         from app.repository.voucher_repository import VoucherRepository
 
-        acc_tok = self._login("r2_acc", "Acc@1234")["access_token"]
-        headers = {"Authorization": f"Bearer {acc_tok}"}
-
-        # 固资 API 拒绝 > 1e12 元与 1e100 有限大数（必须 400，严禁 200 落库或 500 崩溃）
-        for bad_val in ("1000000000001", "1e100", "1e308", "999999999999999999999"):
-            r = self.client.post(
-                f"/api/v3/fa/create?ledger_id={self.lid1}&asset_code=FA_BIG&asset_name=Big&original_value={bad_val}&useful_life_months=12",
-                headers=headers,
-            )
-            self.assertEqual(r.status_code, 400, f"original_value={bad_val} got {r.status_code}: {r.text}")
-
-        # 正常固资创建后，处置收入超界也必须返回 400
-        r_ok = self.client.post(
-            f"/api/v3/fa/create?ledger_id={self.lid1}&asset_code=FA_OK_R3&asset_name=NormalAsset&original_value=12000&useful_life_months=36",
-            headers=headers,
+        # 固资服务层直接调用拒绝超界原值 / 非法大数 / 超界处置收入（遗留 /api/v3/fa/* 已下线）
+        fa_ok = FixedAssetService.create(
+            self.lid1, "FA_OK_R3", "NormalAsset", 1200000, 36, purchase_date="2026-01-01"
         )
-        self.assertEqual(r_ok.status_code, 200)
-        aid = r_ok.json()["id"]
-        r_disp_bad = self.client.post(
-            f"/api/v3/fa/{aid}/dispose?dispose_type=sale&proceeds=1e100",
-            headers=headers,
-        )
-        self.assertEqual(r_disp_bad.status_code, 400)
-
-        # 服务层直接调用也拒绝超界原值/处置收入
+        aid = fa_ok["id"] if isinstance(fa_ok, dict) else fa_ok.id
         with self.assertRaises(ValueError):
             FixedAssetService.create(self.lid1, "FA_DIRECT", "DirectBig", 10**14 + 1, 12)
         with self.assertRaises(ValueError):
@@ -917,13 +904,11 @@ class TestCodexR2Remediation(unittest.TestCase):
         self.assertLess(read_n3, 11 * 1024 * 1024, f"read {read_n3} bytes instead of stopping early")
         self.assertEqual(hdrs3.get("x-content-type-options"), "nosniff")
 
-        # 6) 标注接口无 Content-Length（chunked/streaming）：在 ~256 KiB 处中止，不读完 1 MiB
-        annot_chunks = [b'{"pad":"'] + [chunk_64k] * 16 + [b'"}']
-        st4, hdrs4, read_n4 = asyncio.run(
-            _raw_asgi_stream_post("/api/v1/annotations/dashboard", admin_tok, "application/json", annot_chunks, None)
+        # 6) 废弃标注接口已彻底下线（返回 404 且依然带统一安全响应头）
+        st4, hdrs4, _ = asyncio.run(
+            _raw_asgi_stream_post("/api/v1/annotations/dashboard", admin_tok, "application/json", [b'{"a":1}'], None)
         )
-        self.assertEqual(st4, 413)
-        self.assertLess(read_n4, 384 * 1024, f"annotation read {read_n4} bytes")
+        self.assertEqual(st4, 404)
         self.assertEqual(hdrs4.get("x-content-type-options"), "nosniff")
 
     # ── R4-F1: 初始化向导（setup_wizard）权限收归全局 admin，严禁 tenant_admin 写公共科目/建账套 ──

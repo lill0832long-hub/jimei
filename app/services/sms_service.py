@@ -31,6 +31,7 @@ SMS_MAX_ATTEMPTS = 5
 
 
 def validate_phone(phone: str) -> str:
+    """清洗并校验中国大陆 11 位手机号格式，非法则抛出 ValueError。"""
     cleaned = re.sub(r"[\s\-]+", "", str(phone or "").strip())
     if not PHONE_REGEX.match(cleaned):
         raise ValueError("请输入有效的 11 位中国大陆手机号")
@@ -38,6 +39,7 @@ def validate_phone(phone: str) -> str:
 
 
 def validate_password_strength(password: str) -> str:
+    """校验注册/重置密码满足最低长度与复杂度安全要求。"""
     pwd = str(password or "")
     if len(pwd) < 8:
         raise ValueError("密码长度不能少于 8 位")
@@ -51,15 +53,18 @@ def validate_password_strength(password: str) -> str:
 
 
 def _hash_code(phone: str, purpose: str, code: str) -> str:
+    """对手机号、业务场景与短信验证码执行加盐 SHA-256 哈希防明文落库。"""
     raw = f"{phone}:{purpose}:{code.strip()}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
 def _sms_provider() -> str:
+    """读取当前配置的短信通道提供方（mock / aliyun / tencent 等）。"""
     return (os.getenv("NIVO_SMS_PROVIDER") or "mock").strip().lower()
 
 
 def _dispatch_sms(phone: str, purpose: str, code: str) -> dict:
+    """按配置通道派发短信验证码（生产环境默认禁止降级使用 mock 通道）。"""
     from app.security import is_production_env
     provider = _sms_provider()
     is_prod = is_production_env()
@@ -91,6 +96,7 @@ def _dispatch_sms(phone: str, purpose: str, code: str) -> dict:
 
 async def _send_code_async(phone: str, purpose: str, client_ip: str, bypass_cooldown: bool = False) -> dict:
     # 先校验通道可用性（例如生产禁用 mock 时不落盘无效记录）
+    """异步校验冷却期、频率限制后生成、落库并发送 6 位短信验证码。"""
     from app.security import is_production_env
     if _sms_provider() == "mock" and is_production_env() and os.getenv("NIVO_ALLOW_MOCK_SMS_IN_PROD", "false").strip().lower() not in ("1", "true", "yes"):
         raise RuntimeError("生产环境禁止使用 mock 短信通道，请配置 NIVO_SMS_PROVIDER=aliyun 或 tencent")
@@ -188,6 +194,7 @@ async def consume_sms_code_in_session(session, phone: str, purpose: str, code: s
 
 
 async def _verify_code_async(phone: str, purpose: str, code: str, consume: bool = True) -> bool:
+    """异步核验短信验证码哈希、有效期与最大试错次数并支持原子消费。"""
     now = int(time.time())
     clean_code = str(code or "").strip()
     if len(clean_code) != 6 or not clean_code.isdigit():
@@ -253,6 +260,7 @@ class SmsService:
 
     @staticmethod
     def send_code(phone: str, purpose: str, client_ip: str = "local", bypass_cooldown: bool = False) -> dict:
+        """发送注册或认证场景的 6 位短信验证码并执行同号冷却与防刷拦截。"""
         clean_phone = validate_phone(phone)
         p = str(purpose or "").strip().lower()
         if p not in VALID_SMS_PURPOSES:
@@ -261,6 +269,7 @@ class SmsService:
 
     @staticmethod
     def verify_code(phone: str, purpose: str, code: str, consume: bool = True) -> bool:
+        """核验用户提交的短信验证码是否有效并默认标记已消费防止重放。"""
         clean_phone = validate_phone(phone)
         p = str(purpose or "").strip().lower()
         if p not in VALID_SMS_PURPOSES:

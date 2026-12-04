@@ -12,11 +12,7 @@ class ReportRepository:
     """Read-only queries for report generation."""
 
     async def get_account_balances(self, ledger_id: int, year: int, month: int):
-        """Get account balances with opening + period activity.
-
-        Uses batch GROUP BY queries instead of per-account N+1 queries.
-        3 queries total regardless of account count.
-        """
+        """高效聚合计算账套指定年月的科目余额表（期初/本期/本年/期末）。"""
         async with get_db() as session:
             date_prefix = f"{year:04d}-{month:02d}"
             year_prefix = f"{year:04d}-"
@@ -124,7 +120,7 @@ class ReportRepository:
             return balances
 
     async def get_chart_series(self, ledger_id: int, periods: list) -> dict:
-        """Return chart-ready monthly P&L and cash-flow data for exact periods."""
+        """按多期间列表批量计算经营分析图表营收/成本/利润序列。"""
         labels = [f"{year:04d}-{month:02d}" for year, month in periods]
         period_keys = set(labels)
         async with get_db() as session:
@@ -178,7 +174,7 @@ class ReportRepository:
         }
 
     async def get_income_structure(self, ledger_id: int, year: int, month: int) -> dict:
-        """Return non-overlapping current-month revenue and expense composition."""
+        """汇总指定期间各收入科目明细与占比构成。"""
         period = f"{year:04d}-{month:02d}"
         async with get_db() as session:
             stmt = (
@@ -220,7 +216,7 @@ class ReportRepository:
             return {"revenue": revenue, "expense": expense}
 
     async def get_monthly_trend(self, ledger_id: int, months: int = 6):
-        """Get monthly revenue/expense trend (supports both 5xxx & 6xxx, excludes closing entries)."""
+        """计算最近 N 个月的月度收支与净利润变化趋势。"""
         async with get_db() as session:
             income_stmt = select(
                 func.substr(Voucher.date, 1, 7).label("month"),
@@ -265,11 +261,7 @@ class ReportRepository:
             return {"income": list(income_rows), "expense": list(expense_rows)}
 
     async def get_balance_sheet_data(self, ledger_id: int, year: int, month: int) -> dict:
-        """Get balance sheet data using batch queries (fixes N+1 problem).
-
-        Returns the same structure as database.report.get_balance_sheet().
-        Uses 4 batch queries total instead of 30+ per-account queries.
-        """
+        """按会计准则结构组装资产负债表（资产/负债/权益及平衡校验）。"""
         async with get_db() as session:
             # 1. Get all active accounts with their categories
             acct_stmt = select(Account).where(Account.is_active == 1).order_by(Account.code)
@@ -705,11 +697,7 @@ class ReportRepository:
             }
 
     async def get_income_statement_data(self, ledger_id: int, year: int, month: int) -> dict:
-        """Get income statement data using batch queries (fixes N+1 problem).
-
-        Returns the same structure as database.report.get_income_statement().
-        Uses 4 batch queries total instead of 20+ per-account queries.
-        """
+        """按会计准则结构组装利润表（含多级子科目汇总与防重逻辑）。"""
         async with get_db() as session:
             # 1. Get all active accounts
             acct_stmt = select(Account).where(Account.is_active == 1).order_by(Account.code)
@@ -1109,7 +1097,7 @@ class ReportRepository:
             }
 
     async def get_ledger_info(self, ledger_id: int) -> dict:
-        """Get ledger/company info for report headers."""
+        """查询导出报表抬头所需的账套与企业名称信息。"""
         async with get_db() as session:
             stmt = select(Ledger).where(Ledger.id == ledger_id)
             result = await session.execute(stmt)
@@ -1122,7 +1110,7 @@ class ReportRepository:
             }
 
     async def get_vouchers_for_export(self, ledger_id: int, year: int, month: int, limit: int = 10000) -> list:
-        """Get vouchers with entries for CSV/PDF export."""
+        """查询指定期间已过账（posted）记账凭证及分录明细供报表导出（默认上限 10,000 条）。"""
         async with get_db() as session:
             # Get vouchers for the period
             voucher_stmt = select(Voucher).where(

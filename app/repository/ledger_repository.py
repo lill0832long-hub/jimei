@@ -11,15 +11,18 @@ class LedgerRepository(BaseRepository):
     model = Ledger
 
     async def get_all(self):
+        """异步查询系统内全部核算账套列表。"""
         async with get_read_db() as session:
             result = await session.execute(select(Ledger))
             return result.scalars().all()
 
     async def get_by_id(self, ledger_id: int):
+        """按账套 ID 异步查询单个账套记录。"""
         async with get_read_db() as session:
             return await session.get(Ledger, ledger_id)
 
     async def create(self, name, company="默认公司", currency="CNY", **kwargs):
+        """创建新核算账套并写入基础会计配置。"""
         async with get_db() as session:
             ledger = Ledger(name=name, company=company, currency=currency, **kwargs)
             session.add(ledger)
@@ -28,6 +31,7 @@ class LedgerRepository(BaseRepository):
             return ledger
 
     async def update(self, ledger_id: int, **kwargs):
+        """更新指定账套的名称、公司名称或会计年度设置。"""
         async with get_db() as session:
             ledger = await session.get(Ledger, ledger_id)
             if ledger:
@@ -36,6 +40,7 @@ class LedgerRepository(BaseRepository):
             return ledger
 
     async def delete(self, ledger_id: int) -> bool:
+        """删除指定账套及其级联关联数据。"""
         async with get_db() as session:
             ledger = await session.get(Ledger, ledger_id)
             if ledger:
@@ -44,7 +49,7 @@ class LedgerRepository(BaseRepository):
             return False
 
     async def get_account_ledger(self, ledger_id: int, account_code: str, year: int, month: int) -> dict:
-        """Get account ledger: all journal entries for an account in a period with running balance."""
+        """查询指定科目在期间范围内的逐笔明细账及滚算余额。"""
         async with get_db() as session:
             acct_stmt = select(Account).where(
                 Account.code == account_code,
@@ -104,7 +109,7 @@ class LedgerRepository(BaseRepository):
             }
 
     async def get_general_ledger(self, ledger_id: int, account_code: str = None, year: int = None, month: int = None) -> list:
-        """Get general ledger: all posted journal entries, optionally filtered by account and period."""
+        """按月汇总查询指定账套的总分类账发生额与余额。"""
         date_filter = ""
         params = {"ledger_id": ledger_id}
         if account_code is not None:

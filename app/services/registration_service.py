@@ -27,10 +27,12 @@ USERNAME_REGEX = re.compile(r"^[A-Za-z0-9_.\-]{3,40}$")
 
 
 def _now_str() -> str:
+    """返回当前本地时间的 YYYY-MM-DD HH:MM:SS 格式化字符串。"""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _validate_username(username: str) -> str:
+    """校验注册用户名格式（字母数字下划线及长度限制）。"""
     uname = str(username or "").strip()
     if not USERNAME_REGEX.match(uname):
         raise ValueError("登录账号须为 3-40 位字母、数字、下划线或连字符")
@@ -38,6 +40,7 @@ def _validate_username(username: str) -> str:
 
 
 async def _ensure_username_available_in_session(session, username: str) -> None:
+    """在当前数据库事务内校验用户名未被现有用户或待审申请占用。"""
     exists_u = (await session.execute(select(User.id).where(User.username == username))).scalar_one_or_none()
     if exists_u is not None:
         raise ValueError(f"登录账号 '{username}' 已被注册，请更换")
@@ -56,6 +59,7 @@ async def _ensure_username_available_in_session(session, username: str) -> None:
 
 
 async def _ensure_username_available(username: str) -> None:
+    """独立只读会话校验目标用户名是否可用于新注册。"""
     async with get_read_db() as session:
         await _ensure_username_available_in_session(session, username)
 
@@ -75,6 +79,7 @@ class RegistrationService:
         accounting_standard: str = "small_business",
         display_name: str = "",
     ) -> dict:
+        """核验短信验证码后完成 SaaS 企业自助注册（自动建独立账套与企业管理员）。"""
         comp = str(company_name or "").strip()
         if len(comp) < 2:
             raise ValueError("请填写完整的企业名称（至少 2 个字符）")
@@ -160,6 +165,7 @@ class RegistrationService:
         note: str = "",
         created_by: Optional[int] = None,
     ) -> dict:
+        """由会计生成带有效期与使用次数上限的客户门户邀请码。"""
         days = max(1, min(90, int(expire_days or 7)))
         uses = max(1, min(50, int(max_uses or 1)))
         exp_str = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
@@ -211,6 +217,7 @@ class RegistrationService:
 
     @staticmethod
     def list_portal_invites(ledger_id: int) -> list[dict]:
+        """查询指定账套下已签发的全部客户门户邀请码及使用状态。"""
         async def _list():
             now_s = _now_str()
             async with get_db() as session:
@@ -255,6 +262,7 @@ class RegistrationService:
 
     @staticmethod
     def revoke_portal_invite(ledger_id: int, invite_id: int) -> dict:
+        """主动吊销指定客户门户邀请码，阻止后续继续注册使用。"""
         async def _revoke():
             async with get_db() as session:
                 inv = (
@@ -274,6 +282,7 @@ class RegistrationService:
 
     @staticmethod
     def inspect_portal_invite(invite_code: str) -> dict:
+        """公开核验邀请码是否有效并返回对应企业与客户名称摘要。"""
         code = str(invite_code or "").strip().upper()
         if not code:
             raise ValueError("请输入邀请码")
@@ -317,6 +326,7 @@ class RegistrationService:
         sms_code: str,
         display_name: str = "",
     ) -> dict:
+        """核验邀请码与短信码后原子扣减配额并创建绑定客户的门户账号。"""
         code = str(invite_code or "").strip().upper()
         uname = _validate_username(username)
         validate_password_strength(password)
@@ -406,6 +416,7 @@ class RegistrationService:
         tax_no: str = "",
         ledger_id: Optional[int] = None,
     ) -> dict:
+        """核验短信码后提交外部客户门户自助开通申请（待会计审核绑定）。"""
         comp = str(company_name or "").strip()
         if len(comp) < 2:
             raise ValueError("请填写企业名称")
@@ -457,6 +468,7 @@ class RegistrationService:
 
     @staticmethod
     def list_portal_applications(ledger_id: int, status: Optional[str] = None) -> list[dict]:
+        """查询指定账套下待审或已审的客户门户自主开通申请列表。"""
         async def _list():
             async with get_read_db() as session:
                 cond = [PortalRegistrationRequest.ledger_id == ledger_id]
@@ -502,6 +514,7 @@ class RegistrationService:
         auto_create_counterparty: bool = False,
         review_note: str = "",
     ) -> dict:
+        """由会计审批客户自主注册申请（通过时绑定/新建往来单位并激活账号）。"""
         act = str(action or "").strip().lower()
         if act not in ("approve", "reject"):
             raise ValueError("审批动作须为 approve（通过）或 reject（拒绝）")

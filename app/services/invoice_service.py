@@ -18,6 +18,7 @@ class InvoiceService:
 
     @staticmethod
     def _money(value) -> Decimal:
+        """使用 Decimal 四舍五入将金额统一量化为两位小数，避免浮点精度误差。"""
         try:
             return Decimal(str(value or 0)).quantize(_MONEY_QUANT, rounding=ROUND_HALF_UP)
         except (InvalidOperation, TypeError, ValueError) as exc:
@@ -25,6 +26,7 @@ class InvoiceService:
 
     @staticmethod
     def _normalize_payload(payload: dict) -> dict:
+        """标准化并校验发票入参字段（类型、号码、税额与价税合计勾稽关系）。"""
         normalized = dict(payload)
         normalized["invoice_type"] = str(payload.get("invoice_type") or "").strip().lower()
         normalized["invoice_code"] = str(payload.get("invoice_code") or "").strip() or None
@@ -145,26 +147,32 @@ class InvoiceService:
 
     @staticmethod
     def get(ledger_id: int, invoice_id: int):
+        """在账套隔离范围内查询单张发票详情记录。"""
         return to_dict(run_async(_invoice_repo.get_for_ledger(ledger_id, invoice_id)))
 
     @staticmethod
     def get_all(ledger_id: int, **filters):
+        """按筛选条件查询指定账套的进项/销项发票列表。"""
         return to_dict(run_async(_invoice_repo.get_by_ledger(ledger_id, **filters)))
 
     @staticmethod
     def get_summary(ledger_id: int, year: int = None, month: int = None):
+        """汇总指定账套及期间内的进销项发票张数、金额与税额统计。"""
         return run_async(_invoice_repo.get_summary(ledger_id, year=year, month=month))
 
     @staticmethod
     def link_voucher(ledger_id: int, invoice_id: int, voucher_no: str):
+        """建立发票记录与对应记账凭证号的业务关联。"""
         return run_async(_invoice_repo.link_voucher(ledger_id, invoice_id, voucher_no))
 
     @staticmethod
     def get_vouchers(ledger_id: int, invoice_id: int):
+        """查询与指定发票已关联的全部记账凭证记录。"""
         return run_async(_invoice_repo.get_vouchers(ledger_id, invoice_id))
 
     @staticmethod
     def create(ledger_id: int, invoice_type: str, invoice_no: str, **kwargs):
+        """校验并登记新发票，自动计算价税合计与校验规则。"""
         payload = InvoiceService._normalize_payload({
             **kwargs,
             "invoice_type": invoice_type,
@@ -183,6 +191,7 @@ class InvoiceService:
 
     @staticmethod
     def analyze(ledger_id: int, invoice_id: int):
+        """对单张发票执行号码、金额税率及重复性等合规规则分析。"""
         invoice = InvoiceService.get(ledger_id, invoice_id)
         if not invoice:
             raise FileNotFoundError(f"发票 {invoice_id} 不存在")
@@ -201,6 +210,7 @@ class InvoiceService:
 
     @staticmethod
     def verify(ledger_id: int, invoice_id: int):
+        """执行发票核验流程并根据规则检查结果更新核验状态。"""
         analysis = InvoiceService.analyze(ledger_id, invoice_id)
         if analysis["passed"]:
             updated = run_async(_invoice_repo.update_fields(
@@ -315,6 +325,7 @@ class InvoiceService:
         settlement_account_name: str = None,
         deductible_tax: bool = True,
     ) -> dict:
+        """依据发票金额与税额自动生成对应进项/销项记账凭证并建立关联。"""
         invoice = InvoiceService.get(ledger_id, invoice_id)
         if not invoice:
             raise FileNotFoundError(f"发票 {invoice_id} 不存在")

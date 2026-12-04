@@ -368,9 +368,9 @@ class RestApiV1AndV3SecurityTests(IsolatedBurnInTestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
-    def test_auth_login_refresh_me_and_v3_hardening(self):
-        # 1. 未认证访问 /api/v3/* 与 /api/v1/* 均返回 401
-        self.assertEqual(self.client.get(f"/api/v3/fa/list?ledger_id={self.lid1}").status_code, 401)
+    def test_auth_login_refresh_me_and_legacy_v3_removed(self):
+        # 1. 未认证访问 /api/v1/* 返回 401；遗留 /api/v3/* 已清理返回 404
+        self.assertEqual(self.client.get(f"/api/v3/fa/list?ledger_id={self.lid1}").status_code, 404)
         self.assertEqual(self.client.get(f"/api/v1/counterparties?ledger_id={self.lid1}").status_code, 401)
 
         # 2. 登录签发 JWT + HttpOnly 签名 Cookie
@@ -386,21 +386,20 @@ class RestApiV1AndV3SecurityTests(IsolatedBurnInTestCase):
         self.assertEqual(ref_res.status_code, 200)
         new_access = ref_res.json()["access_token"]
 
-        # 4. Bearer JWT 访问 /api/v1/auth/me 与 /api/v3/fa/list 成功
+        # 4. Bearer JWT 访问 /api/v1/auth/me 成功；遗留 /api/v3/fa/list 返回 404
         headers = {"Authorization": f"Bearer {new_access}"}
         me = self.client.get("/api/v1/auth/me", headers=headers)
         self.assertEqual(me.status_code, 200)
         self.assertEqual(me.json()["user"]["username"], "admin_test")
 
-        v3_ok = self.client.get(f"/api/v3/fa/list?ledger_id={self.lid1}", headers=headers)
-        self.assertEqual(v3_ok.status_code, 200)
-        self.assertTrue(v3_ok.json()["success"])
+        v3_gone = self.client.get(f"/api/v3/fa/list?ledger_id={self.lid1}", headers=headers)
+        self.assertEqual(v3_gone.status_code, 404)
 
     def test_cross_ledger_idor_and_portal_role_isolation(self):
         acc_tok = self._login("acc_l1", "Acc@123")["access_token"]
         acc_headers = {"Authorization": f"Bearer {acc_tok}"}
 
-        # 账套 A 会计访问账套 A 允许，访问账套 B 在 v1 & v3 均返回 403
+        # 账套 A 会计访问账套 A 允许，访问账套 B 在 v1 返回 403
         self.assertEqual(
             self.client.get(f"/api/v1/counterparties?ledger_id={self.lid1}", headers=acc_headers).status_code, 200
         )
@@ -408,17 +407,17 @@ class RestApiV1AndV3SecurityTests(IsolatedBurnInTestCase):
             self.client.get(f"/api/v1/counterparties?ledger_id={self.lid2}", headers=acc_headers).status_code, 403
         )
         self.assertEqual(
-            self.client.get(f"/api/v3/fa/list?ledger_id={self.lid2}", headers=acc_headers).status_code, 403
+            self.client.get(f"/api/v1/arap/bills?ledger_id={self.lid2}", headers=acc_headers).status_code, 403
         )
 
-        # 外部客户账号访问内部 v1 & v3 财务接口均返回 403
+        # 外部客户账号访问内部 v1 财务接口均返回 403
         portal_tok = self._login("portal_c1", "Portal@123")["access_token"]
         portal_headers = {"Authorization": f"Bearer {portal_tok}"}
         self.assertEqual(
             self.client.get(f"/api/v1/counterparties?ledger_id={self.lid1}", headers=portal_headers).status_code, 403
         )
         self.assertEqual(
-            self.client.get(f"/api/v3/fa/list?ledger_id={self.lid1}", headers=portal_headers).status_code, 403
+            self.client.get(f"/api/v1/arap/bills?ledger_id={self.lid1}", headers=portal_headers).status_code, 403
         )
 
     def test_http_end_to_end_counterparty_arap_and_idempotency_header(self):

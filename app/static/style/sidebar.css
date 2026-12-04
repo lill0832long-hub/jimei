@@ -174,7 +174,7 @@ body.sidebar-resizing {
     transition: opacity 0.18s ease, transform 0.18s ease;
 }
 
-/* ── 2. 一级主菜单头（拖拽手柄 + 精工矢量图标 + 幼圆标题 + 手风琴旋转箭头） ── */
+/* ── 2. 一级主菜单头（拖拽手柄 + 精工矢量图标 + 商用安全无衬线标题 + 手风琴旋转箭头） ── */
 .sidebar-group-header {
     position: relative;
     z-index: 1;
@@ -285,7 +285,7 @@ body.sidebar-resizing {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-family: var(--font-round-menu);
+    font-family: var(--font-stack);
     font-size: 14.5px;
     font-weight: 700;
     line-height: 1.2;
@@ -339,7 +339,7 @@ body.sidebar-resizing {
     padding: 2px 0 4px 0;
 }
 
-/* ── 2 级菜单项（Quasar q-btn 精简覆盖，幼圆 13.5px 加粗） ── */
+/* ── 2 级菜单项（Quasar q-btn 精简覆盖，13.5px 加粗） ── */
 .sidebar-nav .sidebar-menu-item {
     position: relative;
     z-index: 1;
@@ -357,7 +357,7 @@ body.sidebar-resizing {
     background: transparent;
     border: none;
     box-shadow: none;
-    font-family: var(--font-round-menu) !important;
+    font-family: var(--font-stack) !important;
     font-size: 13.5px !important;
     font-weight: 700 !important;
     line-height: 1.2 !important;
@@ -416,7 +416,7 @@ body.sidebar-resizing {
     text-overflow: ellipsis;
     white-space: nowrap;
     text-align: left;
-    font-family: var(--font-round-menu);
+    font-family: var(--font-stack);
     font-size: 13.5px;
     font-weight: 700;
     line-height: 1.2;
@@ -510,7 +510,7 @@ body.sidebar-resizing {
     align-items: center;
     justify-content: center;
     gap: 7px;
-    font-family: var(--font-round-menu);
+    font-family: var(--font-stack);
     font-size: 13px;
     font-weight: 700;
     letter-spacing: 0.04em;
@@ -699,7 +699,7 @@ body.sidebar-resizing {
 }
 
 .sidebar-flyout-title {
-    font-family: var(--font-round-menu);
+    font-family: var(--font-stack);
     font-size: 13.5px;
     font-weight: 700;
     color: #121721;
@@ -736,7 +736,7 @@ body.sidebar-resizing {
     align-items: center;
     gap: 9px;
     text-align: left;
-    font-family: var(--font-round-menu);
+    font-family: var(--font-stack);
     font-size: 13.5px;
     font-weight: 700;
     transition: background 0.14s ease, color 0.14s ease, transform 0.14s ease;
@@ -789,7 +789,7 @@ body.sidebar-resizing {
     border-radius: 8px;
     background: #141B26;
     color: #F8FAFC;
-    font-family: var(--font-round-menu);
+    font-family: var(--font-stack);
     font-size: 12.5px;
     font-weight: 700;
     letter-spacing: 0.03em;

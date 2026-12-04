@@ -22,6 +22,7 @@ VALID_CONFIRM_STATUSES = {"confirmed", "disputed"}
 
 
 def _now_iso() -> str:
+    """返回当前本地时间的标准 YYYY-MM-DD HH:MM:SS 时间戳字符串。"""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -33,6 +34,7 @@ class PortalRepository(BaseRepository):
     # ═══════════════════════════════════════
 
     async def list_portal_accounts(self, ledger_id: int) -> list[dict]:
+        """查询账套下全部外部客户门户账号及其绑定往来单位信息。"""
         async with get_read_db() as session:
             users = list(
                 (
@@ -76,6 +78,7 @@ class PortalRepository(BaseRepository):
         phone: str = "",
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """在账套内新建外部客户门户账号（角色强制为 client_portal）。"""
         uname = str(username or "").strip()
         if len(uname) < 3:
             raise ValueError("登录账号至少 3 个字符")
@@ -123,6 +126,7 @@ class PortalRepository(BaseRepository):
             }
 
     async def toggle_portal_account(self, ledger_id: int, user_id: int, is_active: bool) -> dict:
+        """启用或停用指定外部客户门户账号。"""
         async with get_db() as session:
             user = (
                 await session.execute(
@@ -144,6 +148,7 @@ class PortalRepository(BaseRepository):
             }
 
     async def reset_portal_password(self, ledger_id: int, user_id: int, new_password_hash: str) -> dict:
+        """重置客户门户账号密码哈希并递增 token_version 失效旧会话。"""
         async with get_db() as session:
             user = (
                 await session.execute(
@@ -160,6 +165,7 @@ class PortalRepository(BaseRepository):
             return {"id": user.id, "username": user.username, "reset": True}
 
     async def get_user_with_hash(self, user_id: int) -> Optional[dict]:
+        """按用户 ID 查询包含密码哈希的账号记录（供自助改密核验）。"""
         async with get_db() as session:
             user = (await session.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
             if user is None:
@@ -173,6 +179,7 @@ class PortalRepository(BaseRepository):
             }
 
     async def update_user_password_hash(self, user_id: int, new_password_hash: str) -> bool:
+        """更新用户密码哈希并递增 token_version。"""
         async with get_db() as session:
             user = (await session.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
             if user is None:
@@ -187,6 +194,7 @@ class PortalRepository(BaseRepository):
     # ═══════════════════════════════════════
 
     def _serialize_doc(self, doc: Document, cp_map: dict, user_map: dict) -> dict:
+        """将客户上传票据 ORM 实例序列化为接口标准字典。"""
         cp = cp_map.get(doc.counterparty_id)
         uploader = user_map.get(doc.uploaded_by)
         return {
@@ -222,6 +230,7 @@ class PortalRepository(BaseRepository):
         uploaded_by: Optional[int] = None,
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """落库一条客户上传的发票/回单票据审核记录。"""
         cat = str(doc_category or "other").strip().lower()
         if cat not in VALID_DOC_CATEGORIES:
             raise ValueError("票据分类须为 invoice / bank_slip / contract / other")
@@ -266,6 +275,7 @@ class PortalRepository(BaseRepository):
         doc_category: Optional[str] = None,
         limit: int = 200,
     ) -> list[dict]:
+        """在账套与往来单位行级隔离下查询客户上传票据列表。"""
         async with get_read_db() as session:
             stmt = select(Document).where(Document.ledger_id == ledger_id)
             if counterparty_id is not None:
@@ -298,6 +308,7 @@ class PortalRepository(BaseRepository):
         doc_id: int,
         counterparty_id: Optional[int] = None,
     ) -> Optional[dict]:
+        """按隔离边界查询单条客户上传票据详情。"""
         async with get_read_db() as session:
             cond = [Document.ledger_id == ledger_id, Document.id == int(doc_id)]
             if counterparty_id is not None:
@@ -321,6 +332,7 @@ class PortalRepository(BaseRepository):
         review_note: str = "",
         linked_voucher_no: Optional[str] = None,
     ) -> dict:
+        """更新客户票据的会计审核状态、审核备注及关联凭证号。"""
         act = str(action or "").strip().lower()
         if act not in VALID_REVIEW_ACTIONS:
             raise ValueError("审核动作须为 booked（已入账）或 rejected（退回）")
@@ -359,6 +371,7 @@ class PortalRepository(BaseRepository):
         bill_type: Optional[str] = None,
         status: Optional[str] = None,
     ) -> list[dict]:
+        """查询对外部客户门户可见的应收/应付账单列表。"""
         async with get_db() as session:
             cond = [ArApBill.ledger_id == ledger_id, ArApBill.portal_visible == 1]
             if counterparty_id is not None:
@@ -387,6 +400,7 @@ class PortalRepository(BaseRepository):
         user_id: int,
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """记录客户在门户对单笔账单的在线确认状态与时间。"""
         async with get_db() as session:
             cond = [
                 ArApBill.ledger_id == ledger_id,
@@ -419,6 +433,7 @@ class PortalRepository(BaseRepository):
         client_comment: str = "",
         create_ticket_on_dispute: bool = True,
     ) -> dict:
+        """保存客户对账单签认/异议记录，异议时自动创建协同工单。"""
         st = str(status or "confirmed").strip().lower()
         if st not in VALID_CONFIRM_STATUSES:
             raise ValueError("签认状态须为 confirmed（确认无误）或 disputed（存在异议）")
@@ -511,6 +526,7 @@ class PortalRepository(BaseRepository):
         counterparty_id: Optional[int] = None,
         limit: int = 50,
     ) -> list[dict]:
+        """查询历史往来对账单签认记录列表。"""
         async with get_db() as session:
             cond = [StatementConfirmation.ledger_id == ledger_id]
             if counterparty_id is not None:
@@ -555,6 +571,7 @@ class PortalRepository(BaseRepository):
     # ═══════════════════════════════════════
 
     async def _next_ticket_no(self, session, ledger_id: int) -> str:
+        """生成账套内唯一的客户协同工单编号。"""
         ym = date.today().strftime("%Y%m")
         prefix = f"TK{ym}"
         res = await session.execute(
@@ -583,6 +600,7 @@ class PortalRepository(BaseRepository):
         related_bill_id: Optional[int] = None,
         related_document_id: Optional[int] = None,
     ) -> dict:
+        """创建客户协同工单并写入首条对话消息。"""
         t = str(title or "").strip()
         b = str(body or "").strip()
         if not t:
@@ -647,6 +665,7 @@ class PortalRepository(BaseRepository):
         status: Optional[str] = None,
         limit: int = 100,
     ) -> list[dict]:
+        """按隔离边界与工单状态查询协同工单列表。"""
         async with get_read_db() as session:
             cond = [PortalTicket.ledger_id == ledger_id]
             if counterparty_id is not None:
@@ -724,6 +743,7 @@ class PortalRepository(BaseRepository):
         counterparty_id: Optional[int] = None,
         viewer_role: Optional[str] = None,
     ) -> Optional[dict]:
+        """查询工单详情及全部消息列表，并同步清零阅读方未读数。"""
         async with get_db() as session:
             cond = [PortalTicket.ledger_id == ledger_id, PortalTicket.id == int(ticket_id)]
             if counterparty_id is not None:
@@ -794,6 +814,7 @@ class PortalRepository(BaseRepository):
         counterparty_id: Optional[int] = None,
         attachment_path: Optional[str] = None,
     ) -> dict:
+        """向指定协同工单追加一条回复消息（支持附带附件元数据）。"""
         text_body = str(body or "").strip()
         if not text_body:
             raise ValueError("回复内容不能为空")
@@ -846,6 +867,7 @@ class PortalRepository(BaseRepository):
         new_status: str,
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """流转更新协同工单的处理状态。"""
         st = str(new_status or "").strip().lower()
         if st not in VALID_TICKET_STATUSES:
             raise ValueError("工单状态须为 open / in_progress / resolved / closed")
@@ -870,6 +892,7 @@ class PortalRepository(BaseRepository):
 
     @staticmethod
     def _display_attachment_name(rel_path: Optional[str]) -> str:
+        """提取并格式化消息附件的展示文件名。"""
         if not rel_path:
             return ""
         base = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
@@ -884,6 +907,7 @@ class PortalRepository(BaseRepository):
         message_id: int,
         counterparty_id: Optional[int] = None,
     ) -> Optional[dict]:
+        """按行级隔离权限查询工单消息附件下载所需路径与文件名。"""
         async with get_db() as session:
             msg = (
                 await session.execute(
@@ -1206,6 +1230,7 @@ class PortalRepository(BaseRepository):
         ledger_id: int,
         counterparty_id: Optional[int] = None,
     ) -> dict:
+        """汇总客户门户待审票据、未读工单与待确认账单计数。"""
         today_str = date.today().isoformat()
         async with get_db() as session:
             # 票据审核统计
