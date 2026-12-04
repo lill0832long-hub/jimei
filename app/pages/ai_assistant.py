@@ -204,8 +204,8 @@ def render_ai_assistant():
 
             # 输入区
             with ui.card().classes("w-full"):
-                with ui.row().classes("items-end gap-2 p-3"):
-                    msg_input = ui.textarea(placeholder="输入财务问题，按 Enter 发送...").props("outlined dense autogrow").classes("flex-1").style("max-height:120px;")
+                with ui.row().classes("w-full no-wrap items-end gap-2 p-3"):
+                    msg_input = ui.textarea(placeholder="输入财务问题，按 Enter 发送...").props("outlined dense autogrow").classes("flex-1 min-w-0").style("max-height:120px;")
                     send_btn = ui.button(icon="send", color="primary").props("round dense").classes("mb-1")
 
                     def _do_send(text=None):

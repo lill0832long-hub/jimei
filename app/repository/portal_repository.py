@@ -106,6 +106,7 @@ class PortalRepository(BaseRepository):
                 if cp is None:
                     raise FileNotFoundError("绑定的往来单位不存在于当前账套")
 
+            now_s = _now_iso()
             user = User(
                 username=uname,
                 password_hash=password_hash,
@@ -115,6 +116,7 @@ class PortalRepository(BaseRepository):
                 display_name=(display_name or (cp.name if cp else uname)).strip(),
                 phone=(phone or "").strip(),
                 is_active=1,
+                created_at=now_s,
             )
             session.add(user)
             await session.flush()
@@ -129,7 +131,7 @@ class PortalRepository(BaseRepository):
                 "counterparty_id": user.counterparty_id,
                 "counterparty_name": cp.name if cp else "企业老板（全账套简报视角）",
                 "is_active": bool(user.is_active),
-                "created_at": user.created_at,
+                "created_at": user.created_at or now_s,
             }
 
     async def toggle_portal_account(self, ledger_id: int, user_id: int, is_active: bool) -> dict:
@@ -258,6 +260,7 @@ class PortalRepository(BaseRepository):
                 review_status="pending",
                 uploaded_by=int(uploaded_by) if uploaded_by else None,
                 client_note=str(client_note or "").strip(),
+                created_at=_now_iso(),
             )
             session.add(doc)
             await session.flush()
@@ -484,6 +487,7 @@ class PortalRepository(BaseRepository):
                 confirmed_by=int(user_id) if user_id else None,
                 confirmed_by_name=str(user_name or ""),
                 confirmed_at=now_str,
+                created_at=now_str,
             )
             session.add(conf)
 
@@ -623,6 +627,7 @@ class PortalRepository(BaseRepository):
 
         async with get_write_db() as session:
             tno = await self._next_ticket_no(session, ledger_id)
+            now_s = _now_iso()
             ticket = PortalTicket(
                 ledger_id=ledger_id,
                 counterparty_id=int(counterparty_id) if counterparty_id else None,
@@ -635,6 +640,8 @@ class PortalRepository(BaseRepository):
                 related_document_id=int(related_document_id) if related_document_id else None,
                 created_by=int(created_by) if created_by else None,
                 created_by_name=str(created_by_name or ""),
+                created_at=now_s,
+                updated_at=now_s,
             )
             session.add(ticket)
             await session.flush()
@@ -647,6 +654,7 @@ class PortalRepository(BaseRepository):
                 sender_role=str(sender_role or "client_portal"),
                 body=b,
                 is_read=0,
+                created_at=now_s,
             )
             session.add(msg)
             await session.flush()
@@ -661,7 +669,7 @@ class PortalRepository(BaseRepository):
                 "priority": ticket.priority,
                 "status": ticket.status,
                 "created_by_name": ticket.created_by_name,
-                "created_at": ticket.created_at,
+                "created_at": ticket.created_at or now_s,
                 "message_count": 1,
             }
 
@@ -735,7 +743,7 @@ class PortalRepository(BaseRepository):
                     "priority": t.priority,
                     "status": t.status,
                     "created_by_name": t.created_by_name or "",
-                    "created_at": t.created_at,
+                    "created_at": t.created_at or "",
                     "closed_at": t.closed_at or "",
                     "message_count": msg_count_by_tid.get(t.id, 0),
                     "last_message": last_body[:80],
@@ -792,7 +800,7 @@ class PortalRepository(BaseRepository):
                 "priority": ticket.priority,
                 "status": ticket.status,
                 "created_by_name": ticket.created_by_name or "",
-                "created_at": ticket.created_at,
+                "created_at": ticket.created_at or "",
                 "closed_at": ticket.closed_at or "",
                 "messages": [
                     {
@@ -804,7 +812,7 @@ class PortalRepository(BaseRepository):
                         "attachment_path": m.attachment_path or "",
                         "attachment_name": self._display_attachment_name(m.attachment_path),
                         "is_read": bool(m.is_read),
-                        "created_at": m.created_at,
+                        "created_at": m.created_at or "",
                     }
                     for m in msgs
                 ],
@@ -844,6 +852,8 @@ class PortalRepository(BaseRepository):
             elif sender_role == "client_portal" and ticket.status == "resolved":
                 ticket.status = "in_progress"
 
+            now_s = _now_iso()
+            ticket.updated_at = now_s
             msg = PortalMessage(
                 ledger_id=ledger_id,
                 ticket_id=ticket.id,
@@ -853,6 +863,7 @@ class PortalRepository(BaseRepository):
                 body=text_body,
                 attachment_path=attachment_path,
                 is_read=0,
+                created_at=now_s,
             )
             session.add(msg)
             await session.flush()
@@ -864,7 +875,7 @@ class PortalRepository(BaseRepository):
                 "sender_name": msg.sender_name,
                 "sender_role": msg.sender_role,
                 "body": msg.body,
-                "created_at": msg.created_at,
+                "created_at": msg.created_at or now_s,
             }
 
     async def update_ticket_status(

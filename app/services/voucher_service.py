@@ -114,7 +114,7 @@ class VoucherService:
 
     @staticmethod
     def create(ledger_id, date_str, description, entries, status="posted", voucher_no=None, user_id=None, operator_name=None):
-        """创建凭证 — 自动校验日期、分录方向、有限正额与借贷平衡，并在落库后精准失效该账套缓存。"""
+        """创建凭证 — 自动校验日期、已结账期间防篡改硬锁、分录方向、有限正额与借贷平衡，并在落库后精准失效该账套缓存。"""
         clean_date = VoucherService._validate_date(date_str)
         VoucherService._validate_entries(entries)
 
@@ -234,7 +234,7 @@ class VoucherService:
 
     @staticmethod
     def reverse(voucher_no, reason="", user_id=None, operator_name=None, ledger_id=None):
-        """冲销 — 仅已过账状态的凭证可冲销（单事务条件原子 CAS，并发仅允许 1 次成功并失效缓存）。"""
+        """冲销 — 仅未结账期间内已过账非结转凭证可冲销（单事务条件原子 CAS，并发仅允许 1 次成功并失效缓存）。"""
         return run_async_write(
             _voucher_repo.transition_status(
                 voucher_no=voucher_no,

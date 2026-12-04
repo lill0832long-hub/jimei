@@ -455,6 +455,102 @@ class AlembicVersionedMigrationTests(unittest.TestCase):
         finally:
             iso.tearDown()
 
+    def test_07_closed_period_lock_subaccount_bs_and_portal_timestamps(self):
+        """回归验证已结账期间防篡改硬锁、database/report 资产负债表子科目汇总对齐与门户工单消息时间戳非空。"""
+        from unittest.mock import patch as _patch
+        import database.connection as db_conn
+        import database.report as db_rep
+        from app.services import LedgerService, ReportService, VoucherService
+        from app.services.portal_service import PortalService
+        from tests.test_cross_form_burnin import IsolatedBurnInTestCase
+
+        iso = IsolatedBurnInTestCase()
+        iso.setUp()
+        burnin_db = os.path.join(iso._tmp_dir.name, "burnin.db")
+        isolated_pool = []
+        try:
+            lid = iso._bootstrap_ledger("终检BUG回归账套")
+            LedgerService.set_opening_balance(lid, "1001", 2026, 4, 10000.00)
+            LedgerService.set_opening_balance(lid, "100201", 2026, 4, 250000.00)
+            LedgerService.set_opening_balance(lid, "3001", 2026, 4, 260000.00)
+
+            entries = [
+                {"account_code": "100201", "account_name": "银行存款-基本户", "debit": 50000.00, "credit": 0.0},
+                {"account_code": "5001", "account_name": "主营业务收入", "debit": 0.0, "credit": 50000.00},
+            ]
+            v1 = VoucherService.create(lid, "2026-04-12", "收到客户货款", entries, status="posted")
+            v1_no = v1.voucher_no
+            v_draft = VoucherService.create(lid, "2026-05-08", "次月草稿凭证", entries, status="draft")
+            v_draft_no = v_draft.voucher_no
+
+            # 1) BUG-6: database/report.py 资产负债表必须汇总子科目 100201 且与 ReportService 逐行一致
+            with _patch.object(db_conn, "DB_PATH", burnin_db), \
+                 _patch.object(db_conn, "_connection_pool", isolated_pool):
+                db_conn.clear_query_cache()
+                bs_db = db_rep.get_balance_sheet(lid, 2026, 4)
+                bs_svc = ReportService.get_balance_sheet(lid, 2026, 4)
+                self.assertEqual(bs_db["assets"], bs_svc["assets"])
+                self.assertEqual(bs_db["liabilities"], bs_svc["liabilities"])
+                self.assertEqual(bs_db["equity"], bs_svc["equity"])
+                bank_row = next(r for r in bs_db["assets"] if r["code"] == "1002")
+                self.assertAlmostEqual(bank_row["end"], 300000.00, places=2)
+                self.assertAlmostEqual(bs_db["total_assets"], 310000.00, places=2)
+
+            # 2) BUG-5: 结账 2026-04 后严禁新建、移入、修改、删除、过账或冲销（含禁止直接冲销结转凭证）
+            close_vno = LedgerService.close_period(lid, 2026, 4)
+            self.assertTrue(close_vno)
+            with self.assertRaises(PermissionError):
+                VoucherService.create(lid, "2026-04-20", "已结账期间违规新增", entries, status="posted")
+            with self.assertRaises(PermissionError):
+                VoucherService.update(v_draft_no, date_str="2026-04-25", ledger_id=lid)
+            with self.assertRaises(PermissionError):
+                VoucherService.reverse(v1_no, reason="已结账期间违规冲销", ledger_id=lid)
+            with self.assertRaises(PermissionError):
+                VoucherService.reverse(close_vno, reason="绕过反结账冲销结转", ledger_id=lid)
+            with self.assertRaises(PermissionError):
+                VoucherService.delete(close_vno, ledger_id=lid)
+
+            # 反结账后应立即恢复正常冲销与补录能力
+            reopen_res = LedgerService.reverse_close_period(lid, 2026, 4)
+            self.assertTrue(reopen_res.get("success"))
+            VoucherService.reverse(v1_no, reason="反结账后合法冲销", ledger_id=lid)
+
+            # 3) BUG-3: PortalTicket 与 PortalMessage 均自动持久化非空 created_at 字符串
+            tk = PortalService.create_ticket(
+                ledger_id=lid,
+                title="时间戳回归工单",
+                body="首条工单消息",
+                created_by=1,
+                created_by_name="回归客户",
+                sender_role="client_portal",
+            )
+            self.assertIsInstance(tk["created_at"], str)
+            self.assertGreaterEqual(len(tk["created_at"]), 19)
+            detail = PortalService.get_ticket_detail(lid, tk["id"], viewer_role="client_portal")
+            self.assertEqual(len(detail["messages"]), 1)
+            self.assertIsInstance(detail["messages"][0]["created_at"], str)
+            self.assertGreaterEqual(len(detail["messages"][0]["created_at"]), 19)
+
+            reply = PortalService.post_message(
+                ledger_id=lid,
+                ticket_id=tk["id"],
+                body="会计回复消息",
+                sender_id=1,
+                sender_name="专属会计",
+                sender_role="admin",
+            )
+            self.assertIsInstance(reply["created_at"], str)
+            self.assertGreaterEqual(len(reply["created_at"]), 19)
+        finally:
+            for _c in isolated_pool:
+                try:
+                    _c.close()
+                except Exception:
+                    pass
+            isolated_pool.clear()
+            db_conn.clear_query_cache()
+            iso.tearDown()
+
 
 if __name__ == "__main__":
     unittest.main()

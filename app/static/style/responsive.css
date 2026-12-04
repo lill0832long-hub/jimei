@@ -389,6 +389,22 @@
         min-width: var(--touch-target-min);
         min-height: var(--touch-target-min);
     }
+    /* 总分类账等固定列宽表在平板/手机释放自适应列宽与内部横滑，避免日期/摘要挤压及金额截断 */
+    body .gl-fixed-table .q-table__middle {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    body .gl-fixed-table table.q-table {
+        table-layout: auto !important;
+        width: auto !important;
+        min-width: 960px;
+    }
+    body .gl-fixed-table table.q-table td,
+    body .gl-fixed-table table.q-table th {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: nowrap;
+    }
 }
 
 /* 窄平板横屏（≤1080px）：搜索框切换为 44px 快捷搜索图标按钮，避免顶栏挤压 */

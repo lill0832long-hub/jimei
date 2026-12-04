@@ -1,6 +1,7 @@
 """记账凭证仓储 — 管理记账凭证、借贷分录、附件及审核过账流转。"""
 import json
 import math
+import re
 from sqlalchemy import select, and_, or_, func, update, text
 from app.models.voucher import Voucher, JournalEntry
 from app.models.voucher_workflow import VoucherWorkflow
@@ -9,6 +10,87 @@ from app.models.scheduled_voucher import ScheduledVoucher
 from app.models.invoice import InvoiceVoucher
 from app.models.base import get_db as _default_get_db, get_db, get_read_db, get_write_db
 from .base import BaseRepository
+
+_CLOSING_VNO_RE = re.compile(r"^(?:PZ-\d{6}-CLOSE|JZ\d{12})$")
+_DATE_YM_RE = re.compile(r"^(\d{4})-(\d{1,2})")
+
+
+def _extract_year_month(date_str: str) -> tuple[int, int] | None:
+    """从 YYYY-MM-DD 日期字符串提取 `(year, month)` 整型元组。"""
+    m = _DATE_YM_RE.match(str(date_str or "").strip())
+    if not m:
+        return None
+    yr, mn = int(m.group(1)), int(m.group(2))
+    if not (1 <= mn <= 12):
+        return None
+    return yr, mn
+
+
+async def _is_period_closed_in_session(session, ledger_id: int, date_str: str) -> tuple[bool, str]:
+    """在当前写事务会话内原子校验目标账套及日期所属会计期间是否已结账。"""
+    ym = _extract_year_month(date_str)
+    if ym is None:
+        return False, ""
+    year, month = ym
+    period_str = f"{year:04d}-{month:02d}"
+    month_start = f"{period_str}-01"
+    month_end = f"{period_str}-31"
+    close_vno = f"PZ-{year:04d}{month:02d}-CLOSE"
+
+    ce_row = (
+        await session.execute(
+            text(
+                "SELECT 1 FROM closing_entries "
+                "WHERE ledger_id = :lid AND period = :period AND status = 'completed' "
+                "LIMIT 1"
+            ),
+            {"lid": int(ledger_id), "period": period_str},
+        )
+    ).fetchone()
+    if ce_row is not None:
+        return True, period_str
+
+    v_row = (
+        await session.execute(
+            text(
+                "SELECT 1 FROM vouchers "
+                "WHERE ledger_id = :lid AND status = 'posted' "
+                "AND (voucher_no = :cvno OR (date >= :mstart AND date <= :mend "
+                "     AND (description LIKE :pat1 OR description LIKE :pat2))) "
+                "LIMIT 1"
+            ),
+            {
+                "lid": int(ledger_id),
+                "cvno": close_vno,
+                "mstart": month_start,
+                "mend": month_end,
+                "pat1": f"%结转{year}年{month}月损益%",
+                "pat2": f"%结转{year}年{month:02d}月损益%",
+            },
+        )
+    ).fetchone()
+    return (v_row is not None), period_str
+
+
+async def _is_closing_voucher_in_session(session, voucher: Voucher) -> bool:
+    """判断凭证是否为系统期末损益结转凭证（严格匹配编号/摘要/结账关联表）。"""
+    vno = str(voucher.voucher_no or "").strip()
+    desc = str(voucher.description or "")
+    if _CLOSING_VNO_RE.match(vno):
+        return True
+    if "结转" in desc and "损益" in desc:
+        return True
+    ce_row = (
+        await session.execute(
+            text(
+                "SELECT 1 FROM closing_entries "
+                "WHERE ledger_id = :lid AND voucher_id = :vid AND status = 'completed' "
+                "LIMIT 1"
+            ),
+            {"lid": int(voucher.ledger_id), "vid": int(voucher.id)},
+        )
+    ).fetchone()
+    return ce_row is not None
 
 
 def _read_db():
@@ -166,6 +248,11 @@ class VoucherRepository(BaseRepository):
             raise ValueError(f"借贷不平衡：借方 {total_debit:.2f} ≠ 贷方 {total_credit:.2f}")
 
         async with get_write_db() as session:
+            # 原子校验目标会计期间未结账，杜绝向已结账期间补录或过账凭证
+            closed, period_str = await _is_period_closed_in_session(session, ledger_id, date)
+            if closed:
+                raise PermissionError(f"会计期间 {period_str} 已结账，禁止新增凭证，请先执行反结账")
+
             # Generate voucher number if not provided
             if not voucher_no:
                 voucher_no = await self._generate_voucher_no(session, ledger_id, date)
@@ -251,6 +338,15 @@ class VoucherRepository(BaseRepository):
             result = await session.execute(stmt)
             voucher = result.scalar_one_or_none()
             if voucher:
+                if await _is_closing_voucher_in_session(session, voucher):
+                    raise PermissionError(f"凭证 {voucher.voucher_no} 为期末损益结转凭证，禁止直接修改，请前往「期末结账」执行反结账")
+                old_closed, old_period = await _is_period_closed_in_session(session, voucher.ledger_id, voucher.date)
+                if old_closed:
+                    raise PermissionError(f"会计期间 {old_period} 已结账，禁止修改凭证，请先执行反结账")
+                if date is not None:
+                    new_closed, new_period = await _is_period_closed_in_session(session, voucher.ledger_id, date)
+                    if new_closed:
+                        raise PermissionError(f"目标会计期间 {new_period} 已结账，禁止将凭证移入已结账期间，请先执行反结账")
                 if require_editable and voucher.status not in ("draft", "rejected"):
                     raise PermissionError(f"凭证当前状态为 '{voucher.status}'，只有草稿或已驳回状态的凭证才能修改")
                 if date is not None:
@@ -285,6 +381,11 @@ class VoucherRepository(BaseRepository):
             result = await session.execute(stmt)
             voucher = result.scalar_one_or_none()
             if voucher:
+                if await _is_closing_voucher_in_session(session, voucher):
+                    raise PermissionError(f"凭证 {voucher.voucher_no} 为期末损益结转凭证，禁止直接删除，请前往「期末结账」执行反结账")
+                closed, period_str = await _is_period_closed_in_session(session, voucher.ledger_id, voucher.date)
+                if closed:
+                    raise PermissionError(f"会计期间 {period_str} 已结账，禁止删除凭证，请先执行反结账")
                 if only_draft and voucher.status != "draft":
                     raise PermissionError(f"凭证当前状态为 '{voucher.status}'，只有草稿状态的凭证才能删除")
                 await session.delete(voucher)
@@ -348,6 +449,16 @@ class VoucherRepository(BaseRepository):
             voucher = result.scalar_one_or_none()
             if voucher is None:
                 raise FileNotFoundError(f"凭证 {voucher_no} 不存在")
+
+            if await _is_closing_voucher_in_session(session, voucher):
+                raise PermissionError(
+                    f"凭证 {voucher.voucher_no} 为期末损益结转凭证，禁止直接执行该操作，请前往「期末结账」执行反结账"
+                )
+            closed, period_str = await _is_period_closed_in_session(session, voucher.ledger_id, voucher.date)
+            if closed:
+                raise PermissionError(
+                    f"会计期间 {period_str} 已结账，禁止对已结账期间凭证执行状态变更或冲销，请先执行反结账"
+                )
 
             old_status = voucher.status
             if expected_statuses is not None and old_status not in expected_statuses:

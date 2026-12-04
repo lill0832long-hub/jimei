@@ -24,11 +24,11 @@ def render_compare():
                 ui.label("基准年：").classes("text-sm")
                 ui.select(list(range(2024,2031)), value=state.selected_year,
                     on_change=lambda e: [setattr(state,'selected_year',e.value), refresh_main()]
-                ).props("dense outlined").classes("w-20")
+                ).props("dense outlined").classes("w-28").style("min-width: 108px;")
                 ui.label("对比月数：").classes("text-sm")
                 ui.select([3,6,12], value=state.compare_months,
                     on_change=lambda e: [setattr(state,'compare_months',e.value), refresh_main()]
-                ).props("dense outlined").classes("w-20")
+                ).props("dense outlined").classes("w-24").style("min-width: 88px;")
 
     # 生成对比期间列表
     periods = generate_periods(state.selected_year, state.selected_month, state.compare_months)

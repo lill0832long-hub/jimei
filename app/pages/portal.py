@@ -346,8 +346,6 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
             cat_sel = ui.select(options=_DOC_CAT_LABELS, value="invoice", label="票据类型").props("outlined dense").classes("w-40")
             note_inp = ui.input("票据说明（选填）", placeholder="例如：11月办公房租发票 / 招行付款回单").props("outlined dense").classes("flex-1 min-w-[200px]")
 
-        list_box = ui.column().classes("w-full gap-2 mt-3")
-
         def _render_docs_list():
             """刷新并渲染当前客户已上传票据的审核状态列表。"""
             list_box.clear()
@@ -411,6 +409,7 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
 
         ui.separator().classes("my-3")
         ui.label("我的传票进度").classes("text-sm font-bold")
+        list_box = ui.column().classes("w-full gap-2 mt-2")
         _render_docs_list()
 
 
@@ -580,7 +579,7 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
                                     ui.label(f"备注：{cf['client_comment']}").style("color:var(--p-muted)")
                             with ui.row().classes("items-center gap-2"):
                                 ui.badge("已确认" if is_ok else "有异议", color="positive" if is_ok else "negative")
-                                ui.label(cf["confirmed_at"][:16]).style("color:var(--p-muted)")
+                                ui.label(str(cf.get("confirmed_at") or "")[:16]).style("color:var(--p-muted)")
 
     q_btn.on_click(_load_stmt)
     bt_sel.on_value_change(lambda _e: _load_stmt())
@@ -682,7 +681,7 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                         with ui.row().classes("w-full items-center justify-between mb-3 flex-wrap gap-2"):
                             with ui.column().classes("gap-0"):
                                 ui.label(f"{detail['ticket_no']} · {detail['title']}").classes("text-sm font-bold")
-                                ui.label(f"分类：{_TICKET_CAT_LABELS.get(detail['category'], detail['category'])} ｜ 创建时间：{detail['created_at']}").classes("text-[11px]").style("color:var(--p-muted)")
+                                ui.label(f"分类：{_TICKET_CAT_LABELS.get(detail['category'], detail['category'])} ｜ 创建时间：{detail.get('created_at') or '—'}").classes("text-[11px]").style("color:var(--p-muted)")
                             with ui.row().classes("items-center gap-2"):
                                 ui.badge(st_lbl, color=st_col)
                                 if detail["status"] not in ("resolved", "closed"):
@@ -699,7 +698,7 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                 cls = "portal-msg-client" if is_client else "portal-msg-staff"
                                 role_tag = "客户" if is_client else "专属会计"
                                 with ui.element("div").classes(cls):
-                                    ui.label(f"{m.get('sender_name') or role_tag}（{role_tag}） · {m.get('created_at', '')[:16]}").classes("text-[11px] font-medium mb-1").style("color:var(--p-muted)")
+                                    ui.label(f"{m.get('sender_name') or role_tag}（{role_tag}） · {str(m.get('created_at') or '')[:16]}").classes("text-[11px] font-medium mb-1").style("color:var(--p-muted)")
                                     ui.label(m["body"]).classes("text-sm whitespace-pre-wrap")
                                     if m.get("attachment_path"):
                                         att_lbl = m.get("attachment_name") or "查看附件"

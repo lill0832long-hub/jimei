@@ -1,4 +1,5 @@
 import os
+import tempfile
 from datetime import datetime
 from nicegui import ui
 from app.components.state import state
@@ -6,22 +7,115 @@ from app.components.ui_helpers import show_toast, navigate, refresh_main
 from app.utils.pdf import build_pdf
 from app.services import LedgerService, ReportService
 
-def _export_cash_flow_excel(method):
-    """导出现金流量表为Excel"""
+
+def _resolve_cash_flow_export_path(fname: str, filepath=None) -> tuple[str, str]:
+    """解析现金流量表导出目标路径，默认写入系统临时目录避免污染代码仓库。"""
+    if filepath:
+        fpath = filepath
+        os.makedirs(os.path.dirname(os.path.abspath(fpath)), exist_ok=True)
+        return fpath, os.path.basename(fpath)
+    export_dir = os.path.join(tempfile.gettempdir(), "nivo_exports")
+    os.makedirs(export_dir, exist_ok=True)
+    return os.path.join(export_dir, fname), fname
+
+
+def _build_cash_flow_export_items(data, method: str = "direct") -> list[dict]:
+    """将现金流量表接口返回数据标准化为可供 Excel/PDF 导出的完整明细行列表。"""
+    if isinstance(data, list):
+        return data
+    if not isinstance(data, dict):
+        return []
+    existing = data.get("items") or data.get("rows")
+    if existing:
+        return list(existing)
+
+    is_indirect = (data.get("method") or method) == "indirect"
+    detail_rows = [d for d in (data.get("detail") or []) if isinstance(d, dict)]
+    sections = [
+        ("operating", "一、经营活动产生的现金流量", "经营活动"),
+        ("investing", "二、投资活动产生的现金流量", "投资活动"),
+        ("financing", "三、筹资活动产生的现金流量", "筹资活动"),
+    ]
+    items: list[dict] = []
+    for sec_key, sec_title, sec_short in sections:
+        sec_data = data.get(sec_key) or {}
+        inflow = round(float(sec_data.get("inflow", 0) or 0), 2)
+        outflow = round(float(sec_data.get("outflow", 0) or 0), 2)
+        net = round(float(sec_data.get("net", 0) or 0), 2)
+        sec_details = [d for d in detail_rows if d.get("section") == sec_key]
+        indirect_details = [d for d in sec_details if str(d.get("type") or "").startswith("indirect_")]
+
+        if sec_key == "operating" and (is_indirect or indirect_details):
+            items.append({"item": sec_title, "amount": "", "note": "间接法"})
+            for d in indirect_details:
+                items.append({
+                    "item": f"    {d.get('name') or d.get('type', '')}",
+                    "amount": round(float(d.get("net", 0) or 0), 2),
+                    "note": "间接法调整项",
+                })
+            items.append({"item": f"    {sec_short}现金流量净额", "amount": net, "note": "净额"})
+        else:
+            items.append({"item": sec_title, "amount": "", "note": "直接法" if not is_indirect else sec_short})
+            inflow_details = [d for d in sec_details if "inflow" in str(d.get("type") or "")]
+            outflow_details = [d for d in sec_details if "outflow" in str(d.get("type") or "")]
+            for d in inflow_details:
+                items.append({
+                    "item": f"    {d.get('name') or d.get('type', '')}",
+                    "amount": round(float(d.get("net", 0) or 0), 2),
+                    "note": "流入明细",
+                })
+            items.append({"item": f"    {sec_short}现金流入小计", "amount": inflow, "note": "流入小计"})
+            for d in outflow_details:
+                items.append({
+                    "item": f"    {d.get('name') or d.get('type', '')}",
+                    "amount": round(abs(float(d.get("net", 0) or 0)), 2),
+                    "note": "流出明细",
+                })
+            items.append({"item": f"    {sec_short}现金流出小计", "amount": outflow, "note": "流出小计"})
+            items.append({"item": f"    {sec_short}现金流量净额", "amount": net, "note": "净额"})
+
+    net_change = data.get("net_cash_change")
+    if net_change is None:
+        net_change = data.get("net_cash_flow", 0)
+    items.append({
+        "item": "四、现金及现金等价物净增加额",
+        "amount": round(float(net_change or 0), 2),
+        "note": "合计",
+    })
+    return items
+
+
+def _trigger_browser_download(fpath: str, fname: str) -> None:
+    """触发浏览器单次安全文件下载，在无活跃前端会话的离线测试环境下静默跳过。"""
+    try:
+        ui.download(fpath, filename=fname)
+    except RuntimeError:
+        pass
+
+
+def _export_cash_flow_excel(method="direct", filepath=None):
+    """导出现金流量表为 Excel（防公式注入 + 商用合规开源字体 + 自动触发浏览器下载）。"""
     try:
         lid = state.selected_ledger_id
-        export_dir = os.path.join(os.path.dirname(__file__), "exports")
-        os.makedirs(export_dir, exist_ok=True)
+        method_tag = "间接法" if method == "indirect" else "直接法"
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"现金流量表_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
-        fpath = os.path.join(export_dir, fname)
+        default_fname = f"现金流量表_{method_tag}_{state.selected_year}{state.selected_month:02d}_{ts}.xlsx"
+        fpath, fname = _resolve_cash_flow_export_path(default_fname, filepath=filepath)
+
         data = ReportService.get_cash_flow_statement(lid, state.selected_year, state.selected_month, method)
         if not data:
             show_toast("无现金流量表数据", "warning")
-            return
+            return None
+
+        items = _build_cash_flow_export_items(data, method=method)
+        if not items:
+            show_toast("无现金流量表导出明细", "warning")
+            return None
+
         import openpyxl
         from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-        from app.pages.reports_export import _apply_default_workbook_font
+        from app.pages.reports_export import _apply_default_workbook_font, _sanitize_excel_cell
+
         wb = openpyxl.Workbook()
         _apply_default_workbook_font(wb)
         ws = wb.active
@@ -36,65 +130,213 @@ def _export_cash_flow_excel(method):
             cell.alignment = Alignment(horizontal="center")
         thin = Side(style="thin", color="E5E7EB")
         border = Border(left=thin, right=thin, top=thin, bottom=thin)
-        items = data if isinstance(data, list) else data.get("items", data.get("rows", []))
+
         for row in items:
             if isinstance(row, dict):
-                ws.append([row.get("item", row.get("name", "")), row.get("amount", 0), row.get("note", "")])
+                raw_item = str(row.get("item", row.get("name", "")) or "")
+                raw_amt = row.get("amount", "")
+                raw_note = str(row.get("note", "") or "")
+                amt_val = round(float(raw_amt), 2) if isinstance(raw_amt, (int, float)) else ""
+                ws.append([_sanitize_excel_cell(raw_item), amt_val, _sanitize_excel_cell(raw_note)])
             else:
-                ws.append([str(row), "", ""])
-            for cell in ws[ws.max_row]:
+                ws.append([_sanitize_excel_cell(str(row)), "", ""])
+            for idx, cell in enumerate(ws[ws.max_row], 1):
                 cell.font = body_font
                 cell.border = border
-        ws.column_dimensions["A"].width = 30
-        ws.column_dimensions["B"].width = 16
-        ws.column_dimensions["C"].width = 20
+                if idx == 2 and isinstance(cell.value, (int, float)):
+                    cell.alignment = Alignment(horizontal="right")
+                    cell.number_format = "#,##0.00"
+        ws.column_dimensions["A"].width = 36
+        ws.column_dimensions["B"].width = 18
+        ws.column_dimensions["C"].width = 18
         wb.save(fpath)
+        _trigger_browser_download(fpath, fname)
         show_toast(f"✅ 现金流量表已导出 → {fname}", "success")
-        refresh_main()
+        return fpath
     except Exception as e:
         show_toast(f"❌ Excel导出失败: {e}", "error")
+        return None
 
 
-def _export_cash_flow_pdf(method):
-    """导出现金流量表为PDF"""
+def _export_cash_flow_pdf(method="direct", filepath=None):
+    """导出现金流量表为 PDF（内置商用合规中文字体 + 自动触发浏览器下载）。"""
     try:
         lid = state.selected_ledger_id
-        export_dir = os.path.join(os.path.dirname(__file__), "exports")
-        os.makedirs(export_dir, exist_ok=True)
+        method_tag = "间接法" if method == "indirect" else "直接法"
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        fname = f"现金流量表_{state.selected_year}{state.selected_month:02d}_{ts}.pdf"
-        fpath = os.path.join(export_dir, fname)
+        default_fname = f"现金流量表_{method_tag}_{state.selected_year}{state.selected_month:02d}_{ts}.pdf"
+        fpath, fname = _resolve_cash_flow_export_path(default_fname, filepath=filepath)
+
         data = ReportService.get_cash_flow_statement(lid, state.selected_year, state.selected_month, method)
         if not data:
             show_toast("无现金流量表数据", "warning")
-            return
-        items = data if isinstance(data, list) else data.get("items", data.get("rows", []))
-        if not items and isinstance(data, dict):
-            items = [
-                {"item": "一、经营活动现金流入", "amount": data.get("operating", {}).get("inflow", 0), "note": ""},
-                {"item": "    经营活动现金流出", "amount": data.get("operating", {}).get("outflow", 0), "note": ""},
-                {"item": "    经营活动现金流量净额", "amount": data.get("operating", {}).get("net", 0), "note": ""},
-                {"item": "二、投资活动现金流入", "amount": data.get("investing", {}).get("inflow", 0), "note": ""},
-                {"item": "    投资活动现金流出", "amount": data.get("investing", {}).get("outflow", 0), "note": ""},
-                {"item": "    投资活动现金流量净额", "amount": data.get("investing", {}).get("net", 0), "note": ""},
-                {"item": "三、筹资活动现金流入", "amount": data.get("financing", {}).get("inflow", 0), "note": ""},
-                {"item": "    筹资活动现金流出", "amount": data.get("financing", {}).get("outflow", 0), "note": ""},
-                {"item": "    筹资活动现金流量净额", "amount": data.get("financing", {}).get("net", 0), "note": ""},
-                {"item": "四、现金及现金等价物净增加额", "amount": data.get("net_cash_change", 0), "note": ""},
+            return None
+
+        items = _build_cash_flow_export_items(data, method=method)
+        if not items:
+            show_toast("无现金流量表导出明细", "warning")
+            return None
+
+        def _fmt_pdf_row(r):
+            """将单条现金流量表导出项格式化为 PDF 表格三列文本。"""
+            if not isinstance(r, dict):
+                return [str(r), "", ""]
+            raw_amt = r.get("amount", "")
+            amt_txt = f"¥{float(raw_amt):,.2f}" if isinstance(raw_amt, (int, float)) else ""
+            return [
+                str(r.get("item", r.get("name", "")) or ""),
+                amt_txt,
+                str(r.get("note", "") or ""),
             ]
-        build_pdf(fpath, "现金流量表", items,
-                  ["项目", "金额", "备注"],
-                  lambda r: [r.get("item", r.get("name", "")) if isinstance(r, dict) else str(r),
-                             f'¥{float(r.get("amount", 0) or 0):,.2f}' if isinstance(r, dict) else "",
-                             r.get("note", "") if isinstance(r, dict) else ""])
+
+        build_pdf(
+            fpath,
+            f"现金流量表（{state.selected_year}年{state.selected_month:02d}月 · {method_tag}）",
+            items,
+            ["项目", "金额", "备注"],
+            _fmt_pdf_row,
+        )
+        _trigger_browser_download(fpath, fname)
         show_toast(f"✅ 现金流量表PDF已导出 → {fname}", "success")
-        refresh_main()
+        return fpath
     except Exception as e:
         show_toast(f"❌ PDF导出失败: {e}", "error")
+        return None
+
+
+def _build_cash_flow_table_rows(cf: dict, method: str = "direct") -> list[dict]:
+    """按直接法或间接法构造现金流量表前端表格行列表，并赋予全局唯一 row_id。"""
+    sections = [
+        ("operating", "一、经营活动产生的现金流量", "经营活动现金流量净额", "green"),
+        ("investing", "二、投资活动产生的现金流量", "投资活动现金流量净额", "blue"),
+        ("financing", "三、筹资活动产生的现金流量", "筹资活动现金流量净额", "orange"),
+    ]
+    is_indirect = (cf.get("method") or method) == "indirect"
+    detail_rows = [d for d in (cf.get("detail") or []) if isinstance(d, dict)]
+
+    rows: list[dict] = []
+    for sec_key, sec_label, net_label, sec_color in sections:
+        sec_data = cf.get(sec_key) or {}
+        rows.append({
+            "row_id": f"sec:{sec_key}",
+            "name": sec_label,
+            "type": "section_header",
+            "inflow": None,
+            "outflow": None,
+            "net": None,
+            "color": sec_color,
+            "level": 0,
+            "drillable": False,
+        })
+        inflow = round(float(sec_data.get("inflow", 0) or 0), 2)
+        outflow = round(float(sec_data.get("outflow", 0) or 0), 2)
+        net = round(float(sec_data.get("net", 0) or 0), 2)
+
+        sec_details = [d for d in detail_rows if d.get("section") == sec_key]
+        indirect_items = [d for d in sec_details if str(d.get("type") or "").startswith("indirect_")]
+        inflow_items = [d for d in sec_details if "inflow" in str(d.get("type") or "")]
+        outflow_items = [d for d in sec_details if "outflow" in str(d.get("type") or "")]
+
+        if sec_key == "operating" and (is_indirect or indirect_items):
+            for idx, d in enumerate(indirect_items):
+                dtype = str(d.get("type") or f"indirect_{idx}")
+                rows.append({
+                    "row_id": f"detail:{sec_key}:{dtype}:{idx}",
+                    "name": f"  {d.get('name') or dtype}",
+                    "type": "detail",
+                    "inflow": None,
+                    "outflow": None,
+                    "net": round(float(d.get("net", 0) or 0), 2),
+                    "color": sec_color,
+                    "level": 1,
+                    "drillable": False,
+                    "cf_type": dtype,
+                })
+        else:
+            for idx, d in enumerate(inflow_items):
+                dtype = str(d.get("type") or f"inflow_{idx}")
+                rows.append({
+                    "row_id": f"detail:{sec_key}:{dtype}:{idx}",
+                    "name": f"  {d.get('name') or dtype}",
+                    "type": "detail",
+                    "inflow": round(float(d.get("net", 0) or 0), 2),
+                    "outflow": None,
+                    "net": None,
+                    "color": sec_color,
+                    "level": 1,
+                    "drillable": True,
+                    "cf_type": dtype,
+                })
+            if not inflow_items:
+                rows.append({
+                    "row_id": f"sub_in:{sec_key}",
+                    "name": "  现金流入小计",
+                    "type": "subtotal_row",
+                    "inflow": inflow,
+                    "outflow": None,
+                    "net": None,
+                    "color": sec_color,
+                    "level": 1,
+                    "drillable": False,
+                })
+            for idx, d in enumerate(outflow_items):
+                dtype = str(d.get("type") or f"outflow_{idx}")
+                rows.append({
+                    "row_id": f"detail:{sec_key}:{dtype}:{idx}",
+                    "name": f"  {d.get('name') or dtype}",
+                    "type": "detail",
+                    "inflow": None,
+                    "outflow": round(abs(float(d.get("net", 0) or 0)), 2),
+                    "net": None,
+                    "color": sec_color,
+                    "level": 1,
+                    "drillable": True,
+                    "cf_type": dtype,
+                })
+            if not outflow_items:
+                rows.append({
+                    "row_id": f"sub_out:{sec_key}",
+                    "name": "  现金流出小计",
+                    "type": "subtotal_row",
+                    "inflow": None,
+                    "outflow": outflow,
+                    "net": None,
+                    "color": sec_color,
+                    "level": 1,
+                    "drillable": False,
+                })
+
+        rows.append({
+            "row_id": f"net:{sec_key}",
+            "name": f"  {net_label}",
+            "type": "section_net",
+            "inflow": None,
+            "outflow": None,
+            "net": net,
+            "color": sec_color,
+            "level": 1,
+            "drillable": False,
+        })
+
+    net_change = cf.get("net_cash_change")
+    if net_change is None:
+        net_change = cf.get("net_cash_flow", 0)
+    rows.append({
+        "row_id": "total:net_cash_change",
+        "name": "四、现金及现金等价物净增加额",
+        "type": "total",
+        "inflow": None,
+        "outflow": None,
+        "net": round(float(net_change or 0), 2),
+        "color": "grey",
+        "level": 0,
+        "drillable": False,
+    })
+    return rows
 
 
 def render_cash_flow_statement():
-    """现金流量表 — 经营活动/投资活动/筹资活动三大类，直接法"""
+    """现金流量表 — 经营活动/投资活动/筹资活动三大类，支持直接法与间接法"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -158,75 +400,7 @@ def render_cash_flow_statement():
                 ui.label("暂无现金流量数据").classes("text-lg font-semibold text-grey-4 mt-4")
             return
 
-        # 构建三大类行数据
-        sections = [
-            ("operating", "一、经营活动产生的现金流量", "green"),
-            ("investing", "二、投资活动产生的现金流量", "blue"),
-            ("financing", "三、筹资活动产生的现金流量", "orange"),
-        ]
-
-        detail_map = {}
-        if cf.get("detail"):
-            for d in cf["detail"]:
-                detail_map[d.get("type", "")] = d
-
-        rows = []
-        for sec_key, sec_label, sec_color in sections:
-            sec_data = cf.get(sec_key, {})
-            rows.append({
-                "name": sec_label, "type": "section_header",
-                "inflow": None, "outflow": None, "net": None,
-                "color": sec_color, "level": 0, "drillable": False,
-            })
-            # 流入小计
-            inflow = sec_data.get("inflow", 0) or 0
-            outflow = sec_data.get("outflow", 0) or 0
-            net = sec_data.get("net", 0) or 0
-            # 流入明细
-            inflow_types = [k for k in detail_map if detail_map[k].get("section") == sec_key and "inflow" in k]
-            outflow_types = [k for k in detail_map if detail_map[k].get("section") == sec_key and "outflow" in k]
-            for it in inflow_types:
-                d = detail_map[it]
-                rows.append({
-                    "name": f"  {d.get('name', it)}", "type": "detail",
-                    "inflow": d.get("net", 0), "outflow": None, "net": None,
-                    "color": sec_color, "level": 1, "drillable": True, "cf_type": it,
-                })
-            if not inflow_types:
-                rows.append({
-                    "name": "  现金流入小计", "type": "subtotal_row",
-                    "inflow": inflow, "outflow": None, "net": None,
-                    "color": sec_color, "level": 1, "drillable": False,
-                })
-            # 流出明细
-            for ot in outflow_types:
-                d = detail_map[ot]
-                rows.append({
-                    "name": f"  {d.get('name', ot)}", "type": "detail",
-                    "inflow": None, "outflow": abs(d.get("net", 0)), "net": None,
-                    "color": sec_color, "level": 1, "drillable": True, "cf_type": ot,
-                })
-            if not outflow_types:
-                rows.append({
-                    "name": "  现金流出小计", "type": "subtotal_row",
-                    "inflow": None, "outflow": outflow, "net": None,
-                    "color": sec_color, "level": 1, "drillable": False,
-                })
-            # 净额
-            rows.append({
-                "name": f"  {sec_key == 'operating' and '经营活动现金流量净额' or sec_key == 'investing' and '投资活动现金流量净额' or '筹资活动现金流量净额'}",
-                "type": "section_net",
-                "inflow": None, "outflow": None, "net": net,
-                "color": sec_color, "level": 1, "drillable": False,
-            })
-
-        # 现金净增加额
-        net_change = cf.get("net_cash_change", 0) or 0
-        rows.append({
-            "name": "四、现金及现金等价物净增加额", "type": "total",
-            "inflow": None, "outflow": None, "net": net_change,
-            "color": "grey", "level": 0, "drillable": False,
-        })
+        rows = _build_cash_flow_table_rows(cf, method=cf_method.value)
 
         cols = [
             {"name": "name", "label": "项 目", "field": "name", "align": "left",
@@ -239,7 +413,7 @@ def render_cash_flow_statement():
              "headerClasses": HC, "classes": "tabular-nums text-sm", "style": "width:140px"},
         ]
 
-        tbl = ui.table(columns=cols, rows=rows, row_key="name", pagination=False).classes("w-full")
+        tbl = ui.table(columns=cols, rows=rows, row_key="row_id", pagination=False).classes("w-full")
 
         tbl.add_slot("body-cell-name", r"""
             <q-td key="name" :props="props">
@@ -325,7 +499,11 @@ def render_cash_flow_statement():
                         {"name":"debit","label":"借方","field":"debit","align":"right","classes":"tabular-nums"},
                         {"name":"credit","label":"贷方","field":"credit","align":"right","classes":"tabular-nums"},
                     ]
-                    ui.table(columns=cols, rows=rows, row_key="voucher_no",
+                    drill_rows = [
+                        {**r, "_row_id": f"{r.get('voucher_no', '')}_{idx}"}
+                        for idx, r in enumerate(rows)
+                    ]
+                    ui.table(columns=cols, rows=drill_rows, row_key="_row_id",
                              pagination={"rowsPerPage": 10}).classes("w-full text-sm")
                 ui.button("关闭", on_click=dlg.close).classes("mt-2")
             dlg.open()

@@ -78,11 +78,25 @@ def show_reject_dialog(voucher_no):
     d.open()
 
 
+def _extract_voucher_no(result, fallback: str) -> str:
+    """从凭证服务返回值（ORM 对象、字典或字符串）中安全提取凭证号文本。"""
+    if isinstance(result, str) and result.strip():
+        return result.strip()
+    if isinstance(result, dict):
+        vno = result.get("voucher_no")
+        if vno:
+            return str(vno)
+    vno = getattr(result, "voucher_no", None)
+    if vno:
+        return str(vno)
+    return str(fallback or "")
+
+
 def do_post_voucher(voucher_no):
     """将已审核凭证正式过账记入总账并刷新缓存。"""
     try:
         lid = state.selected_ledger_id
-        VoucherService.post(lid, voucher_no)
+        VoucherService.post(lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已过账", "success")
         refresh_main()
@@ -94,7 +108,7 @@ def do_delete_voucher(voucher_no):
     """删除指定草稿或未过账凭证并刷新凭证列表。"""
     try:
         lid = state.selected_ledger_id
-        VoucherService.delete(voucher_no, ledger_id=lid)
+        VoucherService.delete(voucher_no, ledger_id=lid, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"✅ 凭证 {voucher_no} 已删除", "success")
         state.selected_voucher_no = None
@@ -109,7 +123,7 @@ def show_reverse_dialog(voucher_no):
     with d, ui.card().classes("w-96 max-w-[95vw]"):
         with ui.card_section():
             ui.label(f"🔄 冲销凭证 {voucher_no}").classes("text-lg font-bold")
-            ui.label("冲销将生成红字凭证，原凭证标记为已冲销").style("color:var(--c-text-secondary)")
+            ui.label("冲销后该凭证将标记为已冲销，其发生额将从账簿与报表中自动回退").style("color:var(--c-text-secondary)")
             reason_input = ui.input("冲销原因", placeholder="选填").props("outlined").classes("w-full mt-2")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
@@ -119,11 +133,21 @@ def show_reverse_dialog(voucher_no):
 
 
 def _do_reverse(d, voucher_no, reason):
-    """执行凭证红字冲销生成冲销凭证并刷新页面。"""
+    """执行凭证红字冲销并严格按当前账套与操作人落库，完成后刷新页面。"""
     try:
-        rev_no = VoucherService.reverse(voucher_no, reason or "")
+        lid = state.selected_ledger_id
+        res = VoucherService.reverse(
+            voucher_no,
+            reason or "",
+            user_id=_get_user_id(),
+            ledger_id=lid,
+        )
+        rev_no = _extract_voucher_no(res, voucher_no)
         _invalidate_dashboard_cache()
-        show_toast(f"✅ 已冲销，新凭证：{rev_no}", "success")
+        if rev_no and rev_no != str(voucher_no):
+            show_toast(f"✅ 凭证 {voucher_no} 已冲销，冲销凭证：{rev_no}", "success")
+        else:
+            show_toast(f"✅ 凭证 {voucher_no} 已冲销", "success")
         d.close()
         refresh_main()
     except Exception as e:

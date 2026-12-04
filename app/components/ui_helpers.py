@@ -311,149 +311,171 @@ def render_kpi_cards(kpis):
                             ui.label(sub).classes("kpi-mini-sub")
 
 
+def _close_prev_search_dialog():
+    """关闭并清理上一次残留的搜索弹窗，避免重复搜索堆积孤立 DOM 节点。"""
+    prev_dlg = getattr(state, "_search_dialog", None)
+    if prev_dlg is not None:
+        try:
+            prev_dlg.close()
+            prev_dlg.delete()
+        except Exception:
+            pass
+        state._search_dialog = None
+
+
 def do_inline_search(search_input):
     """执行顶部快捷搜索框检索并在弹窗中展示匹配的凭证与科目结果。"""
     kw = search_input.value
     if not kw or not kw.strip():
         return
     kw = kw.strip()
-    
+
     vouchers = search_vouchers(kw)
     accounts = search_accounts_by_kw(kw)
-    
+    _close_prev_search_dialog()
+
     with ui.dialog() as dialog, ui.card().style("width: 600px; max-width: 95vw;"):
+        state._search_dialog = dialog
         ui.label("搜索结果: %s" % kw).classes("text-lg font-bold mb-3")
-        
-        with ui.column().style("max-height: 500px; overflow-y: auto;"):
+
+        with ui.column().classes("w-full").style("max-height: 500px; overflow-y: auto;"):
             if vouchers:
                 ui.label("凭证 (%d)" % len(vouchers)).classes("text-xs font-bold text-grey-5 mb-1")
                 for v in vouchers[:10]:
-                    vno = v.get("voucher_no", "")
-                    vdate = v.get("date", "")
-                    vdesc = v.get("description", "")
-                    vtotal = v.get("total_debit", 0)
-                    
+                    vno = str(v.get("voucher_no") or "")
+                    vdate = str(v.get("date") or "")
+                    vdesc = str(v.get("description") or "")
+                    vtotal = float(v.get("total_debit") or 0)
+
                     def make_click(vno=vno):
                         """构造凭证搜索结果行的点击跳转回调。"""
-                        def handler():
+                        def handler(_e=None):
                             """关闭搜索弹窗并跳转到指定凭证详情页。"""
                             dialog.close()
                             state.selected_voucher_no = vno
                             navigate("voucher_detail")
                         return handler
-                    
+
                     with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
-                            .on_click(make_click()):
+                            .on("click", make_click()):
                         ui.icon("receipt", size="18px").style("color: var(--c-warning)")
                         ui.label(vno).classes("text-sm font-mono").style("color: var(--c-primary); min-width: 92px;")
                         ui.label(vdate).classes("text-xs").style("color: var(--c-text-muted); min-width: 76px;")
                         ui.label(vdesc[:35]).classes("text-sm flex-1 min-w-0").style("color: var(--c-text-secondary)")
-                        ui.label("CNY {:,.2f}".format(vtotal)).classes("text-sm font-mono").style("color: var(--c-text-primary)")
-            
+                        ui.label("¥{:,.2f}".format(vtotal)).classes("text-sm font-mono").style("color: var(--c-text-primary)")
+
             if accounts:
                 ui.label("科目 (%d)" % len(accounts)).classes("text-xs font-bold mb-1 mt-2").style("color: var(--c-text-muted)")
                 for a in accounts[:10]:
-                    code = a.get("code", "")
-                    name = a.get("name", "")
-                    
+                    code = str(a.get("code") or "")
+                    name = str(a.get("name") or "")
+
                     def make_acct_click(c=code):
                         """构造科目搜索结果行的点击跳转回调。"""
-                        def handler():
+                        def handler(_e=None):
                             """关闭搜索弹窗并钻取到指定科目明细账。"""
                             dialog.close()
                             state.drill_down_account_code = c
                             navigate("account_ledger")
                         return handler
-                    
+
                     with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
-                            .on_click(make_acct_click()):
+                            .on("click", make_acct_click()):
                         ui.icon("account_tree", size="18px").style("color: var(--c-success)")
                         ui.label(code).classes("text-sm font-mono").style("color: var(--c-success); min-width: 80px;")
                         ui.label(name).classes("text-sm").style("color: var(--c-text-primary)")
-            
+
             if not vouchers and not accounts:
                 ui.label("未找到匹配「%s」的结果" % kw).classes("text-sm text-grey-5 p-4 text-center")
-        
-        ui.button("关闭", on_click=dialog.close).props("flat").classes("mt-2")
-    
+
+        with ui.row().classes("w-full justify-end mt-2"):
+            ui.button("关闭", on_click=dialog.close).props("flat no-caps")
+
     dialog.open()
 
 
 def open_global_search():
-    """全局搜索弹窗"""
+    """打开移动端/平板与桌面通用的全局搜索弹窗（支持回车与按钮检索凭证和科目）。"""
+    _close_prev_search_dialog()
     with ui.dialog() as dialog, ui.card().style("width: 650px; max-width: 95vw;"):
+        state._search_dialog = dialog
         ui.label("全局搜索").classes("text-lg font-bold mb-3")
-        
-        search_input = ui.input(placeholder="输入凭证号、摘要、科目名称...", icon="search") \
-            .props("autofocus outlined dense").classes("w-full")
-        
-        results_container = ui.column().classes("mt-3").style("max-height: 400px; overflow-y: auto;")
-        
-        def do_search(e=None):
+
+        search_input = ui.input(placeholder="输入凭证号、摘要、科目名称...") \
+            .props("autofocus outlined dense clearable").classes("w-full")
+        with search_input.add_slot("prepend"):
+            ui.icon("search").style("color: var(--c-text-muted)")
+
+        results_container = ui.column().classes("w-full mt-3").style("max-height: 400px; overflow-y: auto;")
+
+        def do_search(_e=None):
             """根据输入关键词实时检索凭证与科目并刷新结果列表。"""
             results_container.clear()
             kw = search_input.value
             if not kw or not kw.strip():
                 return
             kw = kw.strip()
-            
+
             with results_container:
-                # Search vouchers
+                # 检索凭证
                 vouchers = search_vouchers(kw)
                 if vouchers:
                     ui.label("凭证 (%d)" % len(vouchers)).classes("text-xs font-bold text-grey-5 mb-1")
                     for v in vouchers[:10]:
-                        vno = v.get("voucher_no", "")
-                        vdate = v.get("date", "")
-                        vdesc = v.get("description", "")
-                        vtotal = v.get("total_debit", 0)
-                        
+                        vno = str(v.get("voucher_no") or "")
+                        vdate = str(v.get("date") or "")
+                        vdesc = str(v.get("description") or "")
+                        vtotal = float(v.get("total_debit") or 0)
+
                         def make_click(vno=vno):
                             """构造全局搜索凭证行的点击跳转回调。"""
-                            def handler():
+                            def handler(_e=None):
                                 """关闭全局搜索弹窗并跳转到凭证中心定位指定凭证。"""
                                 dialog.close()
                                 state.selected_voucher_no = vno
+                                state.drill_down_voucher_no = vno
                                 navigate("journal")
                             return handler
-                        
+
                         with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
-                                .on_click(make_click()):
+                                .on("click", make_click()):
                             ui.icon("receipt", size="18px").style("color: var(--c-primary)")
                             ui.label(vno).classes("text-sm font-mono").style("color: var(--c-primary); min-width: 92px;")
                             ui.label(vdate).classes("text-xs").style("color: var(--c-text-muted); min-width: 76px;")
                             ui.label(vdesc[:35]).classes("text-sm flex-1 min-w-0").style("color: var(--c-text-primary)")
                             ui.label("¥{:,.2f}".format(vtotal)).classes("text-sm font-mono").style("color: var(--c-text-primary)")
-                
-                # Search accounts
+
+                # 检索科目
                 accounts = search_accounts_by_kw(kw)
                 if accounts:
                     ui.label("科目 (%d)" % len(accounts)).classes("text-xs font-bold mb-1 mt-2").style("color: var(--c-text-muted)")
                     for a in accounts[:10]:
-                        code = a.get("code", "")
-                        name = a.get("name", "")
-                        
+                        code = str(a.get("code") or "")
+                        name = str(a.get("name") or "")
+
                         def make_acct_click(c=code):
                             """构造全局搜索科目行的点击跳转回调。"""
-                            def handler():
+                            def handler(_e=None):
                                 """关闭全局搜索弹窗并钻取到账簿查询页筛选指定科目。"""
                                 dialog.close()
                                 state.drill_down_account_code = c
                                 navigate("general_ledger")
                             return handler
-                        
+
                         with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
-                                .on_click(make_acct_click()):
+                                .on("click", make_acct_click()):
                             ui.icon("account_tree", size="18px").style("color: var(--c-success)")
                             ui.label(code).classes("text-sm font-mono").style("color: var(--c-success); min-width: 80px;")
                             ui.label(name).classes("text-sm").style("color: var(--c-text-primary)")
-                
+
                 if not vouchers and not accounts:
                     ui.label("未找到匹配结果").classes("text-sm p-4 text-center").style("color: var(--c-text-muted)")
-        
+
         search_input.on("keydown.enter", do_search)
-        ui.button("搜索", icon="search", on_click=do_search).props("color=primary no-caps").classes("mt-2")
-    
+        with ui.row().classes("w-full justify-end gap-2 mt-2"):
+            ui.button("关闭", on_click=dialog.close).props("flat no-caps")
+            ui.button("搜索", icon="search", on_click=do_search).props("color=primary no-caps")
+
     dialog.open()
 
 def show_loading(text="加载中..."):

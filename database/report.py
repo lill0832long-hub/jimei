@@ -4,363 +4,84 @@ from datetime import datetime
 from .connection import get_conn, transaction, DB_PATH
 
 def get_balance_sheet(ledger_id, year, month) -> dict:
-    """资产负债表 — 中国会计准则格式，支持年初数"""
+    """资产负债表 — 与 ReportRepository 完全对齐口径（支持子科目子树汇总、往来重分类、双准则权益与未结转损益）。"""
+    from app.repository.cash_flow_repository import IS_CLOSING_VNO_SQL_COND
+    from app.repository.report_repository import _AccountRec, _compute_balance_sheet_from_snapshot
+
+    lid = int(ledger_id)
+    yr = int(year)
+    m_target = int(month)
     conn = get_conn()
     try:
-
-        def _opening_bal(code):
-            """查询指定科目在当前年度最早初始化月份的期初借贷余额。"""
-            # 取该科目本年期初余额（支持年中初始化：取最小月份的期初）
-            row = conn.execute(
-                """SELECT balance FROM opening_balances
-                   WHERE ledger_id=? AND account_code=? AND year=?
-                   AND month = (SELECT MIN(month) FROM opening_balances
-                                WHERE ledger_id=? AND account_code=? AND year=?)""",
-                (ledger_id, code, year, ledger_id, code, year)
-            ).fetchone()
-            if row:
-                bal = row["balance"]
-                acc = conn.execute("SELECT category FROM accounts WHERE code=? AND is_active=1", (code,)).fetchone()
-                cat = acc["category"] if acc else "资产"
-                if cat in ("资产", "费用"):
-                    return (round(bal, 2), 0.0) if bal >= 0 else (0.0, round(-bal, 2))
-                else:
-                    return (0.0, round(bal, 2)) if bal >= 0 else (round(-bal, 2), 0.0)
-            return (0.0, 0.0)
-
-        def _year_activity(code):
-            """汇总指定科目截至当期的本年已过账凭证累计借贷发生额。"""
-            row = conn.execute(
-                """SELECT COALESCE(SUM(je.debit),0) AS dr, COALESCE(SUM(je.credit),0) AS cr
-                FROM journal_entries je
-                JOIN vouchers v ON je.voucher_id=v.id AND v.status='posted'
-                WHERE je.ledger_id=? AND je.account_code=?
-                AND strftime('%Y',v.date)=? AND CAST(strftime('%m',v.date) AS INTEGER)<=?
-                AND (v.description IS NULL OR v.description NOT LIKE '%结转%')""",
-                (ledger_id, code, str(year), month)
-            ).fetchone()
-            return (round(row["dr"], 2), round(row["cr"], 2))
-
-        def _end_bal(code, cat):
-            """按科目类别方向计算指定科目的期末余额。"""
-            o_dr, o_cr = _opening_bal(code)
-            y_dr, y_cr = _year_activity(code)
-            if cat in ("资产", "费用"):
-                return (o_dr - o_cr) + (y_dr - y_cr)
-            else:
-                return (o_cr - o_dr) + (y_cr - y_dr)
-
-        def _open_bal_signed(code, cat):
-            """按科目类别方向计算指定科目的年初有符号期初余额。"""
-            o_dr, o_cr = _opening_bal(code)
-            if cat in ("资产", "费用"):
-                return o_dr - o_cr
-            else:
-                return o_cr - o_dr
-
-        def _get_cat(code):
-            """从启用科目表中查询指定科目编码对应的科目大类名称。"""
-            row = conn.execute("SELECT category FROM accounts WHERE code=? AND is_active=1", (code,)).fetchone()
-            return row["category"] if row else "资产"
-
-        def _add(target, code, name, level, end_val, open_val, cat, is_parent=False):
-            """向资产负债表项目列表追加一条带期末与年初金额的行记录。"""
-            target.append({"code": code, "name": name, "level": level,
-                           "end": round(end_val, 2), "open": round(open_val, 2),
-                           "cat": cat, **({"is_parent": True} if is_parent else {})})
-
-        def _net_bal(code):
-            """返回科目期末净值 (dr-cr for 资产/费用, cr-dr for 负债/权益/收入)"""
-            cat = _get_cat(code)
-            return _end_bal(code, cat)
-
-        def _net_open(code):
-            """返回科目期初净值"""
-            cat = _get_cat(code)
-            return _open_bal_signed(code, cat)
-
-        # ── 重分类辅助函数 ──
-        # _end_bal 对资产/费用返回 dr-cr（正=借方余额，负=贷方余额）
-        # _end_bal 对负债/权益/收入返回 cr-dr（正=贷方余额，负=借方余额）
-        # 统一规则：
-        #   借方余额 = 科目在借方的净额（资产类=正数部分，负债类=负数取反）
-        #   贷方余额 = 科目在贷方的净额（资产类=负数取反，负债类=正数部分）
-
-        def _dr_bal(code):
-            """科目借方余额（正数）"""
-            cat = _get_cat(code)
-            bal = _net_bal(code)
-            if cat == "资产":
-                return max(bal, 0)    # 资产类：dr-cr > 0 → 借方余额
-            else:
-                return max(-bal, 0)   # 负债类：cr-dr < 0 → 借方余额（取反）
-
-        def _cr_bal(code):
-            """科目贷方余额（正数）"""
-            cat = _get_cat(code)
-            bal = _net_bal(code)
-            if cat == "资产":
-                return max(-bal, 0)   # 资产类：dr-cr < 0 → 贷方余额（取反）
-            else:
-                return max(bal, 0)    # 负债类：cr-dr > 0 → 贷方余额
-
-        def _dr_open(code):
-            """计算往来重分类科目年初借方余额（仅取借方正值部分）。"""
-            cat = _get_cat(code)
-            bal = _net_open(code)
-            if cat == "资产":
-                return max(bal, 0)
-            else:
-                return max(-bal, 0)
-
-        def _cr_open(code):
-            """计算往来重分类科目年初贷方余额（仅取贷方正值部分）。"""
-            cat = _get_cat(code)
-            bal = _net_open(code)
-            if cat == "资产":
-                return max(-bal, 0)
-            else:
-                return max(bal, 0)
-
-        # ── 资产 ──
-        assets = []
-        ca_end, ca_open = 0.0, 0.0
-
-        # 货币资金 = 库存现金 + 银行存款(含子科目) + 其他货币资金
-        cash_codes = [c for c, _ in [("1001","库存现金"),("1002","银行存款"),("1012","其他货币资金")]]
-        cash_end = sum(max(_net_bal(c), 0) for c in cash_codes)
-        cash_open = sum(max(_net_open(c), 0) for c in cash_codes)
-        if cash_end or cash_open:
-            _add(assets, "1000", "货币资金", 1, cash_end, cash_open, "流动资产", is_parent=True)
-            for c, n in [("1001","库存现金"),("1002","银行存款"),("1012","其他货币资金")]:
-                ev, ov = max(_net_bal(c), 0), max(_net_open(c), 0)
-                if ev or ov:
-                    _add(assets, c, n, 2, ev, ov, "流动资产")
-            ca_end += cash_end; ca_open += cash_open
-
-        # 应收票据
-        for code, name in [("1121","应收票据")]:
-            ev, ov = max(_net_bal(code), 0), max(_net_open(code), 0)
-            if ev or ov:
-                _add(assets, code, name, 1, ev, ov, "流动资产")
-                ca_end += ev; ca_open += ov
-
-        # 应收账款 = 应收账款(借方) + 预收账款(借方余额重分类)
-        ar_end = _dr_bal("1122") + _dr_bal("2203")
-        ar_open = _dr_open("1122") + _dr_open("2203")
-        if ar_end or ar_open:
-            _add(assets, "1122", "应收账款", 1, ar_end, ar_open, "流动资产", is_parent=True)
-            for c, n in [("1122","应收账款"),("2203","预收账款重分类")]:
-                ev, ov = _dr_bal(c), _dr_open(c)
-                if ev or ov:
-                    _add(assets, c, n, 2, ev, ov, "流动资产")
-            ca_end += ar_end; ca_open += ar_open
-
-        # 预付款项 = 预付账款(借方) + 应付账款(借方余额重分类)
-        prepay_end = _dr_bal("1123") + _dr_bal("2202")
-        prepay_open = _dr_open("1123") + _dr_open("2202")
-        if prepay_end or prepay_open:
-            _add(assets, "1123", "预付款项", 1, prepay_end, prepay_open, "流动资产", is_parent=True)
-            for c, n in [("1123","预付账款"),("2202","应付账款重分类")]:
-                ev, ov = _dr_bal(c), _dr_open(c)
-                if ev or ov:
-                    _add(assets, c, n, 2, ev, ov, "流动资产")
-            ca_end += prepay_end; ca_open += prepay_open
-
-        # 其他应收款
-        for code, name in [("1221","其他应收款")]:
-            ev, ov = max(_net_bal(code), 0), max(_net_open(code), 0)
-            if ev or ov:
-                _add(assets, code, name, 1, ev, ov, "流动资产")
-                ca_end += ev; ca_open += ov
-        # 存货 = 材料采购+原材料+在途物资+周转材料+库存商品+发出商品+委托加工物资
-        # 注意：5101生产成本(成本类)余额在借方表示在产品，应计入存货；4001为权益类科目不计入
-        inv_codes = [
-            ("1401","材料采购"), ("1403","原材料"), ("1402","在途物资"),
-            ("1411","周转材料"), ("1405","库存商品"), ("1406","发出商品"),
-            ("5101","生产成本"), ("1408","委托加工物资"),
+        acc_rows = conn.execute(
+            "SELECT code, name, category, sub_category, parent_code FROM accounts WHERE is_active = 1 ORDER BY code"
+        ).fetchall()
+        accounts = [
+            _AccountRec(r["code"], r["name"], r["category"], r["sub_category"], r["parent_code"])
+            for r in acc_rows
         ]
-        inv_end = sum(max(_end_bal(c, "资产"), 0) for c, _ in inv_codes)
-        inv_open = sum(max(_open_bal_signed(c, "资产"), 0) for c, _ in inv_codes)
-        if inv_end or inv_open:
-            _add(assets, "1400", "存货", 1, inv_end, inv_open, "流动资产", is_parent=True)
-            for c, n in inv_codes:
-                ev, ov = max(_end_bal(c, "资产"), 0), max(_open_bal_signed(c, "资产"), 0)
-                if ev or ov:
-                    _add(assets, c, n, 2, ev, ov, "流动资产")
-            ca_end += inv_end; ca_open += inv_open
-        _add(assets, "", "流动资产合计", 0, ca_end, ca_open, "流动资产_total")
+        acct_map = {a.code: a for a in accounts}
+        children_by_parent = {}
+        children_info_by_parent = {}
+        for a in accounts:
+            if a.parent_code:
+                children_by_parent.setdefault(a.parent_code, []).append(a.code)
+                children_info_by_parent.setdefault(a.parent_code, []).append({"code": a.code, "name": a.name})
 
-        # 非流动资产
-        nca_end, nca_open = 0.0, 0.0
-        # 固定资产 = 原值 - 累计折旧 - 减值准备
-        fv_g, fv_g_open = _end_bal("1601","资产"), _open_bal_signed("1601","资产")
-        fv_d, fv_d_open = _end_bal("1602","资产"), _open_bal_signed("1602","资产")
-        fv_imp, fv_imp_open = _end_bal("1603","资产"), _open_bal_signed("1603","资产")
-        # 资产类科目：_end_bal返回(dr-cr)，累计折旧余额在贷方(负数)，减值准备同理
-        # 账面价值 = 原价 + 累计折旧 + 减值准备（后两者为负值）
-        fv_net = fv_g + fv_d + fv_imp
-        fv_net_open = fv_g_open + fv_d_open + fv_imp_open
-        if fv_g or fv_g_open or fv_d or fv_d_open or fv_imp or fv_imp_open:
-            _add(assets, "1601", "固定资产原价", 1, fv_g, fv_g_open, "非流动资产", is_parent=True)
-            _add(assets, "1602", "减：累计折旧", 2, -fv_d, -fv_d_open, "非流动资产")
-            _add(assets, "1603", "减：固定资产减值准备", 2, -fv_imp, -fv_imp_open, "非流动资产")
-            _add(assets, "1601N", "固定资产账面价值", 2, fv_net, fv_net_open, "非流动资产")
-            nca_end += fv_net; nca_open += fv_net_open
+        if not accounts:
+            return {
+                "date": f"{yr}-{m_target:02d}",
+                "assets": [], "liabilities": [], "equity": [],
+                "total_assets": 0, "total_liab": 0, "total_equity": 0,
+            }
 
-        # 无形资产 = 原值 - 累计摊销 - 减值准备
-        ia_g, ia_g_open = _end_bal("1701","资产"), _open_bal_signed("1701","资产")
-        ia_a, ia_a_open = _end_bal("1702","资产"), _open_bal_signed("1702","资产")
-        ia_imp, ia_imp_open = _end_bal("1703","资产"), _open_bal_signed("1703","资产")
-        ia_net = ia_g + ia_a + ia_imp
-        ia_net_open = ia_g_open + ia_a_open + ia_imp_open
-        if ia_g or ia_g_open or ia_a or ia_a_open or ia_imp or ia_imp_open:
-            _add(assets, "1701", "无形资产原价", 1, ia_g, ia_g_open, "非流动资产", is_parent=True)
-            _add(assets, "1702", "减：累计摊销", 2, -ia_a, -ia_a_open, "非流动资产")
-            _add(assets, "1703", "减：无形资产减值准备", 2, -ia_imp, -ia_imp_open, "非流动资产")
-            _add(assets, "1701N", "无形资产账面价值", 2, ia_net, ia_net_open, "非流动资产")
-            nca_end += ia_net; nca_open += ia_net_open
+        ob_rows = conn.execute(
+            "SELECT account_code, month, balance FROM opening_balances WHERE ledger_id = ? AND year = ?",
+            (lid, yr),
+        ).fetchall()
+        ob_by_code = {}
+        for r in ob_rows:
+            ob_by_code.setdefault(r["account_code"], []).append((int(r["month"] or 0), float(r["balance"] or 0)))
+        for entries in ob_by_code.values():
+            entries.sort(key=lambda item: item[0], reverse=True)
 
-        for code, name in [("1501","长期债券投资"),("1511","长期股权投资"),("1521","投资性房地产"),
-                            ("1604","在建工程"),("1605","工程物资"),("1606","固定资产清理"),
-                            ("1801","长期待摊费用"),("1811","递延所得税资产"),
-                            ("1901","待处理财产损溢")]:
-            ev, ov = max(_net_bal(code), 0), max(_net_open(code), 0)
-            if ev or ov:
-                _add(assets, code, name, 1, ev, ov, "非流动资产")
-                nca_end += ev; nca_open += ov
-        _add(assets, "", "非流动资产合计", 0, nca_end, nca_open, "非流动资产_total")
-
-        total_assets = ca_end + nca_end
-        total_assets_open = ca_open + nca_open
-        _add(assets, "", "资产总计", 0, total_assets, total_assets_open, "total")
-
-        # ── 负债 ──
-        liabilities = []
-        cl_end, cl_open = 0.0, 0.0
-
-        # 短期借款、应付票据（无需重分类）
-        for code, name in [("2001","短期借款"),("2201","应付票据")]:
-            ev, ov = max(_net_bal(code), 0), max(_net_open(code), 0)
-            if ev or ov:
-                _add(liabilities, code, name, 1, ev, ov, "流动负债")
-                cl_end += ev; cl_open += ov
-
-        # 应付账款 = 应付账款(贷方) + 预付账款(贷方余额重分类)
-        ap_end = _cr_bal("2202") + _cr_bal("1123")
-        ap_open = _cr_open("2202") + _cr_open("1123")
-        if ap_end or ap_open:
-            _add(liabilities, "2202", "应付账款", 1, ap_end, ap_open, "流动负债", is_parent=True)
-            for c, n in [("2202","应付账款"),("1123","预付账款重分类")]:
-                ev, ov = _cr_bal(c), _cr_open(c)
-                if ev or ov:
-                    _add(liabilities, c, n, 2, ev, ov, "流动负债")
-            cl_end += ap_end; cl_open += ap_open
-
-        # 预收款项 = 预收账款(贷方) + 应收账款(贷方余额重分类)
-        unearned_end = _cr_bal("2203") + _cr_bal("1122")
-        unearned_open = _cr_open("2203") + _cr_open("1122")
-        if unearned_end or unearned_open:
-            _add(liabilities, "2203", "预收款项", 1, unearned_end, unearned_open, "流动负债", is_parent=True)
-            for c, n in [("2203","预收账款"),("1122","应收账款重分类")]:
-                ev, ov = _cr_bal(c), _cr_open(c)
-                if ev or ov:
-                    _add(liabilities, c, n, 2, ev, ov, "流动负债")
-            cl_end += unearned_end; cl_open += unearned_open
-
-        # 其他流动负债（无需重分类）
-        for code, name in [("2211","应付职工薪酬"),("2221","应交税费"),
-                            ("2231","应付利息"),("2232","应付股利"),("2241","其他应付款")]:
-            ev, ov = max(_net_bal(code), 0), max(_net_open(code), 0)
-            if ev or ov:
-                _add(liabilities, code, name, 1, ev, ov, "流动负债")
-                cl_end += ev; cl_open += ov
-
-        _add(liabilities, "", "流动负债合计", 0, cl_end, cl_open, "流动负债_total")
-
-        # 非流动负债
-        ncl_end, ncl_open = 0.0, 0.0
-        for code, name in [("2501","长期借款"),("2502","应付债券"),("2701","长期应付款"),
-                            ("2801","预计负债"),("2401","递延收益"),("2901","递延所得税负债")]:
-            ev, ov = max(_net_bal(code), 0), max(_net_open(code), 0)
-            if ev or ov:
-                _add(liabilities, code, name, 1, ev, ov, "非流动负债")
-                ncl_end += ev; ncl_open += ov
-        _add(liabilities, "", "非流动负债合计", 0, ncl_end, ncl_open, "非流动负债_total")
-        total_liab, total_liab_open = cl_end + ncl_end, cl_open + ncl_open
-        _add(liabilities, "", "负债合计", 0, total_liab, total_liab_open, "liab_total")
-
-        # ── 所有者权益 ──
-        equity = []
-        eq_end, eq_open = 0.0, 0.0
-        for code, name in [("4001","实收资本"),("4002","资本公积"),("4101","盈余公积")]:
-            ev, ov = _net_bal(code), _net_open(code)
-            if ev or ov:
-                _add(equity, code, name, 1, ev, ov, "权益")
-                eq_end += ev; eq_open += ov
-
-        # 未分配利润 = 利润分配(4104)期末余额 + 本年利润(4103)期末余额
-        # 直接查询4103/4104的期末余额（不过滤结转凭证，因为4103的结转凭证是其正常业务）
-        def _raw_end_bal(code):
-            """查询科目期末余额（含所有已过账凭证，不过滤结转）"""
-            row = conn.execute("""
-                SELECT COALESCE(ob.balance, 0) as ob,
-                       COALESCE(SUM(je.debit), 0) as dr,
-                       COALESCE(SUM(je.credit), 0) as cr
-                FROM accounts a
-                LEFT JOIN opening_balances ob ON ob.account_code=a.code AND ob.ledger_id=? AND ob.year=?
-                LEFT JOIN journal_entries je ON je.account_code=a.code AND je.ledger_id=?
-                LEFT JOIN vouchers v ON je.voucher_id=v.id AND v.status='posted'
-                    AND strftime('%Y',v.date)=? AND CAST(strftime('%m',v.date) AS INTEGER)<=?
-                WHERE a.code=?
-            """, (ledger_id, year, ledger_id, str(year), month, code)).fetchone()
-            cat = _get_cat(code)
-            ob = row["ob"] or 0
-            dr = row["dr"] or 0
-            cr = row["cr"] or 0
-            if cat in ("资产", "费用"):
-                # 资产类：借方正，贷方负
-                o_dr = max(ob, 0)
-                o_cr = max(-ob, 0)
-                return (o_dr - o_cr) + (dr - cr)
-            else:
-                # 负债/权益类：贷方正，借方负
-                o_cr = max(ob, 0)
-                o_dr = max(-ob, 0)
-                return (o_cr - o_dr) + (cr - dr)
-
-        def _raw_open_bal(code):
-            """读取指定科目在目标年度的原始期初余额记录值。"""
-            row = conn.execute(
-                "SELECT balance FROM opening_balances WHERE ledger_id=? AND account_code=? AND year=?",
-                (ledger_id, code, year)
-            ).fetchone()
-            return row[0] if row else 0
-
-        rp4104_end = _raw_end_bal("4104")
-        rp4103_end = _raw_end_bal("4103")
-        rp4104_open = _raw_open_bal("4104")
-        rp4103_open = _raw_open_bal("4103")
-
-        rp_end = max(rp4104_end, 0) + rp4103_end
-        rp_open = max(rp4104_open, 0) + rp4103_open
-        if rp_end or rp_open:
-            _add(equity, "4104N", "未分配利润", 1, rp_end, rp_open, "权益")
-            eq_end += rp_end; eq_open += rp_open
-
-        total_equity, total_equity_open = eq_end, eq_open
-        _add(equity, "", "所有者权益合计", 0, total_equity, total_equity_open, "eq_total")
-        _add(equity, "", "负债和所有者权益总计", 0, total_liab + total_equity, total_liab_open + total_equity_open, "grand_total")
-
+        ystart = f"{yr:04d}-01-01"
+        yend = f"{yr:04d}-12-31"
+        agg_rows = conn.execute(
+            f"""
+            SELECT
+                CAST(substr(v.date, 6, 2) AS INTEGER) AS m,
+                je.account_code,
+                CASE WHEN v.description IS NULL OR v.description NOT LIKE '%结转%' THEN 0 ELSE 1 END AS is_closing,
+                CASE WHEN {IS_CLOSING_VNO_SQL_COND} THEN 1 ELSE 0 END AS is_close_vno,
+                COALESCE(SUM(je.debit), 0) AS dr,
+                COALESCE(SUM(je.credit), 0) AS cr
+            FROM vouchers v
+            JOIN journal_entries je ON je.voucher_id = v.id AND je.ledger_id = ?
+            WHERE v.ledger_id = ?
+              AND v.status = 'posted'
+              AND v.date >= ?
+              AND v.date <= ?
+            GROUP BY m, je.account_code, is_closing, is_close_vno
+            """,
+            (lid, lid, ystart, yend),
+        ).fetchall()
+        monthly_rows = [
+            (int(r[0] or 0), str(r[1]), int(r[2] or 0), int(r[3] or 0), float(r[4] or 0), float(r[5] or 0))
+            for r in agg_rows
+        ]
     finally:
         conn.close()
-    return {
-        "date": f"{year}-{month:02d}",
-        "assets": assets, "liabilities": liabilities, "equity": equity,
-        "total_assets": round(total_assets, 2),
-        "total_liab": round(total_liab, 2),
-        "total_equity": round(total_equity, 2),
+
+    snapshot = {
+        "accounts": accounts,
+        "acct_map": acct_map,
+        "children_by_parent": children_by_parent,
+        "children_info_by_parent": children_info_by_parent,
+        "ob_by_code": ob_by_code,
+        "monthly_rows": monthly_rows,
     }
+    return _compute_balance_sheet_from_snapshot(snapshot, yr, m_target)
 
 def get_income_statement(ledger_id, year, month) -> dict:
     """利润表 — 支持子项明细 + 本年累计/本月金额
