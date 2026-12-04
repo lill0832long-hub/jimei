@@ -2,14 +2,14 @@
 title: Nivo V2.1 仓库全景树图索引
 version: V2.1 (Pre-Launch Final 6-Item Cleanup & Mobile/Perf Sign-Off)
 repo: E:\ClaudeCode\my-project
-updated: 2026-12-04 23:20
+updated: 2026-12-04 23:45
 tags: [nivo, tree-index, architecture, catalog]
 ---
 
 # Nivo V2.1 仓库全景树图索引（Tree & Architecture Index）
 
 > **统一仓库路径**：`E:\ClaudeCode\my-project`（远端 `origin`: `git@github.com:lill0832long-hub/jimei.git`）  
-> **同步快照**：共收录 **266 个**仓库文件 · **86,201 行**源码/文档 · **12.40 MB**（自动生成于 `2026-12-04 23:20`，可执行 `python scripts/generate_tree_index.py` 一键刷新）  
+> **同步快照**：共收录 **266 个**仓库文件 · **86,278 行**源码/文档 · **12.40 MB**（自动生成于 `2026-12-04 23:45`，可执行 `python scripts/generate_tree_index.py` 一键刷新）  
 > **质量基线**：Codex Round 6 + 移动端/平板深度适配与全链路性能优化 + 上线前 6 项深度清理终检（0 P0 / 0 P1 · 前后端字体物理隔离零外链 · 56 标准 REST API + 2 页面入口零僵尸路由 · 后端/页面/壳层 100% 中文 docstring · SQLite `23/23` 复合索引全就绪）
 
 ---
@@ -74,7 +74,7 @@ flowchart LR
 
 | 顶层目录 | 文件数 | 代码/文本行数 | 体积 | 职责说明 |
 | :--- | ---: | ---: | ---: | :--- |
-| `(root)` | 9 | 1,638 | 66.3 KB | 根目录核心入口、配置与总览文档 |
+| `(root)` | 9 | 1,715 | 68.4 KB | 根目录核心入口、配置与总览文档 |
 | `.claude` | 2 | 28 | 582 B | Claude Code 项目级配置 |
 | `.vscode` | 1 | 3 | 54 B | VS Code 工作区配置 |
 | `app` | 170 | 43,783 | 10.82 MB | 核心应用层（FastAPI / NiceGUI / 安全 / 路由 / MVC 分层） |
@@ -85,7 +85,7 @@ flowchart LR
 | `migrations` | 4 | 285 | 12.6 KB | Alembic 数据库 Schema 与索引迁移脚本 |
 | `scripts` | 2 | 638 | 29.4 KB | 运维与工程自动化脚本（数据库迁移、树图索引生成） |
 | `tests` | 21 | 8,686 | 400.0 KB | 自动化单元、集成、安全、UI 与 Codex 回归测试套件 |
-| **合计** | **266** | **86,201** | **12.40 MB** | **Nivo V2.1 统一仓库本体（不含运行态 DB、依赖包与敏感配置）** |
+| **合计** | **266** | **86,278** | **12.40 MB** | **Nivo V2.1 统一仓库本体（不含运行态 DB、依赖包与敏感配置）** |
 
 ### 2.2 核心二级子目录明细
 
@@ -407,8 +407,8 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 ├── CLAUDE.md  # [503L] 工程架构约束与 AI 协作开发规范（主规范）
 ├── MEMORY.md  # [6L] 项目级核心记忆入口
 ├── README.md  # [79L] Nivo V2.1 项目总览、架构说明与快速启动指南
-├── requirements.txt  # [8L] Python 运行依赖清单
-└── start.bat  # [4L] Windows 一键启动脚本
+├── requirements.txt  # [13L] Python 运行依赖清单
+└── start.bat  # [76L] Windows 一键启动脚本
 ```
 
 ---
