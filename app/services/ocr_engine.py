@@ -1441,3 +1441,764 @@ def parse_receipt_bytes(
         "needs_manual_fill": bool(amount <= 0 or avg_conf < 0.65),
         "guide_message": f"{ocr_res.get('engine_name') or 'PaddleOCR'} 离线识别完成（置信度 {int(avg_conf * 100)}%）",
     }
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+#  OCR v2 增强能力：红章检测与核验 / 扫描版银行流水表格抽取 / 文档结构化转 Markdown
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _company_core_name(name: str) -> str:
+    """提取企业名称核心字号（剥离省市行政后缀与公司组织形式，便于印章比对）。"""
+    s = re.sub(r"[\s（）()·\-_]+", "", str(name or "").strip())
+    s = re.sub(r"(?:有限责任公司|股份有限公司|有限公司|集团公司|集团|分公司|发票专用章|财务专用章|合同专用章|公章)$", "", s)
+    return s
+
+
+def _detect_and_read_seal_pil(
+    pil_img,
+    expected_seller: Optional[str] = None,
+    expected_tax_no: Optional[str] = None,
+) -> dict:
+    """借鉴 PaddleOCR SealRecognition 思路，基于 HSV 双区间红色掩膜定位印章并核验印文与销方/税号。"""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    empty_res = {
+        "has_seal": False,
+        "seal_text": "",
+        "seal_tax_no": "",
+        "seal_verified": None,
+        "seal_status": "missing",
+        "seal_warning": "未检测到红色发票专用章或财务印章",
+        "seal_confidence": 0.0,
+        "seal_bbox": None,
+    }
+
+    prepped = _preprocess_pil_image(pil_img, max_side=_MAX_IMAGE_SIDE)
+    try:
+        rgb = np.asarray(prepped, dtype=np.uint8)
+        img_h, img_w = rgb.shape[:2]
+        img_area = float(img_h * img_w)
+        if img_area <= 0:
+            return empty_res
+
+        hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        # HSV 双区间红色掩膜（覆盖朱红、大红、暗红与紫红印泥，排除浅粉/棕黄背景）
+        mask1 = cv2.inRange(hsv, np.array([0, 65, 55], dtype=np.uint8), np.array([12, 255, 255], dtype=np.uint8))
+        mask2 = cv2.inRange(hsv, np.array([162, 65, 55], dtype=np.uint8), np.array([180, 255, 255], dtype=np.uint8))
+        red_mask = cv2.bitwise_or(mask1, mask2)
+
+        # 剥离中国增值税发票常见的红色横竖表格边框线，避免印章与红色表框粘连为整页大轮廓
+        h_len = max(45, int(img_w * 0.08))
+        v_len = max(45, int(img_h * 0.08))
+        h_lines = cv2.morphologyEx(red_mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (h_len, 1)))
+        v_lines = cv2.morphologyEx(red_mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len)))
+        grid_mask = cv2.dilate(cv2.bitwise_or(h_lines, v_lines), np.ones((3, 3), dtype=np.uint8), iterations=1)
+        seal_mask = cv2.subtract(red_mask, grid_mask)
+
+        # 轻度形态学闭运算连接印章环形边框与内部文字
+        k_size = max(5, min(13, int(round(min(img_w, img_h) * 0.012)) | 1))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size))
+        closed = cv2.morphologyEx(seal_mask, cv2.MORPH_CLOSE, kernel)
+
+        contours, _ = cv2.findContours(closed, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+        candidates: list[tuple[float, tuple[int, int, int, int]]] = []
+        for cnt in contours:
+            x, y, w, h = cv2.boundingRect(cnt)
+            if w < 54 or h < 44:
+                continue
+            # 排除整页红框外边框或极宽横幅红字标题
+            if w > img_w * 0.45 or h > img_h * 0.45:
+                continue
+            aspect = float(w) / float(max(1, h))
+            if not (0.50 <= aspect <= 3.10):
+                continue
+            box_area = float(w * h)
+            if box_area < img_area * 0.002:
+                continue
+            roi_red = seal_mask[y : y + h, x : x + w]
+            red_density = float(np.count_nonzero(roi_red)) / box_area
+            if not (0.04 <= red_density <= 0.88):
+                continue
+            # 内部中心区域存在红色像素（五角星/税号/印章字样），过滤纯空心红框
+            inner = roi_red[int(h * 0.16) : int(h * 0.84), int(w * 0.16) : int(w * 0.84)]
+            inner_density = float(np.count_nonzero(inner)) / float(max(1, inner.size))
+            if inner_density < 0.015:
+                continue
+            # 综合圆形/椭圆度与红墨密度打分（印章通常宽厚且红墨分布均匀）
+            score = red_density * 100.0 + inner_density * 80.0 + min(box_area / img_area, 0.06) * 200.0
+            candidates.append((score, (x, y, w, h)))
+
+        if not candidates:
+            return empty_res
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        # 简单去重高度重叠的嵌套候选框
+        dedup_candidates: list[tuple[float, tuple[int, int, int, int]]] = []
+        for sc, box in candidates:
+            bx, by, bw, bh = box
+            duplicate = False
+            for _, (ex, ey, ew, eh) in dedup_candidates:
+                ix1, iy1 = max(bx, ex), max(by, ey)
+                ix2, iy2 = min(bx + bw, ex + ew), min(by + bh, ey + eh)
+                if ix2 > ix1 and iy2 > iy1:
+                    inter = float((ix2 - ix1) * (iy2 - iy1))
+                    if inter / float(min(bw * bh, ew * eh)) >= 0.70:
+                        duplicate = True
+                        break
+            if not duplicate:
+                dedup_candidates.append((sc, box))
+
+        best_seal: Optional[dict] = None
+
+        for _, (x, y, w, h) in dedup_candidates[:5]:
+            pad = max(8, int(min(w, h) * 0.08))
+            x1 = max(0, x - pad)
+            y1 = max(0, y - pad)
+            x2 = min(img_w, x + w + pad)
+            y2 = min(img_h, y + h + pad)
+
+            # 提取去表线后的纯红墨通道渲染在纯白底板上，彻底消除黑色票面文字与红表框干扰
+            roi_mask = seal_mask[y1:y2, x1:x2]
+            clean_crop = np.full((y2 - y1, x2 - x1, 3), 255, dtype=np.uint8)
+            clean_crop[roi_mask > 0] = (24, 24, 24)
+
+            crop_pil = Image.fromarray(clean_crop, mode="RGB")
+            if min(crop_pil.size) < 260:
+                scale = 260.0 / float(max(1, min(crop_pil.size)))
+                crop_pil = crop_pil.resize(
+                    (max(1, int(crop_pil.width * scale)), max(1, int(crop_pil.height * scale))),
+                    Image.Resampling.BICUBIC,
+                )
+
+            try:
+                ocr_crop = run_ocr_on_pil_image(crop_pil, auto_rotate=False)
+            finally:
+                crop_pil.close()
+
+            lines = ocr_crop.get("lines") or []
+            seal_text = " ".join(it["text"] for it in lines if it.get("text")).strip()
+            seal_conf = float(ocr_crop.get("avg_confidence") or 0.0)
+            seal_tax = ""
+            m_tax = re.search(r"([0-9A-HJ-NPQRTUWXY]{15,20})", seal_text.upper().replace(" ", ""))
+            if m_tax:
+                seal_tax = m_tax.group(1)
+
+            # 对仅有一两处孤立红点却无任何印章文字特征的伪候选继续筛查下一个候选
+            has_seal_kw = any(k in seal_text for k in ("章", "发票", "专用", "财务", "公司", "银行", "业务")) or bool(seal_tax)
+            if not has_seal_kw and len(candidates) > 1 and not seal_text:
+                continue
+
+            cur = {
+                "has_seal": True,
+                "seal_text": seal_text,
+                "seal_tax_no": seal_tax,
+                "seal_confidence": round(seal_conf, 4),
+                "seal_bbox": [int(x1), int(y1), int(x2), int(y2)],
+            }
+            if best_seal is None or (len(seal_text) > len(best_seal["seal_text"])):
+                best_seal = cur
+            if has_seal_kw and seal_conf >= 0.75:
+                break
+
+        if best_seal is None:
+            return empty_res
+
+        seal_text = best_seal["seal_text"]
+        seal_tax = best_seal["seal_tax_no"]
+        seal_conf = best_seal["seal_confidence"]
+        exp_seller_core = _company_core_name(expected_seller or "")
+        exp_tax_clean = re.sub(r"[^0-9A-Z]", "", str(expected_tax_no or "").upper())
+
+        seal_verified: Optional[bool] = None
+        seal_status = "unreadable"
+        seal_warning = ""
+
+        if not seal_text:
+            seal_verified = None
+            seal_status = "unreadable"
+            seal_warning = "检测到红色印章轮廓，但印文较模糊，请人工目视核对印章"
+        else:
+            tax_match: Optional[bool] = None
+            if exp_tax_clean and seal_tax:
+                tax_match = (seal_tax == exp_tax_clean) or (
+                    len(seal_tax) == len(exp_tax_clean)
+                    and sum(a == b for a, b in zip(seal_tax, exp_tax_clean)) >= len(exp_tax_clean) - 1
+                )
+
+            seller_match: Optional[bool] = None
+            seal_compact = re.sub(r"\s+", "", seal_text)
+            if exp_seller_core and len(exp_seller_core) >= 2:
+                if exp_seller_core in seal_compact:
+                    seller_match = True
+                else:
+                    # 允许环形印章部分字符折行/缺字，统计核心字号连续或字符命中比例
+                    overlap_chars = sum(1 for ch in set(exp_seller_core) if ch in seal_compact)
+                    ratio = overlap_chars / float(max(1, len(set(exp_seller_core))))
+                    if ratio >= 0.60:
+                        seller_match = True
+                    elif any(k in seal_compact for k in ("公司", "集团", "科技", "银行", "实业", "贸易", "网络", "咨询")) and ratio < 0.30:
+                        seller_match = False
+
+            if tax_match is False or seller_match is False:
+                seal_verified = False
+                seal_status = "mismatch"
+                if tax_match is False:
+                    seal_warning = f"红章税号（{seal_tax}）与票面销方税号（{exp_tax_clean}）不一致，请重点核查！"
+                else:
+                    seal_warning = f"红章印文（{seal_text[:36]}）与票面销方（{expected_seller}）不符，请重点核查！"
+            elif tax_match is True or seller_match is True:
+                seal_verified = True
+                seal_status = "verified"
+                seal_warning = ""
+            elif any(k in seal_compact for k in ("发票专用章", "财务专用章", "专用章", "公章", "回单")):
+                # 检测到合规印章名称且无矛盾冲突
+                if not exp_seller_core and not exp_tax_clean:
+                    seal_verified = True
+                    seal_status = "verified"
+                    seal_warning = ""
+                else:
+                    # 有预期销方但仅读出「发票专用章」，保守提示人工复核印章抬头
+                    seal_verified = True if seal_conf >= 0.80 else None
+                    seal_status = "verified" if seal_verified else "unreadable"
+                    seal_warning = "" if seal_verified else "检测到发票专用章，建议目视核对印章公司名称"
+            else:
+                seal_verified = None
+                seal_status = "unreadable"
+                seal_warning = f"检测到红色印章（识别片段：{seal_text[:28]}），建议人工确认"
+
+        return {
+            "has_seal": True,
+            "seal_text": seal_text,
+            "seal_tax_no": seal_tax,
+            "seal_verified": seal_verified,
+            "seal_status": seal_status,
+            "seal_warning": seal_warning,
+            "seal_confidence": seal_conf,
+            "seal_bbox": best_seal["seal_bbox"],
+        }
+    finally:
+        prepped.close()
+
+
+def detect_and_read_seal(
+    image_bytes: bytes,
+    expected_seller: Optional[str] = None,
+    expected_tax_no: Optional[str] = None,
+) -> dict:
+    """对图片或单页扫描 PDF 执行轻量红色印章检测、文字识别与销方/税号交叉核验。
+
+    返回：`{has_seal, seal_text, seal_tax_no, seal_verified, seal_status, seal_warning, seal_confidence, seal_bbox}`。
+    """
+    if not image_bytes:
+        return {
+            "has_seal": False,
+            "seal_text": "",
+            "seal_tax_no": "",
+            "seal_verified": None,
+            "seal_status": "missing",
+            "seal_warning": "未提供有效票据图像",
+            "seal_confidence": 0.0,
+            "seal_bbox": None,
+        }
+
+    from PIL import Image
+
+    # 若传入扫描版 PDF 字节流，先渲染首帧送检
+    if image_bytes.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"%PDF-"):
+        try:
+            import pymupdf
+
+            with pymupdf.open(stream=image_bytes, filetype="pdf") as doc:
+                if len(doc) == 0:
+                    raise ValueError("PDF 无页面")
+                pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(2.2, 2.2), alpha=False)
+                pil_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                del pix
+            try:
+                return _detect_and_read_seal_pil(pil_img, expected_seller=expected_seller, expected_tax_no=expected_tax_no)
+            finally:
+                pil_img.close()
+        except Exception as exc:
+            logger.debug("PDF 红章首帧渲染回落: %s", exc)
+            return {
+                "has_seal": False,
+                "seal_text": "",
+                "seal_tax_no": "",
+                "seal_verified": None,
+                "seal_status": "missing",
+                "seal_warning": "未能提取 PDF 图像进行印章检测",
+                "seal_confidence": 0.0,
+                "seal_bbox": None,
+            }
+
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            return _detect_and_read_seal_pil(img, expected_seller=expected_seller, expected_tax_no=expected_tax_no)
+    except Exception as exc:
+        logger.debug("图片红章检测回落: %s", exc)
+        return {
+            "has_seal": False,
+            "seal_text": "",
+            "seal_tax_no": "",
+            "seal_verified": None,
+            "seal_status": "missing",
+            "seal_warning": "图片无法解码，跳过印章核验",
+            "seal_confidence": 0.0,
+            "seal_bbox": None,
+        }
+
+
+# ── 扫描版银行流水表格列头映射词表（借鉴 PP-StructureV3 表格行列聚类思路） ──
+_BANK_COL_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("date", r"交易日期|记账日期|入账日期|交易时间|日期"),
+    ("summary", r"交易摘要|摘要|用途|附言|业务类型|备注"),
+    ("counterparty", r"对方户名|对方名称|对方账户名称|收付款人|交易对手|往来户名|户名"),
+    ("income", r"收入金额|贷方发生额|收入|贷方|存入|转入"),
+    ("expense", r"支出金额|借方发生额|支出|借方|支取|转出"),
+    ("amount", r"交易金额|发生额|金额"),
+    ("balance", r"账户余额|本次余额|余额|结余"),
+    ("reference_no", r"交易流水号|流水号|凭证号|参考号"),
+)
+
+
+def _match_bank_header_col(text_val: str) -> Optional[str]:
+    """识别单元格文本是否属于银行流水标准表头列，返回规范列键名。"""
+    clean = re.sub(r"[\s()（）:/：]+", "", str(text_val or ""))
+    if not clean or len(clean) > 16:
+        return None
+    for col_key, pattern in _BANK_COL_PATTERNS:
+        if re.search(pattern, clean):
+            return col_key
+    return None
+
+
+def _parse_signed_amount(raw: str) -> Optional[float]:
+    """解析可能带正负号与千分位的银行流水金额单元格文本。"""
+    txt = str(raw or "").strip()
+    if not txt or txt in ("-", "—", "--", "0", "0.00", "0.0"):
+        return 0.0 if txt in ("0", "0.00", "0.0") else None
+    cleaned = re.sub(r"[¥￥元,\s，]", "", txt).replace("。", ".").replace("．", ".")
+    m = re.search(r"([+-]?\d+(?:\.\d{1,2})?)", cleaned)
+    if not m:
+        return None
+    try:
+        return round(float(m.group(1)), 2)
+    except ValueError:
+        return None
+
+
+def extract_bank_statement_table(
+    filename: str,
+    content: bytes,
+    *,
+    max_pages: int = 10,
+) -> dict:
+    """借鉴 PP-StructureV3 思路，对多页扫描版银行流水 PDF 或图片执行 2D 行列坐标聚类表格抽取。
+
+    返回标准化对账单结构：`{filename, format, bank_name, account_no, columns_detected,
+    rows: [{date, summary, counterparty, income, expense, balance, reference_no, confidence}],
+    row_count, total_income, total_expense, confidence, ocr_engine, elapsed_ms, warnings}`。
+    """
+    t0 = time.perf_counter()
+    if not isinstance(content, (bytes, bytearray)) or len(content) == 0:
+        raise ValueError("上传的银行流水文件为空，请重新选择")
+    raw_bytes = bytes(content)
+    if len(raw_bytes) > _MAX_IMAGE_BYTES:
+        raise ValueError("银行流水文件大小超过 20 MB 安全上限")
+
+    fname = os.path.basename(str(filename or "bank_statement.pdf"))
+    ext = os.path.splitext(fname)[1].lower()
+    if ext == ".pdf" or (not ext and raw_bytes.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"%PDF-")):
+        ocr_res = run_ocr_on_pdf_bytes(raw_bytes, max_pages=max_pages, dpi=180)
+        fmt = "pdf_scan"
+    elif ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+        ocr_res = run_ocr_on_image_bytes(raw_bytes, auto_rotate=True)
+        fmt = "image"
+    else:
+        raise ValueError("扫描银行流水仅支持 PDF 或 JPG/PNG/WEBP/BMP 图片")
+
+    if not ocr_res.get("available"):
+        raise RuntimeError(ocr_res.get("error") or "离线 OCR 引擎未就绪")
+
+    visual_rows = ocr_res.get("visual_rows") or []
+    full_text = str(ocr_res.get("full_text") or "")
+    compact = re.sub(r"\s+", "", full_text)
+    warnings: list[str] = []
+
+    # 提取银行名称与账号元信息
+    bank_name = ""
+    for b_kw in ("中国工商银行", "中国建设银行", "中国农业银行", "中国银行", "招商银行", "交通银行", "浦发银行", "中信银行", "民生银行", "兴业银行", "平安银行", "光大银行", "邮储银行"):
+        if b_kw in compact:
+            bank_name = b_kw
+            break
+    account_no = ""
+    m_acct = re.search(r"(?:账号|卡号|账户)\s*[：:]\s*([0-9*\-]{8,28})", full_text)
+    if m_acct:
+        account_no = m_acct.group(1)
+
+    # 1) 定位银行流水表头行并构建 2D 列中心坐标映射
+    header_row_idx = -1
+    col_centers: dict[str, float] = {}
+    columns_detected: dict[str, str] = {}
+    for r_idx, row in enumerate(visual_rows):
+        matched_in_row: dict[str, tuple[float, str]] = {}
+        for tok in row:
+            ck = _match_bank_header_col(tok["text"])
+            if ck and ck not in matched_in_row:
+                matched_in_row[ck] = (float(tok["cx"]), tok["text"])
+        if len(matched_in_row) >= 3 and ("date" in matched_in_row or "income" in matched_in_row or "expense" in matched_in_row or "balance" in matched_in_row):
+            header_row_idx = r_idx
+            for ck, (cx, label_txt) in matched_in_row.items():
+                col_centers[ck] = cx
+                columns_detected[ck] = label_txt
+            break
+
+    # 2) 按列 X 坐标区间解析表头下方所有交易数据行
+    sorted_cols = sorted(col_centers.items(), key=lambda kv: kv[1])
+    parsed_rows: list[dict] = []
+    start_idx = header_row_idx + 1 if header_row_idx >= 0 else 0
+
+    for row in visual_rows[start_idx:]:
+        row_joined = " ".join(tok["text"] for tok in row).strip()
+        row_compact = re.sub(r"\s+", "", row_joined)
+        if not row_compact:
+            continue
+        # 跳过分页重复表头与页脚汇总行
+        hdr_hits = sum(1 for tok in row if _match_bank_header_col(tok["text"]) is not None)
+        if hdr_hits >= 3:
+            continue
+        if re.search(r"^(?:合计|总计|小计|本期合计|打印时间|打印日期|第\d+页|共\d+笔)", row_compact):
+            continue
+
+        buckets: dict[str, list[str]] = {}
+        row_scores: list[float] = []
+        if sorted_cols:
+            for tok in row:
+                cx = float(tok["cx"])
+                nearest_col = min(sorted_cols, key=lambda kv: abs(cx - kv[1]))[0]
+                buckets.setdefault(nearest_col, []).append(tok["text"])
+                row_scores.append(float(tok["score"]))
+        else:
+            # 无表头兜底：按日期/文字/数值顺序归类
+            for tok in row:
+                t = tok["text"]
+                row_scores.append(float(tok["score"]))
+                if not buckets.get("date") and _normalize_cn_date(t):
+                    buckets["date"] = [t]
+                elif _parse_signed_amount(t) is not None and re.search(r"\d+\.\d{2}", t):
+                    if "income" not in buckets:
+                        buckets["income"] = [t]
+                    elif "expense" not in buckets:
+                        buckets["expense"] = [t]
+                    else:
+                        buckets["balance"] = [t]
+                else:
+                    buckets.setdefault("summary", []).append(t)
+
+        tx_date = _normalize_cn_date(" ".join(buckets.get("date") or []))
+        # 若日期列未命中但首列带日期，补偿提取
+        if not tx_date and row:
+            tx_date = _normalize_cn_date(row[0]["text"])
+
+        summary_txt = " ".join(buckets.get("summary") or []).strip()
+        cp_txt = " ".join(buckets.get("counterparty") or []).strip()
+        ref_txt = " ".join(buckets.get("reference_no") or []).strip()
+
+        inc_val = _parse_signed_amount(" ".join(buckets.get("income") or []))
+        exp_val = _parse_signed_amount(" ".join(buckets.get("expense") or []))
+        amt_val = _parse_signed_amount(" ".join(buckets.get("amount") or []))
+        bal_val = _parse_signed_amount(" ".join(buckets.get("balance") or []))
+
+        income = abs(inc_val) if inc_val is not None and inc_val > 0 else 0.0
+        expense = abs(exp_val) if exp_val is not None and exp_val > 0 else 0.0
+        if income == 0.0 and expense == 0.0 and amt_val is not None and amt_val != 0.0:
+            if amt_val > 0:
+                income = amt_val
+            else:
+                expense = abs(amt_val)
+        balance = float(bal_val) if bal_val is not None else 0.0
+
+        # 多行折行摘要/户名续行合并到上一笔记录
+        if not tx_date and income == 0.0 and expense == 0.0 and balance == 0.0:
+            if parsed_rows and (summary_txt or cp_txt):
+                if summary_txt:
+                    parsed_rows[-1]["summary"] = (parsed_rows[-1]["summary"] + " " + summary_txt).strip()
+                if cp_txt:
+                    parsed_rows[-1]["counterparty"] = (parsed_rows[-1]["counterparty"] + " " + cp_txt).strip()
+            continue
+
+        # 过滤非交易噪声行（既无日期又无收支金额）
+        if not tx_date and income == 0.0 and expense == 0.0:
+            continue
+
+        row_conf = round(sum(row_scores) / max(1, len(row_scores)), 4)
+        parsed_rows.append({
+            "date": tx_date,
+            "summary": summary_txt or ("银行收款" if income > 0 else "银行付款"),
+            "counterparty": cp_txt,
+            "income": round(income, 2),
+            "expense": round(expense, 2),
+            "balance": round(balance, 2),
+            "reference_no": ref_txt,
+            "confidence": row_conf,
+        })
+
+    if not parsed_rows:
+        warnings.append("未能从文件中解析出标准银行流水交易行，请确认图片清晰且包含日期与收支列")
+    elif header_row_idx < 0:
+        warnings.append("未检测到显式中文表头，已按坐标启发式推断列顺序，请导入前核对收入/支出方向")
+
+    avg_conf = (
+        round(sum(r["confidence"] for r in parsed_rows) / len(parsed_rows), 4)
+        if parsed_rows
+        else float(ocr_res.get("avg_confidence") or 0.0)
+    )
+    total_income = round(sum(r["income"] for r in parsed_rows), 2)
+    total_expense = round(sum(r["expense"] for r in parsed_rows), 2)
+    return {
+        "filename": fname,
+        "format": fmt,
+        "bank_name": bank_name,
+        "account_no": account_no,
+        "columns_detected": columns_detected,
+        "rows": parsed_rows,
+        "row_count": len(parsed_rows),
+        "total_income": total_income,
+        "total_expense": total_expense,
+        "confidence": avg_conf,
+        "ocr_engine": str(ocr_res.get("engine_name") or ""),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "warnings": warnings,
+    }
+
+
+def _classify_doc_type(text_blob: str) -> str:
+    """根据文档正文关键特征自动判别财务文档类型。"""
+    c = re.sub(r"\s+", "", str(text_blob or ""))
+    if any(k in c for k in ("增值税专用发票", "电子发票", "发票号码", "价税合计")):
+        return "invoice"
+    if any(k in c for k in ("交易明细", "银行对账单", "贷方发生额", "借方发生额", "账户余额")):
+        return "bank_statement"
+    if any(k in c for k in ("电子回单", "付款人户名", "收款人户名", "差旅报销")):
+        return "receipt"
+    if any(k in c for k in ("甲方", "乙方", "合同编号", "违约责任", "服务协议", "采购合同", "租赁合同")):
+        return "contract"
+    if any(k in c for k in ("管理办法", "报销制度", "财务制度", "审批流程", "税务政策", "会计准则")):
+        return "policy"
+    return "general"
+
+
+def _visual_rows_to_markdown(visual_rows: list[list[dict]]) -> str:
+    """将单页 OCR 视觉行列表还原为带标题、段落与自动 Markdown 表格的结构化文档。"""
+    if not visual_rows:
+        return ""
+    all_heights = [float(t["h"]) for row in visual_rows for t in row if float(t.get("h") or 0) > 1.0]
+    med_h = statistics.median(all_heights) if all_heights else 20.0
+
+    md_blocks: list[str] = []
+    table_buf: list[list[str]] = []
+
+    def _flush_table():
+        """将缓冲的多列对齐视觉行刷写为标准 GFM Markdown 表格。"""
+        nonlocal table_buf
+        if len(table_buf) >= 2:
+            col_cnt = max(len(r) for r in table_buf)
+            norm = [r + [""] * (col_cnt - len(r)) for r in table_buf]
+            hdr = "| " + " | ".join(c.replace("|", "\\|") for c in norm[0]) + " |"
+            sep = "| " + " | ".join("---" for _ in range(col_cnt)) + " |"
+            body = ["| " + " | ".join(c.replace("|", "\\|") for c in r) + " |" for r in norm[1:]]
+            md_blocks.append("\n".join([hdr, sep] + body))
+        elif len(table_buf) == 1:
+            md_blocks.append("  ".join(table_buf[0]))
+        table_buf = []
+
+    for row in visual_rows:
+        cells = [t["text"].strip() for t in row if t.get("text", "").strip()]
+        if not cells:
+            continue
+        row_h = max(float(t.get("h") or 0.0) for t in row)
+        joined = " ".join(cells)
+
+        # 3 列及以上横向分隔行归入表格缓冲区
+        if len(cells) >= 3:
+            table_buf.append(cells)
+            continue
+
+        _flush_table()
+        # 标题判别：字高显著大于正文或符合标准中文章节编号
+        if (len(cells) == 1 and row_h >= med_h * 1.32 and len(joined) <= 40) or re.match(
+            r"^(?:第[一二三四五六七八九十百\d]+[章节条]|[一二三四五六七八九十]+、|\d+\.\s*[\u4e00-\u9fff])",
+            joined,
+        ):
+            prefix = "## " if row_h >= med_h * 1.32 else "### "
+            md_blocks.append(f"{prefix}{joined}")
+        else:
+            md_blocks.append(joined)
+
+    _flush_table()
+    return "\n\n".join(md_blocks)
+
+
+def doc_to_markdown(
+    filename: str,
+    content: bytes,
+    *,
+    max_pages: int = 10,
+) -> dict:
+    """借鉴 PaddleOCR-VL 统一文档解析范式，将合同/制度/发票/扫描 PDF/图片转为带页码锚点的结构化 Markdown。
+
+    每页自动插入 `<!-- page: N -->` 锚点并保留阅读顺序、标题层级、Markdown 表格与红章核验摘要，
+    返回 `{filename, markdown, pages, page_count, doc_type, has_seal, seal_info, confidence, ocr_engine, elapsed_ms}`。
+    """
+    t0 = time.perf_counter()
+    if not isinstance(content, (bytes, bytearray)) or len(content) == 0:
+        raise ValueError("上传文档内容为空")
+    raw_bytes = bytes(content)
+    fname = os.path.basename(str(filename or "document"))
+    ext = os.path.splitext(fname)[1].lower()
+
+    pages_out: list[dict] = []
+    ocr_engine_used = ""
+    seal_info: dict = {
+        "has_seal": False,
+        "seal_text": "",
+        "seal_tax_no": "",
+        "seal_verified": None,
+        "seal_status": "missing",
+        "seal_warning": "",
+        "seal_confidence": 0.0,
+        "seal_bbox": None,
+    }
+
+    if ext in (".md", ".txt", ".csv"):
+        decoded = ""
+        for enc in ("utf-8-sig", "utf-8", "gb18030"):
+            try:
+                decoded = raw_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        pages_out.append({"page": 1, "markdown": decoded.strip(), "text": decoded.strip(), "confidence": 1.0})
+
+    elif ext == ".pdf" or (not ext and raw_bytes.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"%PDF-")):
+        from PIL import Image
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        total_pages = min(len(reader.pages), max(1, int(max_pages)))
+
+        # 按页检查：有文字层直接保留，纯图片扫描页自动经 PyMuPDF + PaddleOCR 光栅化识别
+        fitz_doc = None
+        try:
+            import pymupdf
+
+            fitz_doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
+        except Exception:
+            fitz_doc = None
+
+        try:
+            for p_idx in range(total_pages):
+                p_num = p_idx + 1
+                native_txt = ""
+                if fitz_doc is not None and p_idx < len(fitz_doc):
+                    try:
+                        native_txt = (fitz_doc[p_idx].get_text("text") or "").strip()
+                    except Exception:
+                        native_txt = ""
+                if len(native_txt) < 25:
+                    pypdf_txt = (reader.pages[p_idx].extract_text() or "").strip()
+                    if len(pypdf_txt) > len(native_txt):
+                        native_txt = pypdf_txt
+                if len(native_txt) >= 25:
+                    # 原生文字页：规范段落并尝试保留空白分列为表格
+                    lines_raw = [ln.strip() for ln in native_txt.splitlines() if ln.strip()]
+                    md_lines: list[str] = []
+                    for ln in lines_raw:
+                        if re.match(r"^(?:第[一二三四五六七八九十百\d]+[章节条]|[一二三四五六七八九十]+、)", ln):
+                            md_lines.append(f"### {ln}")
+                        else:
+                            md_lines.append(ln)
+                    pages_out.append({
+                        "page": p_num,
+                        "markdown": "\n\n".join(md_lines),
+                        "text": native_txt,
+                        "confidence": 1.0,
+                    })
+                elif fitz_doc is not None and p_idx < len(fitz_doc) and is_ocr_available():
+                    pix = fitz_doc[p_idx].get_pixmap(matrix=pymupdf.Matrix(180.0 / 72.0, 180.0 / 72.0), alpha=False)
+                    pil_pg = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                    del pix
+                    try:
+                        ocr_pg = run_ocr_on_pil_image(pil_pg, auto_rotate=True)
+                        if ocr_pg.get("engine_name"):
+                            ocr_engine_used = ocr_pg["engine_name"]
+                        if p_idx == 0:
+                            seal_info = _detect_and_read_seal_pil(pil_pg)
+                        md_pg = _visual_rows_to_markdown(ocr_pg.get("visual_rows") or [])
+                        pages_out.append({
+                            "page": p_num,
+                            "markdown": md_pg,
+                            "text": str(ocr_pg.get("full_text") or ""),
+                            "confidence": float(ocr_pg.get("avg_confidence") or 0.0),
+                        })
+                    finally:
+                        pil_pg.close()
+                else:
+                    pages_out.append({"page": p_num, "markdown": native_txt, "text": native_txt, "confidence": 0.5 if native_txt else 0.0})
+
+            # 若第 1 页是原生文字 PDF 也尝试检测是否附带红章图片
+            if not seal_info.get("has_seal") and fitz_doc is not None and len(fitz_doc) > 0:
+                pix0 = fitz_doc[0].get_pixmap(matrix=pymupdf.Matrix(1.8, 1.8), alpha=False)
+                p0_img = Image.frombytes("RGB", (pix0.width, pix0.height), pix0.samples)
+                del pix0
+                try:
+                    seal_info = _detect_and_read_seal_pil(p0_img)
+                finally:
+                    p0_img.close()
+        finally:
+            if fitz_doc is not None:
+                fitz_doc.close()
+            gc.collect()
+
+    elif ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+        ocr_res = run_ocr_on_image_bytes(raw_bytes, auto_rotate=True)
+        ocr_engine_used = str(ocr_res.get("engine_name") or "")
+        seal_info = detect_and_read_seal(raw_bytes)
+        md_page = _visual_rows_to_markdown(ocr_res.get("visual_rows") or [])
+        pages_out.append({
+            "page": 1,
+            "markdown": md_page,
+            "text": str(ocr_res.get("full_text") or ""),
+            "confidence": float(ocr_res.get("avg_confidence") or 0.0),
+        })
+    else:
+        raise ValueError("文档转 Markdown 暂仅支持 PDF、图片（JPG/PNG/WEBP/BMP）、Markdown 与 TXT 文件")
+
+    md_parts: list[str] = []
+    for pg in pages_out:
+        md_parts.append(f"<!-- page: {pg['page']} -->\n{pg['markdown']}".strip())
+    if seal_info.get("has_seal"):
+        seal_summary = seal_info.get("seal_text") or "已检测到红色印章"
+        md_parts.append(f"> 印章核验摘要：{seal_summary}")
+
+    full_md = "\n\n".join(md_parts).strip()
+    full_plain = "\n".join(pg["text"] for pg in pages_out)
+    avg_conf = (
+        round(sum(pg["confidence"] for pg in pages_out) / len(pages_out), 4)
+        if pages_out
+        else 0.0
+    )
+    return {
+        "filename": fname,
+        "markdown": full_md,
+        "pages": pages_out,
+        "page_count": len(pages_out),
+        "doc_type": _classify_doc_type(full_plain),
+        "has_seal": bool(seal_info.get("has_seal")),
+        "seal_info": seal_info,
+        "confidence": avg_conf,
+        "ocr_engine": ocr_engine_used,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }

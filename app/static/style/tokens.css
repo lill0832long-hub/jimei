@@ -119,6 +119,32 @@
     --mobile-card-gap:       10px;
     --mobile-sticky-bar-h:   64px;
 
+    /* ── AI 助手 v2 · 红章核验 / 互动凭证卡片 / 溯源芯片 / Few-Shot 与融合来源语义令牌 ── */
+    --c-seal-ok:             #0F766E;
+    --c-seal-ok-bg:          #ECFDF5;
+    --c-seal-ok-border:      #A7F3D0;
+    --c-seal-warn:           #B45309;
+    --c-seal-warn-bg:        #FFFBEB;
+    --c-seal-warn-border:    #FDE68A;
+    --c-seal-err:            #C8102E;
+    --c-seal-err-bg:         #FEF2F2;
+    --c-seal-err-border:     #FECACA;
+    --c-ai-card-bg:          #FFFFFF;
+    --c-ai-card-subtle:      #F8FAFC;
+    --c-ai-card-border:      #D8DFE9;
+    --c-ai-card-header-bg:   #F8FAFC;
+    --c-ai-chip-bg:          #EFF6FF;
+    --c-ai-chip-border:      #BFDBFE;
+    --c-ai-chip-text:        #1E40AF;
+    --c-ai-citation-bg:      #EFF6FF;
+    --c-ai-citation-border:  #BFDBFE;
+    --c-ai-citation-text:    #1E40AF;
+    --c-ai-fewshot-bg:       #F0FDF4;
+    --c-ai-fewshot-border:   #BBF7D0;
+    --c-ai-fewshot-text:     #166534;
+    --c-ai-fusion-bg:        #EFF6FF;
+    --c-ai-fusion-text:      #1E40AF;
+
     /* ── 渐变色（漆面正红 / 拉丝铂银 / 冷白建筑光雾） ── */
     --gradient-primary:  linear-gradient(135deg, #D21232 0%, #A90B24 100%);
     --gradient-success:  linear-gradient(135deg, #0F766E 0%, #14B8A6 100%);

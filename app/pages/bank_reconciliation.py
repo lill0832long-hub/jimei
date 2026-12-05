@@ -1,12 +1,279 @@
+"""银行对账 — 银行账号管理、CSV/扫描流水 OCR 导入、自动匹配、手动核销与余额调节表。"""
+import asyncio
+import html as html_mod
+
 from nicegui import ui
 from app.components.ui_components import EmptyState
 from app.components.state import state
 from app.components.ui_helpers import show_toast, format_amount, refresh_main
 from app.services import LedgerService, AccountService
+from app.services.ocr_engine import extract_bank_statement_table
 from app.utils.error_messages import friendly_error
 
+
+def _build_bank_import_rows(ocr_rows: list[dict]) -> list[dict]:
+    """将扫描银行流水表格抽取结果转换为银行对账单入库行（元转分，合并摘要与对方户名）。"""
+    out: list[dict] = []
+    for r in (ocr_rows or []):
+        if not r.get("_selected", True):
+            continue
+        tx_date = str(r.get("date") or "").strip()
+        summary = str(r.get("summary") or "").strip()
+        cp = str(r.get("counterparty") or "").strip()
+        if cp and cp not in summary:
+            full_summary = f"{summary} - {cp}".strip(" -")
+        else:
+            full_summary = summary or cp or "扫描流水入账"
+        inc_yuan = max(0.0, float(r.get("income") or 0.0))
+        exp_yuan = max(0.0, float(r.get("expense") or 0.0))
+        if inc_yuan <= 0 and exp_yuan <= 0:
+            continue
+        out.append({
+            "statement_date": tx_date,
+            "transaction_date": tx_date,
+            "summary": full_summary[:120],
+            "debit": int(round(inc_yuan * 100)),
+            "credit": int(round(exp_yuan * 100)),
+            "reference_no": str(r.get("reference_no") or "").strip()[:60],
+        })
+    return out
+
+
+def _show_scan_bank_statement_dialog(ledger_id: int, bank_account_id: int, bank_label: str):
+    """弹出扫描版银行流水 PDF/图片离线 OCR 表格识别、复核编辑与一键导入对话框。"""
+    scan_state = {"result": None, "rows": []}
+    in_flight = {"busy": False}
+
+    dialog = ui.dialog()
+    with dialog, ui.card().classes("w-[920px] max-w-[96vw] ocr-dialog-card").style(
+        "display:flex;flex-direction:column;flex-wrap:nowrap;max-height:90vh;overflow:hidden;padding:0;gap:0;"
+    ):
+        with ui.card_section().classes("ocr-dialog-header shrink-0").style(
+            "flex:0 0 auto;padding:14px 16px 10px;border-bottom:1px solid var(--c-border-light);"
+        ):
+            with ui.row().classes("w-full items-center justify-between gap-2"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("document_scanner", color="primary", size="22px")
+                    ui.label("扫描版银行流水 OCR 表格识别导入").classes("text-lg font-bold")
+                ui.button(icon="close", on_click=dialog.close).props("flat round dense")
+            ui.label(
+                f"目标账户：{bank_label} · 支持扫描版多页银行流水 PDF 或拍照图片，本地 PP-OCR 自动聚类识别表头与收支金额后一键导入对账单。"
+            ).classes("text-xs mt-1").style("color:var(--c-text-secondary)")
+
+        with ui.card_section().classes("ocr-dialog-body flex-1 min-h-0 overflow-y-auto").style(
+            "flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 16px;display:flex;flex-direction:column;gap:10px;"
+        ):
+            upload_slot = ui.column().classes("w-full")
+
+            loading_bar = ui.element("div").classes("ocr-loading-bar")
+            with loading_bar:
+                ui.spinner("dots", size="sm", color="primary")
+                loading_lbl = ui.label("正在本地离线解析银行流水表格，请稍候...").classes("text-xs font-medium")
+            loading_bar.set_visibility(False)
+
+            meta_box = ui.column().classes("w-full gap-2")
+            table_box = ui.column().classes("w-full gap-2")
+
+            def _refresh_table():
+                """重绘扫描银行流水识别汇总、告警提示与可勾选核对明细表。"""
+                meta_box.clear()
+                table_box.clear()
+                res = scan_state["result"]
+                rows = scan_state["rows"]
+
+                if not res:
+                    with table_box:
+                        ui.label(
+                            "请点击上方区域上传扫描版银行流水 PDF 或照片（JPG/PNG/WEBP/BMP），识别结果将按行展示供核对后导入。"
+                        ).classes("text-xs text-center py-6 w-full").style("color:var(--c-text-muted)")
+                    import_btn.text = "一键导入对账单"
+                    return
+
+                sel_rows = [r for r in rows if r.get("_selected", True)]
+                conf_pct = int(round(float(res.get("confidence") or 0.0) * 100))
+                conf_col = "positive" if conf_pct >= 85 else "warning"
+                elapsed_ms = float(res.get("elapsed_ms") or 0.0)
+                elapsed_txt = f"{elapsed_ms / 1000.0:.1f}s" if elapsed_ms >= 1000 else f"{int(round(elapsed_ms))}ms"
+
+                with meta_box:
+                    with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                        with ui.row().classes("items-center gap-1.5 flex-wrap ai-badge-row"):
+                            ui.badge(res.get("bank_name") or "银行流水", color="primary")
+                            ui.badge(f"识别 {len(rows)} 笔 · 已勾选 {len(sel_rows)} 笔", color="teal-7")
+                            ui.badge(f"置信度 {conf_pct}%", color=conf_col)
+                            if elapsed_ms > 0:
+                                ui.badge(elapsed_txt, color="grey-7").props("outline")
+                            ui.label(
+                                f"总收入 ¥{float(res.get('total_income') or 0):,.2f} ｜ 总支出 ¥{float(res.get('total_expense') or 0):,.2f}"
+                            ).classes("text-xs font-semibold tabular-nums")
+                        with ui.row().classes("gap-1"):
+                            def _toggle_all(flag: bool):
+                                """全选或取消全选当前识别出的银行流水行。"""
+                                for r in rows:
+                                    r["_selected"] = flag
+                                _refresh_table()
+
+                            ui.button("全选", on_click=lambda: _toggle_all(True)).props("flat dense no-caps size=sm")
+                            ui.button("全不选", on_click=lambda: _toggle_all(False)).props("flat dense no-caps size=sm")
+
+                    warns = [str(w).strip() for w in (res.get("warnings") or []) if str(w).strip()]
+                    if warns:
+                        with ui.element("div").classes("ocr-warn-box"):
+                            for w_txt in warns:
+                                with ui.row().classes("items-center gap-1.5 no-wrap"):
+                                    ui.icon("info", color="amber-9", size="15px")
+                                    ui.label(w_txt).classes("text-xs")
+
+                with table_box:
+                    if not rows:
+                        ui.label("未能从文件中提取到有效的银行流水明细行，请上传清晰扫描件或改用 CSV 导入。").classes(
+                            "text-xs text-center py-4 w-full text-amber-10"
+                        )
+                    else:
+                        with ui.element("div").classes("bank-ocr-table-wrap ai-table-scroll"):
+                            # 紧凑可勾选单行不折行核对表（8 列总宽 820px，手机/平板横滑完整可见含支出列）
+                            with ui.element("div").style("min-width:820px;width:100%;"):
+                                with ui.row().classes("w-full items-center gap-2 px-2 py-1.5 text-xs font-semibold no-wrap").style(
+                                    "flex-wrap:nowrap;background:var(--c-ai-card-subtle,#F8FAFC);border-bottom:1px solid var(--c-border);color:var(--c-text-secondary);"
+                                ):
+                                    ui.label("选").style("width:32px;flex-shrink:0;text-align:center;")
+                                    ui.label("日期").style("width:96px;flex-shrink:0;white-space:nowrap;")
+                                    ui.label("摘要").classes("flex-1").style("min-width:150px;white-space:nowrap;")
+                                    ui.label("对方户名").style("width:140px;flex-shrink:0;white-space:nowrap;")
+                                    ui.label("收入(元)").style("width:92px;flex-shrink:0;text-align:right;white-space:nowrap;")
+                                    ui.label("支出(元)").style("width:92px;flex-shrink:0;text-align:right;white-space:nowrap;")
+                                    ui.label("余额(元)").style("width:96px;flex-shrink:0;text-align:right;white-space:nowrap;")
+                                    ui.label("置信度").style("width:58px;flex-shrink:0;text-align:center;white-space:nowrap;")
+
+                                for r in rows:
+                                    r_conf = int(round(float(r.get("confidence") or 0.0) * 100))
+                                    row_bg = "#FFFBEB" if r_conf < 80 else "#FFFFFF"
+                                    with ui.row().classes("w-full items-center gap-2 px-2 py-1.5 text-xs no-wrap").style(
+                                        f"flex-wrap:nowrap;border-bottom:1px solid var(--c-border-light);background:{row_bg};"
+                                    ):
+                                        ui.checkbox(
+                                            value=bool(r.get("_selected", True)),
+                                            on_change=lambda e, row=r: (
+                                                row.__setitem__("_selected", bool(e.value)),
+                                                _refresh_table(),
+                                            ),
+                                        ).props("dense").style("width:32px;flex-shrink:0;")
+                                        ui.label(str(r.get("date") or "—")).classes("tabular-nums").style(
+                                            "width:96px;flex-shrink:0;white-space:nowrap;"
+                                        )
+                                        ui.label(str(r.get("summary") or "—")).classes("flex-1").style(
+                                            "min-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                                        )
+                                        ui.label(str(r.get("counterparty") or "—")).style(
+                                            "width:140px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                                        )
+                                        inc_v = float(r.get("income") or 0.0)
+                                        exp_v = float(r.get("expense") or 0.0)
+                                        bal_v = r.get("balance")
+                                        ui.label(f"{inc_v:,.2f}" if inc_v > 0 else "—").classes("tabular-nums font-medium").style(
+                                            "width:92px;flex-shrink:0;text-align:right;white-space:nowrap;color:var(--c-success,#0F766E);"
+                                        )
+                                        ui.label(f"{exp_v:,.2f}" if exp_v > 0 else "—").classes("tabular-nums font-medium").style(
+                                            "width:92px;flex-shrink:0;text-align:right;white-space:nowrap;color:var(--c-danger,#C8102E);"
+                                        )
+                                        bal_txt = f"{float(bal_v):,.2f}" if bal_v is not None and str(bal_v) != "" else "—"
+                                        ui.label(bal_txt).classes("tabular-nums").style(
+                                            "width:96px;flex-shrink:0;text-align:right;white-space:nowrap;"
+                                        )
+                                        ui.badge(f"{r_conf}%", color="positive" if r_conf >= 80 else "warning").style(
+                                            "width:54px;flex-shrink:0;justify-content:center;"
+                                        )
+
+                import_btn.text = f"一键导入对账单（{len(sel_rows)} 条）" if sel_rows else "一键导入对账单"
+
+            async def _on_upload_scan(event):
+                """异步读取上传的扫描版银行流水 PDF/图片并在后台线程执行表格 OCR 抽取。"""
+                if in_flight["busy"]:
+                    return
+                in_flight["busy"] = True
+                fname = "bank_statement.pdf"
+                try:
+                    fobj = getattr(event, "file", None)
+                    if fobj is not None:
+                        fname = fobj.name
+                        raw_bytes = await fobj.read()
+                    else:
+                        fname = getattr(event, "name", "bank_statement.pdf")
+                        raw_bytes = event.content.read()
+
+                    if not getattr(dialog, "is_deleted", False):
+                        loading_lbl.text = f"正在离线识别银行流水「{html_mod.escape(fname)}」（本地表格聚类推理）..."
+                        loading_bar.set_visibility(True)
+
+                    res = await asyncio.to_thread(extract_bank_statement_table, fname, raw_bytes)
+                    if getattr(dialog, "is_deleted", False):
+                        return
+
+                    extracted = []
+                    for idx, item in enumerate(res.get("rows") or []):
+                        row_copy = dict(item)
+                        row_copy["_idx"] = idx
+                        row_copy["_selected"] = True
+                        extracted.append(row_copy)
+                    scan_state["result"] = res
+                    scan_state["rows"] = extracted
+                    _refresh_table()
+                    if extracted:
+                        show_toast(
+                            f"「{fname}」已识别 {len(extracted)} 笔银行流水（置信度 {int(round(float(res.get('confidence') or 0) * 100))}%）",
+                            "success",
+                        )
+                    else:
+                        show_toast(f"「{fname}」未检测到有效银行流水行，请检查图像清晰度", "warning")
+                except Exception as exc:
+                    if not getattr(dialog, "is_deleted", False):
+                        show_toast(friendly_error(exc, "识别扫描版银行流水"), "error")
+                finally:
+                    in_flight["busy"] = False
+                    if not getattr(dialog, "is_deleted", False):
+                        loading_bar.set_visibility(False)
+
+            with upload_slot:
+                ui.upload(
+                    label="点击拍照或上传扫描版银行流水（支持 PDF / JPG / PNG / WEBP / BMP）",
+                    auto_upload=True,
+                    multiple=False,
+                    on_upload=_on_upload_scan,
+                ).props('accept=".pdf,image/*" flat bordered no-thumbnails').classes("w-full ocr-compact-uploader")
+
+        with ui.card_section().classes("ocr-dialog-footer shrink-0 row justify-end gap-2 flex-wrap").style(
+            "flex:0 0 auto;padding:10px 16px;border-top:1px solid var(--c-border);background:#FFFFFF;"
+        ):
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+
+            def _do_commit_import():
+                """将已核对勾选的扫描银行流水行批量导入目标银行账户对账单。"""
+                import_rows = _build_bank_import_rows(scan_state["rows"])
+                if not import_rows:
+                    show_toast("请先上传识别并勾选至少一条有效收支流水", "warning")
+                    return
+                try:
+                    count = AccountService.import_bank_statement(ledger_id, bank_account_id, import_rows)
+                    state._dashboard_cache = None
+                    show_toast(f"成功从扫描流水导入 {count} 条银行对账单记录", "success")
+                    dialog.close()
+                    refresh_main()
+                except Exception as exc:
+                    show_toast(friendly_error(exc, "导入扫描银行流水"), "error")
+
+            import_btn = ui.button(
+                "一键导入对账单",
+                icon="cloud_done",
+                color="primary",
+                on_click=_do_commit_import,
+            ).props("unelevated no-caps")
+
+        _refresh_table()
+    dialog.open()
+
+
 def render_bank_reconciliation():
-    """银行对账 — 银行账号选择+CSV导入+自动匹配+手动匹配+余额调节表+未达账项"""
+    """银行对账 — 银行账号选择+CSV/扫描流水OCR导入+自动匹配+手动匹配+余额调节表+未达账项"""
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -53,7 +320,7 @@ def render_bank_reconciliation():
                     })
                 if rows:
                     count = AccountService.import_bank_statement(lid, bank_id, rows)
-                    show_toast(f"✅ 成功导入 {count} 条银行对账单", "success")
+                    show_toast(f"成功导入 {count} 条银行对账单", "success")
                     refresh_main()
                 else:
                     show_toast("CSV 文件为空或格式不正确", "warning")
@@ -65,7 +332,7 @@ def render_bank_reconciliation():
         """执行指定银行账户的流水与凭证自动对账匹配。"""
         try:
             matched = AccountService.auto_match(lid, bank_id)
-            show_toast(f"✅ 自动匹配完成，匹配 {matched} 笔", "success")
+            show_toast(f"自动匹配完成，匹配 {matched} 笔", "success")
             refresh_main()
         except Exception as e:
             show_toast(friendly_error(e, "自动对账匹配"), "error")
@@ -74,7 +341,7 @@ def render_bank_reconciliation():
         """手动确认匹配指定的银行对账单流水记录。"""
         try:
             AccountService.match_statement(lid, stmt_id, None)
-            show_toast("✅ 已匹配", "success")
+            show_toast("已确认匹配", "success")
             refresh_main()
         except Exception as e:
             show_toast(friendly_error(e, "手动匹配银行流水"), "error")
@@ -83,7 +350,7 @@ def render_bank_reconciliation():
         """取消指定银行对账单流水记录的已匹配状态。"""
         try:
             AccountService.unmatch_statement(lid, stmt_id)
-            show_toast("✅ 已取消匹配", "success")
+            show_toast("已取消匹配", "success")
             refresh_main()
         except Exception as e:
             show_toast(friendly_error(e, "取消流水匹配"), "error")
@@ -93,7 +360,9 @@ def render_bank_reconciliation():
         d = ui.dialog()
         with d, ui.card().classes("w-[440px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             with ui.card_section():
-                ui.label("🏦 新增银行账户").classes("text-lg font-bold")
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("account_balance", color="primary", size="20px")
+                    ui.label("新增银行账户").classes("text-lg font-bold")
             with ui.card_section().classes("gap-2"):
                 bank_name_in = ui.input("开户银行 *", placeholder="如：招商银行").props("outlined dense").classes("w-full")
                 acct_no_in = ui.input("银行账号 *", placeholder="如：6225880100001234").props("outlined dense").classes("w-full")
@@ -102,7 +371,7 @@ def render_bank_reconciliation():
                 subj_in = ui.input("对应科目编码", value="1002").props("outlined dense").classes("w-full")
             with ui.card_section():
                 with ui.row().classes("justify-end gap-2"):
-                    ui.button("取消", on_click=d.close).props("flat")
+                    ui.button("取消", on_click=d.close).props("flat no-caps")
 
                     def _save_bank():
                         """校验并保存新建的银行账户信息。"""
@@ -126,28 +395,28 @@ def render_bank_reconciliation():
                                 current_balance=op_fen,
                                 subject_code=(subj_in.value or "1002").strip(),
                             )
-                            show_toast(f"✅ 银行账户「{bname}」添加成功", "success")
+                            show_toast(f"银行账户「{bname}」添加成功", "success")
                             d.close()
                             refresh_main()
                         except Exception as ex:
                             show_toast(friendly_error(ex, "新增银行账户"), "error")
 
-                    ui.button("保存", color="primary", on_click=_save_bank)
+                    ui.button("保存", color="primary", on_click=_save_bank).props("unelevated no-caps")
         d.open()
 
     # ===== 页面主体 =====
+
+    ba_opts = {ba["id"]: f"{ba.get('bank_name','')} - {ba.get('account_no','')}" for ba in bank_accounts}
+    saved_ba_id = getattr(state, "_br_bank_account_id", None) if bank_accounts else None
+    if bank_accounts and saved_ba_id not in ba_opts:
+        saved_ba_id = bank_accounts[0]["id"]
+        state._br_bank_account_id = saved_ba_id
 
     with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
             with ui.row().classes("gap-3 items-center justify-between w-full flex-wrap"):
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     if bank_accounts:
-                        ba_opts = {ba["id"]: f"{ba.get('bank_name','')} - {ba.get('account_no','')}" for ba in bank_accounts}
-                        saved_ba_id = getattr(state, "_br_bank_account_id", None)
-                        if saved_ba_id not in ba_opts:
-                            saved_ba_id = bank_accounts[0]["id"]
-                            state._br_bank_account_id = saved_ba_id
-
                         def _on_ba_change(val):
                             """切换当前对账银行账户并刷新对账视图。"""
                             if val and val != getattr(state, "_br_bank_account_id", None):
@@ -162,6 +431,17 @@ def render_bank_reconciliation():
                         ba_select = None
                         ui.label("暂无银行账户").classes("text-sm text-grey-5")
                     ui.button("新增账户", icon="add", color="primary", on_click=_show_add_bank_dialog).props("dense outline no-caps")
+                    if bank_accounts and saved_ba_id:
+                        ui.button(
+                            "扫描流水识别导入",
+                            icon="document_scanner",
+                            color="primary",
+                            on_click=lambda: _show_scan_bank_statement_dialog(
+                                lid,
+                                ba_select.value if ba_select else saved_ba_id,
+                                ba_opts.get(ba_select.value if ba_select else saved_ba_id, "当前银行账户"),
+                            ),
+                        ).props("dense unelevated no-caps")
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     def _on_br_period():
                         """切换银行对账会计期间并刷新页面数据。"""
@@ -212,33 +492,50 @@ def render_bank_reconciliation():
     with ui.element("div").classes("panel-grid-2 mt-2"):
         # 左侧：导入 + 对账单列表
         with ui.column().classes("gap-3"):
-            # CSV 导入
+            # CSV / 扫描流水导入
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
-                    ui.label("📥 导入银行对账单").classes("text-sm font-semibold")
+                    with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                        with ui.row().classes("items-center gap-1.5"):
+                            ui.icon("upload_file", color="primary", size="18px")
+                            ui.label("导入银行对账单").classes("text-sm font-semibold")
+                        ui.button(
+                            "扫描流水识别导入",
+                            icon="document_scanner",
+                            color="primary",
+                            on_click=lambda: _show_scan_bank_statement_dialog(
+                                lid,
+                                selected_ba_id,
+                                ba_opts.get(selected_ba_id, "当前银行账户"),
+                            ),
+                        ).props("dense outline no-caps")
                 with ui.card_section().classes("py-1 px-3"):
-                    ui.label("支持 CSV 格式").classes("text-xs text-grey-5")
+                    ui.label("支持 CSV 对账单直传，或点击上方「扫描流水识别导入」离线 OCR 抽取扫描版银行流水 PDF/照片").classes("text-xs text-grey-5")
                     ui.upload(
                         on_upload=_do_import_csv(selected_ba_id),
                         auto_upload=True,
                         label="点击或拖拽上传 CSV",
                         max_file_size=5*1024*1024,
-                    ).props("accept=.csv,.txt").classes("w-full mt-2")
+                    ).props("accept=.csv,.txt flat bordered no-thumbnails").classes("w-full mt-2 ocr-compact-uploader")
 
             # 自动勾对
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
                     with ui.row().classes("items-center justify-between"):
-                        ui.label("🔄 自动勾对").classes("text-sm font-semibold")
-                        ui.button("开始勾对", color="blue",
-                                  on_click=lambda: _do_auto_match(selected_ba_id)).props("dense")
+                        with ui.row().classes("items-center gap-1.5"):
+                            ui.icon("sync", color="blue", size="18px")
+                            ui.label("自动勾对").classes("text-sm font-semibold")
+                        ui.button("开始勾对", icon="auto_fix_high", color="blue",
+                                  on_click=lambda: _do_auto_match(selected_ba_id)).props("dense no-caps")
                 with ui.card_section().classes("py-1 px-3"):
                     ui.label("按金额+日期自动匹配凭证").classes("text-xs text-grey-5")
 
             # 对账单列表
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
-                    ui.label("📋 银行对账单").classes("text-sm font-semibold")
+                    with ui.row().classes("items-center gap-1.5"):
+                        ui.icon("list_alt", color="primary", size="18px")
+                        ui.label("银行对账单").classes("text-sm font-semibold")
                 if stmt_list:
                     stmt_cols = [
                         {"name": "date", "label": "日期", "field": "date", "align": "left",
@@ -295,7 +592,9 @@ def render_bank_reconciliation():
             # 余额调节表
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
-                    ui.label("📋 银行存款余额调节表").classes("text-sm font-semibold")
+                    with ui.row().classes("items-center gap-1.5"):
+                        ui.icon("balance", color="primary", size="18px")
+                        ui.label("银行存款余额调节表").classes("text-sm font-semibold")
                 with ui.card_section().classes("py-2 px-3"):
                     ui.label(f"期间：{state.selected_year}年{state.selected_month}月").classes("text-xs text-grey-5 mb-2")
                     HC = "text-xs font-semibold text-grey-6"
@@ -334,7 +633,9 @@ def render_bank_reconciliation():
             # 未达账项
             with ui.card().classes("w-full"):
                 with ui.card_section().classes("py-2 px-3"):
-                    ui.label("⚠️ 未达账项").classes("text-sm font-semibold")
+                    with ui.row().classes("items-center gap-1.5"):
+                        ui.icon("report_problem", color="amber-9", size="18px")
+                        ui.label("未达账项").classes("text-sm font-semibold")
                 if unmatched:
                     un_cols = [
                         {"name": "date", "label": "日期", "field": "date", "align": "left",
@@ -358,7 +659,9 @@ def render_bank_reconciliation():
                              pagination={"rowsPerPage": 10}).classes("w-full text-sm")
                 else:
                     with ui.card_section().classes("py-4 text-center"):
-                        ui.label("✅ 无未达账项").classes("text-green-6 text-sm")
+                        with ui.row().classes("items-center justify-center gap-1.5"):
+                            ui.icon("check_circle", color="positive", size="16px")
+                            ui.label("无未达账项").classes("text-green-6 text-sm")
 
 
 

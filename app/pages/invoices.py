@@ -58,6 +58,53 @@ def _format_elapsed_badge(elapsed_ms: float) -> str:
     return f"{int(round(ms))}ms"
 
 
+def _format_seal_badge(item: dict) -> tuple[str, str, str] | None:
+    """根据红章核验状态返回徽章文案、样式修饰类与 Material 图标名。"""
+    seal_st = str(item.get("seal_status") or "").strip().lower()
+    if seal_st == "verified":
+        return ("印章已核验", "seal-badge--ok", "verified")
+    if seal_st == "mismatch":
+        return ("印章销方不符", "seal-badge--err", "gpp_bad")
+    if seal_st == "missing":
+        return ("未检测到发票章", "seal-badge--warn", "report_problem")
+    if seal_st == "unreadable":
+        return ("印章模糊待核验", "seal-badge--warn", "help_outline")
+    if item.get("has_seal") and item.get("seal_verified") is True:
+        return ("印章已核验", "seal-badge--ok", "verified")
+    return None
+
+
+def _format_fusion_badge(item: dict) -> tuple[str, str] | None:
+    """根据置信度门控来源返回离线 PP-OCR 或 VLM 融合徽章文案与图标。"""
+    src = str(item.get("ocr_fusion_source") or "").strip().lower()
+    if src == "ppocr_vlm_fusion" or item.get("vlm_fusion_triggered"):
+        return ("PP-OCR + VLM 融合", "hub")
+    if src == "offline_ppocr":
+        return ("离线 PP-OCR", "memory")
+    if src == "vlm_only":
+        return ("VLM 视觉识别", "visibility")
+    if src == "native_structured":
+        return ("数电原件直解析", "code")
+    return None
+
+
+def _format_fewshot_recommendation(item: dict) -> str:
+    """将账套 Few-Shot 历史习惯或规则科目推荐摘要格式化为界面标签文案。"""
+    rec = item.get("account_recommendation") or {}
+    if not isinstance(rec, dict) or not rec:
+        return ""
+    src = str(rec.get("match_source") or "").strip().lower()
+    cnt = int(rec.get("match_count") or 0)
+    reason = str(rec.get("reason") or "").strip()
+    if src == "history_few_shot":
+        base = f"历史凭证学习 {cnt} 次" if cnt > 0 else "历史凭证习惯推荐"
+        return f"{base} · {reason}" if reason and base not in reason else base
+    if src == "rule":
+        base = f"账套规则匹配 {cnt} 次" if cnt > 0 else "账套规则智能匹配"
+        return f"{base} · {reason}" if reason and base not in reason else base
+    return ""
+
+
 def _is_low_conf_field(item: dict, field_key: str, *, required: bool = False) -> bool:
     """判定指定字段在 OCR 识别结果中是否属于低置信度或缺失待复核字段。"""
     src = str(item.get("parse_source") or "").strip()
@@ -685,9 +732,11 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                 src_text, src_color = _format_ocr_source_badge(it)
                 elapsed_txt = _format_elapsed_badge(it.get("ocr_elapsed_ms") or 0.0)
                 rot_angle = int(it.get("rotated_angle") or 0)
+                seal_meta = _format_seal_badge(it)
+                fusion_meta = _format_fusion_badge(it)
 
                 with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
-                    with ui.row().classes("items-center gap-1.5 flex-wrap"):
+                    with ui.row().classes("items-center gap-1.5 flex-wrap ai-badge-row"):
                         ui.checkbox(
                             value=bool(it.get("_selected")),
                             on_change=lambda e, row=it: (
@@ -698,6 +747,16 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                         ui.badge(fmt_lbl, color="teal-7" if is_receipt else "primary")
                         ui.label(it.get("filename") or "未命名文件").classes("text-sm font-bold")
                         ui.badge(src_text, color=src_color)
+                        if fusion_meta:
+                            f_lbl, f_icon = fusion_meta
+                            with ui.element("span").classes("fusion-badge"):
+                                ui.icon(f_icon, size="13px")
+                                ui.label(f_lbl)
+                        if seal_meta:
+                            s_lbl, s_cls, s_icon = seal_meta
+                            with ui.element("span").classes(f"seal-badge {s_cls}"):
+                                ui.icon(s_icon, size="13px")
+                                ui.label(s_lbl)
                         if elapsed_txt:
                             ui.badge(elapsed_txt, color="grey-7").props("outline")
                         if rot_angle:
@@ -720,6 +779,18 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                     with ui.row().classes("items-center gap-1.5 w-full"):
                         ui.icon("warning", color="negative", size="16px")
                         ui.label(str(it["duplicate_message"])).classes("text-xs text-negative")
+
+                seal_warn = str(it.get("seal_warning") or "").strip()
+                seal_txt = str(it.get("seal_text") or "").strip()
+                if seal_warn:
+                    is_mismatch = str(it.get("seal_status") or "").lower() == "mismatch"
+                    with ui.row().classes("items-center gap-1.5 w-full"):
+                        ui.icon("gpp_bad" if is_mismatch else "report_problem", color="negative" if is_mismatch else "amber-9", size="15px")
+                        ui.label(seal_warn).classes("text-xs text-negative" if is_mismatch else "text-xs text-amber-10")
+                elif seal_txt and seal_meta and seal_meta[1] == "seal-badge--ok":
+                    with ui.row().classes("items-center gap-1.5 w-full"):
+                        ui.icon("verified", color="teal-8", size="14px")
+                        ui.label(f"印章识读：{seal_txt[:48]}").classes("text-xs").style("color:var(--c-seal-ok,#0F766E)")
 
                 warnings_list = [str(w).strip() for w in (it.get("ocr_warnings") or []) if str(w).strip()]
                 if warnings_list:
@@ -816,6 +887,13 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                                 value=bool(it.get("deductible_tax", True)),
                                 on_change=lambda e, row=it: row.__setitem__("deductible_tax", bool(e.value)),
                             )
+
+                        fewshot_txt = _format_fewshot_recommendation(it)
+                        if fewshot_txt:
+                            with ui.row().classes("w-full items-center gap-1.5 flex-wrap"):
+                                with ui.element("span").classes("fewshot-badge"):
+                                    ui.icon("auto_fix_high", size="13px")
+                                    ui.label(fewshot_txt)
 
                         with ui.row().classes("w-full gap-2 flex-wrap"):
                             p_code = str(it.get("primary_account_code") or sug.get("primary_account_code") or "")

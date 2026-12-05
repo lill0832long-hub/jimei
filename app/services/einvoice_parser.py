@@ -8,14 +8,10 @@
    零外部 API Key 开箱即用；若配置 `OPENAI_API_KEY` 则仅在离线低置信度时按需做二次校验）；
 5. 银行电子回单与差旅/费用报销小票（`parse_receipt_bytes` + `create_voucher_from_receipt`）。
 """
-import base64
 import io
-import json
 import logging
 import os
 import re
-import urllib.error
-import urllib.request
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as _xml_expat
 import zipfile
@@ -23,13 +19,19 @@ from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Optional
 
+from app.repository.ai_repository import (
+    invalidate_learned_memory,
+    recommend_accounts_for_document,
+)
 from app.repository.invoice_repository import InvoiceRepository
+from app.services import llm_service
 from app.services._cache import invalidate_ledger_cache, run_async_write
 from app.services._utils import run_async
 from app.services.account_service import AccountService
 from app.services.invoice_service import InvoiceService
 from app.services.ledger_service import LedgerService
 from app.services.ocr_engine import (
+    detect_and_read_seal,
     extract_invoice_fields_spatial,
     is_ocr_available,
     parse_receipt_bytes,
@@ -44,6 +46,7 @@ logger = logging.getLogger(__name__)
 _MAX_EINVOICE_BYTES = 20 * 1024 * 1024  # 单张数电票上传上限 20 MB
 _MAX_OFD_UNCOMPRESSED = 100 * 1024 * 1024
 _MAX_OFD_MEMBERS = 2000
+_VLM_FUSION_CONF_THRESHOLD = 0.85  # Phase 3 置信度门控阈值（借鉴 PP-ChatOCRv4 integration 策略）
 
 _invoice_repo = InvoiceRepository()
 
@@ -374,17 +377,55 @@ def _parse_einvoice_pdf_bytes(content: bytes) -> tuple[dict, str, str]:
         raise ValueError("PDF 发票内容损坏或已加密，无法读取") from exc
     full_text = "\n".join(pages_text).strip()
 
+    # 若 pypdf 未解出 CJK Identity-H 字体文字，回退 PyMuPDF 毫秒级原生文本层提取
+    if len(full_text) < 25:
+        try:
+            import pymupdf
+
+            with pymupdf.open(stream=content, filetype="pdf") as fitz_doc:
+                fitz_pages = [(fitz_doc[i].get_text("text") or "") for i in range(min(len(fitz_doc), 10))]
+            fitz_text = "\n".join(fitz_pages).strip()
+            if len(fitz_text) > len(full_text):
+                full_text = fitz_text
+        except Exception:
+            pass
+
     if len(full_text) >= 25:
         parsed_text = _parse_chinese_invoice_text(full_text)
         if parsed_text.get("invoice_no") or parsed_text.get("total_with_tax", 0) > 0:
             return parsed_text, "pdf_parser", "数电票 PDF 原文解析完成"
+        # 原生文字层丰富且不含发票特征词（如企业制度/合同 PDF），避免误触发高耗时整本 OCR
+        compact_native = re.sub(r"\s+", "", full_text)
+        if len(compact_native) >= 120 and not re.search(r"发票号码|价税合计|增值税|开票日期|销货单位", compact_native):
+            return parsed_text, "pdf_parser", "原生文本 PDF 未检出标准发票字段"
 
-    # 无文字层或文字层提取不出票号与金额 -> 自动触发扫描 PDF 离线 PaddleOCR
+    # 无文字层或文字层提取不出票号与金额 -> 自动触发扫描 PDF 离线 PaddleOCR + 置信度门控 VLM 融合
     if is_ocr_available():
         try:
             ocr_res = run_ocr_on_pdf_bytes(content)
             if ocr_res.get("available") and ocr_res.get("lines"):
                 spatial = extract_invoice_fields_spatial(ocr_res)
+                spatial["ocr_fusion_source"] = "offline_ppocr"
+                spatial["vlm_fusion_triggered"] = False
+                if _should_trigger_vlm_fusion(spatial):
+                    try:
+                        import pymupdf
+
+                        with pymupdf.open(stream=content, filetype="pdf") as doc:
+                            if len(doc) > 0:
+                                pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(2.0, 2.0), alpha=False)
+                                png_bytes = pix.tobytes("png")
+                                del pix
+                                v_data = _call_openai_vision_einvoice("page1.png", png_bytes)
+                                if v_data:
+                                    merged = _merge_ppocr_and_vlm(spatial, v_data)
+                                    return (
+                                        merged,
+                                        "paddleocr_plus_vision",
+                                        "扫描版 PDF 已完成 PP-OCR + VLM 门控融合识别，请核对后生成凭证",
+                                    )
+                    except Exception as v_exc:
+                        logger.debug("扫描 PDF VLM 融合回落离线结果: %s", v_exc)
                 pct = int(round(float(spatial.get("ocr_confidence") or 0.0) * 100))
                 engine_lbl = spatial.get("ocr_engine") or "PaddleOCR"
                 return (
@@ -530,9 +571,8 @@ def _parse_einvoice_ofd_bytes(content: bytes) -> dict:
 
 
 def _call_openai_vision_einvoice(filename: str, content: bytes) -> Optional[dict]:
-    """当显式配置了 OPENAI_API_KEY 时调用多模态视觉模型做发票辅助识别（异常安全降级）。"""
-    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    if not api_key:
+    """经现代 VLM 门控网关调用多模态视觉模型（支持 NIVO_PADDLEOCR_VL_URL、OpenAI/Qwen-VL 与 Anthropic）。"""
+    if not llm_service.is_vlm_configured():
         return None
     ext = os.path.splitext(filename or "")[1].lower()
     mime = {
@@ -542,65 +582,88 @@ def _call_openai_vision_einvoice(filename: str, content: bytes) -> Optional[dict
         ".webp": "image/webp",
         ".bmp": "image/bmp",
     }.get(ext, "image/jpeg")
-    base_url = (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
-    model = (os.getenv("OPENAI_VISION_MODEL") or "gpt-4o-mini").strip()
-    b64 = base64.b64encode(content).decode("ascii")
-    prompt = (
-        "请识别这张中国增值税/数电发票图片，严格返回纯 JSON 对象（不含 Markdown 代码块），字段如下："
+    prompt = "请识别这张中国增值税/数电发票图片，看不清的字段留空或 0，严禁编造数字。"
+    schema_hint = (
         '{"invoice_no":"","invoice_code":"","invoice_date":"YYYY-MM-DD","seller_name":"","seller_tax_no":"",'
         '"buyer_name":"","buyer_tax_no":"","total_amount":0.0,"tax_amount":0.0,"total_with_tax":0.0,'
-        '"invoice_category":"","remark":""}。看不清的字段留空或 0，严禁编造数字。'
+        '"invoice_category":"","remark":""}'
     )
-    req_body = json.dumps({
-        "model": model,
-        "temperature": 0,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
-            ],
-        }],
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base_url}/chat/completions",
-        data=req_body,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            resp_data = json.loads(resp.read().decode("utf-8"))
-        raw_content = resp_data["choices"][0]["message"]["content"].strip()
-        raw_content = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content)
-        parsed_json = json.loads(raw_content)
-        is_sp = "专用" in str(parsed_json.get("invoice_category") or "")
-        return {
-            "invoice_no": re.sub(r"[^A-Za-z0-9-]", "", str(parsed_json.get("invoice_no") or "")).upper(),
-            "invoice_code": re.sub(r"[^A-Za-z0-9]", "", str(parsed_json.get("invoice_code") or "")),
-            "invoice_date": _normalize_date(str(parsed_json.get("invoice_date") or "")),
-            "seller_name": str(parsed_json.get("seller_name") or "").strip(),
-            "seller_tax_no": str(parsed_json.get("seller_tax_no") or "").strip().upper(),
-            "buyer_name": str(parsed_json.get("buyer_name") or "").strip(),
-            "buyer_tax_no": str(parsed_json.get("buyer_tax_no") or "").strip().upper(),
-            "total_amount": _money_float(parsed_json.get("total_amount")),
-            "tax_amount": _money_float(parsed_json.get("tax_amount")),
-            "total_with_tax": _money_float(parsed_json.get("total_with_tax")),
-            "invoice_category": str(parsed_json.get("invoice_category") or "电子发票（照片识别）"),
-            "deductible_tax": is_sp,
-            "items": [],
-            "remark": str(parsed_json.get("remark") or "").strip(),
-        }
-    except Exception as exc:
-        logger.warning("发票图片 Vision API 辅助校验跳过: %s", exc)
+    parsed_json = llm_service.vision_extract_json(content, prompt, schema_hint, mime_type=mime)
+    if not isinstance(parsed_json, dict) or not parsed_json:
         return None
+    is_sp = "专用" in str(parsed_json.get("invoice_category") or "")
+    return {
+        "invoice_no": re.sub(r"[^A-Za-z0-9-]", "", str(parsed_json.get("invoice_no") or "")).upper(),
+        "invoice_code": re.sub(r"[^A-Za-z0-9]", "", str(parsed_json.get("invoice_code") or "")),
+        "invoice_date": _normalize_date(str(parsed_json.get("invoice_date") or "")),
+        "seller_name": str(parsed_json.get("seller_name") or "").strip(),
+        "seller_tax_no": str(parsed_json.get("seller_tax_no") or "").strip().upper(),
+        "buyer_name": str(parsed_json.get("buyer_name") or "").strip(),
+        "buyer_tax_no": str(parsed_json.get("buyer_tax_no") or "").strip().upper(),
+        "total_amount": _money_float(parsed_json.get("total_amount")),
+        "tax_amount": _money_float(parsed_json.get("tax_amount")),
+        "total_with_tax": _money_float(parsed_json.get("total_with_tax")),
+        "invoice_category": str(parsed_json.get("invoice_category") or "电子发票（照片识别）"),
+        "deductible_tax": is_sp,
+        "items": [],
+        "remark": str(parsed_json.get("remark") or "").strip(),
+    }
+
+
+def _should_trigger_vlm_fusion(offline_parsed: dict) -> bool:
+    """按 PP-ChatOCRv4 置信度门控策略判断是否需要触发二次 VLM 视觉融合（>=0.85 秒级零 Token 直出）。"""
+    vision_mode = (os.getenv("NIVO_OCR_VISION_FALLBACK") or "low_conf").strip().lower()
+    if vision_mode == "never" or not llm_service.is_vlm_configured():
+        return False
+    if vision_mode == "always":
+        return True
+    avg_conf = float(offline_parsed.get("ocr_confidence") or 0.0)
+    if offline_parsed.get("needs_manual_fill") or avg_conf < _VLM_FUSION_CONF_THRESHOLD:
+        return True
+    fc = offline_parsed.get("field_confidences") or {}
+    for key_field in ("invoice_no", "invoice_date", "seller_name", "total_amount", "total_with_tax"):
+        if key_field not in fc or float(fc.get(key_field) or 0.0) < _VLM_FUSION_CONF_THRESHOLD:
+            return True
+    return False
+
+
+def _merge_ppocr_and_vlm(offline_parsed: dict, vision_data: dict) -> dict:
+    """按字段置信度门控择优融合离线 PP-OCR 与 VLM 识别结果，高置信 PP-OCR 保留、低置信/缺失字段由 VLM 补强。"""
+    merged = dict(offline_parsed)
+    fc = dict(merged.get("field_confidences") or {})
+    for k in (
+        "invoice_no", "invoice_code", "invoice_date",
+        "seller_name", "seller_tax_no", "buyer_name", "buyer_tax_no",
+        "invoice_category", "remark",
+    ):
+        if vision_data.get(k) and (
+            not merged.get(k) or float(fc.get(k, 0.0)) < _VLM_FUSION_CONF_THRESHOLD
+        ):
+            merged[k] = vision_data[k]
+            fc[k] = max(float(fc.get(k, 0.0)), 0.90)
+    for nk in ("total_amount", "tax_amount", "total_with_tax"):
+        if vision_data.get(nk, 0) > 0 and (
+            merged.get(nk, 0) <= 0 or float(fc.get(nk, 0.0)) < _VLM_FUSION_CONF_THRESHOLD
+        ):
+            merged[nk] = vision_data[nk]
+            fc[nk] = max(float(fc.get(nk, 0.0)), 0.90)
+    if merged.get("total_with_tax", 0) <= 0 and merged.get("total_amount", 0) > 0:
+        merged["total_with_tax"] = round(merged["total_amount"] + merged.get("tax_amount", 0), 2)
+    elif merged.get("total_amount", 0) <= 0 and merged.get("total_with_tax", 0) > 0:
+        merged["total_amount"] = round(max(merged["total_with_tax"] - merged.get("tax_amount", 0), 0.0), 2)
+    merged["field_confidences"] = fc
+    merged["ocr_confidence"] = round(
+        max(float(merged.get("ocr_confidence") or 0.0), sum(fc.values()) / max(1, len(fc))),
+        4,
+    )
+    merged["needs_manual_fill"] = bool(not merged.get("invoice_no") or merged.get("total_with_tax", 0) <= 0)
+    merged["ocr_fusion_source"] = "ppocr_vlm_fusion"
+    merged["vlm_fusion_triggered"] = True
+    return merged
 
 
 def _parse_einvoice_image_bytes(filename: str, content: bytes) -> tuple[dict, str, str]:
-    """识别拍照/扫描发票图片：优先离线 PaddleOCR + Spatial KIE（零 Key），低置信度时可选 Vision 二次校验。"""
+    """识别拍照/扫描发票图片：优先离线 PaddleOCR（>=0.85 零 Token 直出），<0.85 时门控触发 VLM 融合。"""
     offline_parsed: Optional[dict] = None
 
     # 1) 优先执行本地离线 PaddleOCR（PP-OCRv4 ONNX）+ 2D 空间版面抽取（0 外部 API Key）
@@ -609,20 +672,10 @@ def _parse_einvoice_image_bytes(filename: str, content: bytes) -> tuple[dict, st
             ocr_res = run_ocr_on_image_bytes(content, auto_rotate=True)
             if ocr_res.get("available") and ocr_res.get("lines"):
                 offline_parsed = extract_invoice_fields_spatial(ocr_res)
-                avg_conf = float(offline_parsed.get("ocr_confidence") or 0.0)
-                vision_mode = (os.getenv("NIVO_OCR_VISION_FALLBACK") or "low_conf").strip().lower()
-                need_vision = bool(
-                    (os.getenv("OPENAI_API_KEY") or "").strip()
-                    and (
-                        vision_mode == "always"
-                        or (
-                            vision_mode != "never"
-                            and (offline_parsed.get("needs_manual_fill") or avg_conf < 0.78)
-                        )
-                    )
-                )
-                if not need_vision:
-                    pct = int(round(avg_conf * 100))
+                offline_parsed["ocr_fusion_source"] = "offline_ppocr"
+                offline_parsed["vlm_fusion_triggered"] = False
+                if not _should_trigger_vlm_fusion(offline_parsed):
+                    pct = int(round(float(offline_parsed.get("ocr_confidence") or 0.0) * 100))
                     rot = int(offline_parsed.get("rotated_angle") or 0)
                     rot_note = f"（已自动扶正 {rot}°）" if rot else ""
                     engine_lbl = offline_parsed.get("ocr_engine") or "PaddleOCR"
@@ -634,19 +687,14 @@ def _parse_einvoice_image_bytes(filename: str, content: bytes) -> tuple[dict, st
         except Exception as exc:
             logger.warning("离线 PaddleOCR 识别发票图片回退: %s", exc)
 
-    # 2) 可选多模态 Vision API（仅在显式配置 OPENAI_API_KEY 且离线置信度偏低或离线引擎不可用时触发）
+    # 2) 置信度门控触发多模态 VLM 融合（仅在 <0.85 或缺失核心字段且配置 VLM/PaddleOCR-VL 时触发）
     vision_data = _call_openai_vision_einvoice(filename, content)
     if vision_data:
         if offline_parsed:
-            merged = dict(offline_parsed)
-            for k in ("invoice_no", "invoice_code", "invoice_date", "seller_name", "seller_tax_no", "buyer_name", "buyer_tax_no", "invoice_category", "remark"):
-                if vision_data.get(k) and (not merged.get(k) or float(merged.get("field_confidences", {}).get(k, 0.0)) < 0.78):
-                    merged[k] = vision_data[k]
-            for nk in ("total_amount", "tax_amount", "total_with_tax"):
-                if vision_data.get(nk, 0) > 0 and (merged.get(nk, 0) <= 0 or float(merged.get("field_confidences", {}).get(nk, 0.0)) < 0.78):
-                    merged[nk] = vision_data[nk]
-            merged["needs_manual_fill"] = bool(not merged.get("invoice_no") or merged.get("total_with_tax", 0) <= 0)
-            return merged, "paddleocr_plus_vision", "已完成离线 PaddleOCR + Vision 联合复核，请确认后一键生成凭证"
+            merged = _merge_ppocr_and_vlm(offline_parsed, vision_data)
+            return merged, "paddleocr_plus_vision", "已完成离线 PP-OCR + VLM 置信度门控融合复核，请确认后一键生成凭证"
+        vision_data["ocr_fusion_source"] = "vlm_only"
+        vision_data["vlm_fusion_triggered"] = True
         return vision_data, "openai_vision", "已通过多模态视觉引擎完成识别，请核对金额后一键生成凭证"
 
     if offline_parsed:
@@ -681,6 +729,8 @@ def _parse_einvoice_image_bytes(filename: str, content: bytes) -> tuple[dict, st
         "ocr_warnings": ["未能从图片中检测到清晰发票文字，请拍摄清晰正面照或手动补填"],
         "ocr_elapsed_ms": 0.0,
         "rotated_angle": 0,
+        "ocr_fusion_source": "manual_template",
+        "vlm_fusion_triggered": False,
     }
     guide = (
         "已接收发票照片但未能提取到清晰文字，"
@@ -818,9 +868,71 @@ def parse_einvoice_bytes(filename: str, content: bytes, *, ledger_id: Optional[i
         if duplicate_count > 0:
             duplicate_message = f"当前账套已存在同号发票（{parsed['invoice_no']}），批量导入时将自动跳过"
 
-    # 科目智能匹配与平衡凭证分录预览
+    # 红章检测与核验（图片与扫描 PDF 自动触发，XML/OFD 原文件免检）
+    seal_info = {
+        "has_seal": False,
+        "seal_text": "",
+        "seal_tax_no": "",
+        "seal_verified": None,
+        "seal_status": "not_applicable",
+        "seal_warning": "",
+        "seal_confidence": 0.0,
+        "seal_bbox": None,
+    }
+    if fmt == "image" or parse_source == "paddleocr_pdf_scan":
+        try:
+            seal_info = detect_and_read_seal(
+                raw_bytes,
+                expected_seller=parsed.get("seller_name") or None,
+                expected_tax_no=parsed.get("seller_tax_no") or None,
+            )
+        except Exception as exc:
+            logger.debug("红章核验跳过: %s", exc)
+
+    # 科目智能匹配（优先结合账套 Few-Shot 历史凭证学习与复杂规则，再回退默认会计准则）
     accounts = AccountService.get_all(ledger_id) if ledger_id else []
     suggested = _suggest_accounts_for_invoice(parsed, accounts)
+    account_rec = {
+        "debit_code": suggested["primary_account_code"] if parsed["invoice_type"] == "input" else suggested["settlement_account_code"],
+        "debit_name": suggested["primary_account_name"] if parsed["invoice_type"] == "input" else suggested["settlement_account_name"],
+        "credit_code": suggested["settlement_account_code"] if parsed["invoice_type"] == "input" else suggested["primary_account_code"],
+        "credit_name": suggested["settlement_account_name"] if parsed["invoice_type"] == "input" else suggested["primary_account_name"],
+        "tax_rate": None,
+        "match_source": "default",
+        "match_count": 0,
+        "confidence": 0.65,
+        "reason": "按中国企业会计准则默认规则推荐",
+    }
+    if ledger_id:
+        try:
+            summary_blob = " ".join([
+                str(parsed.get("remark") or ""),
+                " ".join(str(it.get("name") or "") for it in (parsed.get("items") or [])),
+            ]).strip()
+            cp_name = parsed["seller_name"] if parsed["invoice_type"] == "input" else parsed["buyer_name"]
+            rec = recommend_accounts_for_document(
+                int(ledger_id),
+                seller_name=cp_name,
+                summary=summary_blob,
+                amount=float(parsed.get("total_with_tax") or 0.0),
+                invoice_type=parsed["invoice_type"],
+            )
+            if isinstance(rec, dict) and rec.get("debit_code") and rec.get("credit_code"):
+                account_rec = rec
+                if rec.get("match_source") in ("rule", "history_few_shot"):
+                    if parsed["invoice_type"] == "input":
+                        suggested["primary_account_code"] = rec["debit_code"]
+                        suggested["primary_account_name"] = rec["debit_name"]
+                        suggested["settlement_account_code"] = rec["credit_code"]
+                        suggested["settlement_account_name"] = rec["credit_name"]
+                    else:
+                        suggested["settlement_account_code"] = rec["debit_code"]
+                        suggested["settlement_account_name"] = rec["debit_name"]
+                        suggested["primary_account_code"] = rec["credit_code"]
+                        suggested["primary_account_name"] = rec["credit_name"]
+        except Exception as exc:
+            logger.debug("Few-Shot 科目推荐跳过: %s", exc)
+
     analysis = InvoiceService.analyze_payload(parsed, duplicate_count=duplicate_count)
     preview_entries: list[dict] = []
     if parsed.get("total_amount", 0) > 0 and parsed.get("total_with_tax", 0) > 0:
@@ -845,6 +957,16 @@ def parse_einvoice_bytes(filename: str, content: bytes, *, ledger_id: Optional[i
             if parsed.get(fk):
                 field_confidences[fk] = 1.0
 
+    ocr_warnings = list(parsed.get("ocr_warnings") or [])
+    if seal_info.get("seal_status") == "mismatch" and seal_info.get("seal_warning"):
+        ocr_warnings.append(seal_info["seal_warning"])
+
+    fusion_source = str(
+        parsed.get("ocr_fusion_source")
+        or ("native_structured" if is_native_structured else "offline_ppocr" if ocr_engine_name else "manual_template")
+    )
+    vlm_triggered = bool(parsed.get("vlm_fusion_triggered", False))
+
     return {
         "filename": fname,
         "format": fmt,
@@ -854,9 +976,19 @@ def parse_einvoice_bytes(filename: str, content: bytes, *, ledger_id: Optional[i
         "ocr_engine": ocr_engine_name,
         "ocr_confidence": round(ocr_confidence, 4),
         "field_confidences": field_confidences,
-        "ocr_warnings": list(parsed.get("ocr_warnings") or []),
+        "ocr_warnings": ocr_warnings,
         "ocr_elapsed_ms": float(parsed.get("ocr_elapsed_ms") or 0.0),
         "rotated_angle": int(parsed.get("rotated_angle") or 0),
+        "ocr_fusion_source": fusion_source,
+        "vlm_fusion_triggered": vlm_triggered,
+        "has_seal": bool(seal_info.get("has_seal")),
+        "seal_text": str(seal_info.get("seal_text") or ""),
+        "seal_tax_no": str(seal_info.get("seal_tax_no") or ""),
+        "seal_verified": seal_info.get("seal_verified"),
+        "seal_status": str(seal_info.get("seal_status") or "not_applicable"),
+        "seal_warning": str(seal_info.get("seal_warning") or ""),
+        "seal_confidence": float(seal_info.get("seal_confidence") or 0.0),
+        "account_recommendation": account_rec,
         "invoice_type": parsed["invoice_type"],
         "invoice_no": parsed["invoice_no"],
         "invoice_code": parsed["invoice_code"],
@@ -1023,6 +1155,7 @@ def batch_import_and_generate_vouchers(
 
     if summary["created_invoices"] > 0 or summary["created_vouchers"] > 0:
         invalidate_ledger_cache(lid)
+        invalidate_learned_memory(lid)
     return summary
 
 
@@ -1077,4 +1210,7 @@ __all__ = [
     "batch_import_and_generate_vouchers",
     "parse_receipt_bytes",
     "create_voucher_from_receipt",
+    "detect_and_read_seal",
+    "extract_bank_statement_table",
+    "doc_to_markdown",
 ]

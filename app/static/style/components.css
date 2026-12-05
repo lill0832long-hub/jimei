@@ -289,3 +289,191 @@
     min-height: 0;
     padding: 4px 8px;
 }
+
+/* ── AI v2：红章核验、Few-Shot 推荐、置信度门控与互动卡片（零额外高优先级声明） ── */
+.seal-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
+.seal-badge--ok {
+    color: var(--c-seal-ok, #0F766E);
+    background: var(--c-seal-ok-bg, #ECFDF5);
+    border: 1px solid var(--c-seal-ok-border, #A7F3D0);
+}
+
+.seal-badge--warn {
+    color: var(--c-seal-warn, #B45309);
+    background: var(--c-seal-warn-bg, #FFFBEB);
+    border: 1px solid var(--c-seal-warn-border, #FDE68A);
+}
+
+.seal-badge--err {
+    color: var(--c-seal-err, #C8102E);
+    background: var(--c-seal-err-bg, #FEF2F2);
+    border: 1px solid var(--c-seal-err-border, #FECACA);
+}
+
+.fewshot-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--c-ai-fewshot-text, #166534);
+    background: var(--c-ai-fewshot-bg, #F0FDF4);
+    border: 1px solid var(--c-seal-ok-border, #BBF7D0);
+}
+
+.fusion-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--c-ai-fusion-text, #1E40AF);
+    background: var(--c-ai-fusion-bg, #EFF6FF);
+    border: 1px solid var(--c-ai-chip-border, #BFDBFE);
+}
+
+.ai-action-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    border-radius: 10px;
+    border: 1px solid var(--c-ai-card-border, #D8DFE9);
+    background: var(--c-ai-card-bg, #FFFFFF);
+    overflow: hidden;
+    box-sizing: border-box;
+    margin-top: 8px;
+}
+
+.ai-action-card__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--c-ai-card-subtle, #F8FAFC);
+    border-bottom: 1px solid var(--c-border-light, #E6EBF2);
+}
+
+.ai-action-card__body {
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.ai-action-card__footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    background: var(--c-ai-card-subtle, #F8FAFC);
+    border-top: 1px solid var(--c-border-light, #E6EBF2);
+}
+
+.ai-table-scroll,
+.ai-voucher-table-wrap,
+.bank-ocr-table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+.ai-voucher-table {
+    width: 100%;
+    min-width: 360px;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 12.5px;
+}
+
+.ai-voucher-table th,
+.ai-voucher-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--c-border-light, #E6EBF2);
+    text-align: left;
+    white-space: normal;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    vertical-align: middle;
+}
+
+.ai-voucher-table th {
+    color: var(--c-text-secondary, #525E70);
+    font-weight: 600;
+    background: var(--c-ai-card-subtle, #F8FAFC);
+}
+
+.ai-voucher-table td.num,
+.ai-voucher-table th.num {
+    width: 96px;
+    text-align: right;
+    white-space: nowrap;
+    word-break: normal;
+    overflow-wrap: normal;
+    font-variant-numeric: tabular-nums;
+}
+
+.ai-source-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.ai-citation-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--c-ai-chip-text, #1E40AF);
+    background: var(--c-ai-chip-bg, #EFF6FF);
+    border: 1px solid var(--c-ai-chip-border, #BFDBFE);
+    max-width: 100%;
+    word-break: break-word;
+}
+
+.ai-doc-context-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--c-ai-chip-bg, #EFF6FF);
+    border: 1px solid var(--c-ai-chip-border, #BFDBFE);
+    color: var(--c-ai-chip-text, #1E40AF);
+    font-size: 12px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ai-badge-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}

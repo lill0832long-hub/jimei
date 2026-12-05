@@ -477,6 +477,82 @@ body.ios-keyboard-open .bottom-nav {
         text-overflow: clip;
         white-space: nowrap;
     }
+    /* AI 助手 v2 对话区、互动卡片、知识库抽屉与扫描银行流水三段式弹窗平板/手机防溢出与触控适配 */
+    body .ai-split-layout,
+    body .ai-chat-col,
+    body .ai-tools-col,
+    body .ai-kb-drawer,
+    body .ai-input-bar {
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+    body .ai-chat-col .chat-messages,
+    body .ai-chat-messages {
+        min-width: 0;
+        max-width: 100%;
+        overscroll-behavior: contain;
+        overscroll-behavior-x: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+    body .ai-chat-col .chat-messages .q-card,
+    body .ai-chat-messages .q-card,
+    body .ai-msg-bubble-user,
+    body .ai-msg-bubble-ai,
+    body .ai-action-card,
+    body .ai-doc-capsule,
+    body .ai-doc-context-pill,
+    body .ai-kb-drawer {
+        max-width: 100%;
+        min-width: 0;
+        box-sizing: border-box;
+        overflow-wrap: break-word;
+        word-break: break-word;
+    }
+    body .ai-table-scroll,
+    body .ai-voucher-table-wrap,
+    body .bank-ocr-table-wrap,
+    body .ai-action-card .q-table__middle,
+    body .ocr-dialog-card > .ocr-dialog-body .q-table__middle {
+        max-width: 100%;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        -webkit-overflow-scrolling: touch;
+    }
+    body .ai-citation-chips,
+    body .ai-source-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 100%;
+    }
+    body .ai-doc-capsule,
+    body .ai-doc-context-pill {
+        flex-wrap: wrap;
+    }
+    body .ai-action-card .q-btn,
+    body .ai-input-bar .q-btn,
+    body .ai-kb-drawer .q-btn,
+    body .ai-quick-cmd,
+    body .ocr-dialog-card > .ocr-dialog-footer .q-btn {
+        min-height: var(--touch-target-min);
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+    }
+    body .q-card.ocr-dialog-card {
+        max-width: 96vw;
+        max-height: 90vh;
+        max-height: 90dvh;
+        box-sizing: border-box;
+    }
+    body .ocr-dialog-card > .ocr-dialog-body,
+    body .ai-kb-drawer {
+        overscroll-behavior: contain;
+        overscroll-behavior-x: contain;
+    }
+    body .ocr-dialog-card > .ocr-dialog-footer {
+        padding-bottom: calc(10px + env(safe-area-inset-bottom));
+    }
 }
 
 /* 窄平板横屏（≤1080px）：搜索框切换为 44px 快捷搜索图标按钮，避免顶栏挤压 */
@@ -499,6 +575,23 @@ body.ios-keyboard-open .bottom-nav {
     }
     body .sidebar-nav .sidebar-resize-handle {
         display: none;
+    }
+    body .ai-split-layout {
+        flex-direction: row;
+        flex-wrap: nowrap;
+    }
+    body .ai-tools-col {
+        width: 248px;
+    }
+}
+
+/* 短屏横屏平板（如 910×683dp 含浏览器地址栏有效高 ≤600px）与小屏竖屏：收紧 AI 对话区高度，保证底部输入栏完整落屏 */
+@media (max-height: 720px) {
+    body .ai-chat-col .chat-messages,
+    body .ai-chat-messages {
+        min-height: 150px;
+        max-height: calc(100vh - 300px);
+        max-height: calc(100dvh - 300px);
     }
 }
 
@@ -687,6 +780,50 @@ body.ios-keyboard-open .bottom-nav {
     body #popup.nicegui-error-popup,
     body .q-banner {
         bottom: calc(var(--bottom-nav-h) + 10px + env(safe-area-inset-bottom)) !important;
+    }
+    /* 手机端 AI 助手聊天区、快捷指令条、互动卡片与扫描弹窗全宽防裁切适配 */
+    body .ai-quick-strip,
+    body .ai-quick-bar {
+        display: flex;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        -webkit-overflow-scrolling: touch;
+        max-width: 100%;
+    }
+    body .ai-chat-col .chat-messages,
+    body .ai-chat-messages {
+        max-height: calc(100vh - 320px);
+        max-height: calc(100dvh - 320px);
+        min-height: 160px;
+        padding: 6px 2px;
+    }
+    body.ios-keyboard-open .ai-chat-col .chat-messages,
+    body.ios-keyboard-open .ai-chat-messages {
+        max-height: 42vh;
+        max-height: 42dvh;
+    }
+    /* 仅限对话气泡收窄为 94%，绝不误伤全宽欢迎卡与互动卡片 */
+    body .ai-msg-bubble-user,
+    body .ai-msg-bubble-ai {
+        max-width: 94%;
+    }
+    body .ai-chat-col .chat-messages .ai-action-card,
+    body .ai-chat-messages .ai-action-card {
+        width: 100%;
+        max-width: 100%;
+    }
+    body .q-card.ocr-dialog-card {
+        width: 96vw;
+        max-width: 96vw;
+        max-height: 88vh;
+        max-height: 88dvh;
+    }
+    body .ocr-dialog-card > .ocr-dialog-header,
+    body .ocr-dialog-card > .ocr-dialog-body,
+    body .ocr-dialog-card > .ocr-dialog-footer {
+        padding-left: 12px;
+        padding-right: 12px;
     }
 }
 
