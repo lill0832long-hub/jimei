@@ -117,6 +117,7 @@ class State:
         self._syncing_shell = False
         self._search_dialog = None
         self._notif_dialog = None
+        self._pwd_dialog = None
 
     def bump_nav_generation(self) -> int:
         """单调递增当前客户端会话的导航代数令牌，用于取消过期异步回调。"""
@@ -179,6 +180,7 @@ class State:
         self._syncing_shell = False
         self._search_dialog = None
         self._notif_dialog = None
+        self._pwd_dialog = None
         self.clear_ledger_scoped()
         if not keep_period:
             if default_period and len(default_period) == 2:

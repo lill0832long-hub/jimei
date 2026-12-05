@@ -140,7 +140,12 @@ NIVO_JWT_SECRET=${jwt_secret}
 NIVO_INIT_ADMIN_PASSWORD=${init_pwd}
 NIVO_COOKIE_SECURE=${cookie_sec}
 NIVO_TRUSTED_PROXIES=127.0.0.1,::1
+# 公网自助注册开关：open=开放注册 / closed=定向内测拦截公开注册（邀请码激活与短信找回密码仍放行）
+NIVO_PUBLIC_REGISTER_MODE=open
 NIVO_ALLOW_PUBLIC_SAAS_REGISTER=true
+# 公网合规页脚 ICP / 公安备案号（按需取消注释填写，未配置时自动隐藏）
+# NIVO_ICP_RECORD=京ICP备2026000001号-1
+# NIVO_PSB_RECORD=京公网安备11010502000001号
 NIVO_OCR_THREADS=1
 NIVO_DB_PATH=${APP_DIR}/finance_v2.db
 NIVO_UPLOAD_DIR=${APP_DIR}/data/portal_uploads
@@ -218,6 +223,16 @@ server {
         return 404;
     }
 
+    # 轻量级健康检查探针（零 NiceGUI 会话开销，供监控与 LB 拨测 /healthz）
+    location = /healthz {
+        access_log off;
+        proxy_pass http://127.0.0.1:${APP_PORT}/healthz;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:${APP_PORT};
         proxy_http_version 1.1;
@@ -272,4 +287,4 @@ install_systemd
 install_nginx
 install_backup_cron
 
-log "部署流程执行完成！自检命令：curl -I http://127.0.0.1:${APP_PORT}/ && systemctl status nivo --no-pager"
+log "部署流程执行完成！自检命令：curl -fsS http://127.0.0.1:${APP_PORT}/healthz && systemctl status nivo --no-pager"

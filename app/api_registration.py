@@ -1,6 +1,5 @@
-"""用户注册与短信验证码 REST API（SaaS 多租户公开注册 + 客户门户邀请码注册 + 自主申请待审绑定）"""
+"""用户注册与短信验证码 REST API（SaaS 多租户公开注册 + 客户门户邀请码注册 + 自主申请待审绑定 + 短信找回密码）"""
 import logging
-import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -24,7 +23,10 @@ from app.security import (
     sign_portal_cookie,
     sign_session_cookie,
 )
-from app.services.registration_service import RegistrationService
+from app.services.registration_service import (
+    CLOSED_PUBLIC_REGISTER_MESSAGE,
+    RegistrationService,
+)
 from app.services.sms_service import SmsService
 
 reg_router = APIRouter(prefix="/api/v1", tags=["Registration & SMS v1"])
@@ -33,9 +35,17 @@ reg_router = APIRouter(prefix="/api/v1", tags=["Registration & SMS v1"])
 # ── Pydantic v2 请求契约 ──
 
 class SmsSendRequest(BaseModel):
-    """发送手机短信验证码请求载荷模型。"""
+    """发送手机短信验证码请求载荷模型（支持注册、门户邀请/申请与忘记密码重置场景）。"""
     phone: str = Field(..., min_length=11, max_length=20)
-    purpose: str = Field(..., pattern="^(saas_register|portal_invite|portal_apply)$")
+    purpose: str = Field(..., pattern="^(saas_register|register|portal_invite|portal_apply|reset_password)$")
+
+
+class SmsPasswordResetRequest(BaseModel):
+    """凭绑定手机号与短信验证码自助重置登录密码请求载荷模型。"""
+    phone: str = Field(..., min_length=11, max_length=20)
+    sms_code: str = Field(..., min_length=6, max_length=6)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    username: str = Field(default="", max_length=40)
 
 
 class LedgerSpecItem(BaseModel):
@@ -115,14 +125,37 @@ def _map_err(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=friendly_error(exc, "注册服务", logger_obj=logger))
 
 
-# ── 1) 短信验证码发送（公开接口，60s 同号冷却防刷） ──
+# ── 1) 短信验证码发送（公开接口，60s 同号冷却防刷 + 找回密码 IP 限流） ──
 
 @reg_router.post("/auth/sms/send")
 def api_v1_sms_send(body: SmsSendRequest, request: Request):
-    """公开短信验证码发送接口（含同号 60 秒冷却与 IP 防刷限制）。"""
+    """公开短信验证码发送接口（受公网注册开关保护，含同号 60 秒冷却与找回密码 IP 防刷限制）。"""
+    if body.purpose in ("saas_register", "register") and not RegistrationService.is_public_register_enabled():
+        raise HTTPException(status_code=403, detail=CLOSED_PUBLIC_REGISTER_MESSAGE)
     try:
         res = SmsService.send_code(body.phone, body.purpose, client_ip=get_client_ip(request))
         return {"success": True, "data": res}
+    except Exception as exc:
+        raise _map_err(exc)
+
+
+# ── 1.5) 忘记密码短信验证码自助重置（即使关闭公开注册仍可用） ──
+
+@reg_router.post("/auth/password/reset-sms")
+def api_v1_reset_password_sms(body: SmsPasswordResetRequest):
+    """通过绑定手机号与短信验证码自助重置密码并原子递增 token_version 作废历史会话（不受关闭公开注册影响）。"""
+    try:
+        res = RegistrationService.reset_password_by_sms(
+            phone=body.phone,
+            sms_code=body.sms_code,
+            new_password=body.new_password,
+            username=body.username,
+        )
+        resp = JSONResponse({"success": True, "data": res, "message": res["message"]})
+        resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
+        resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
+        return resp
     except Exception as exc:
         raise _map_err(exc)
 
@@ -131,12 +164,9 @@ def api_v1_sms_send(body: SmsSendRequest, request: Request):
 
 @reg_router.post("/auth/register")
 def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
-    """公开 SaaS 企业注册接口：受环境变量开关保护，自动新建隔离账套并登录。"""
-    from app.security import is_production_env
-    default_allow = "false" if is_production_env() else "true"
-    allow_public = os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER", default_allow).strip().lower() in ("1", "true", "yes")
-    if not allow_public:
-        raise HTTPException(status_code=403, detail="当前实例已关闭公开企业自助注册，请联系系统管理员开通账号")
+    """公开 SaaS 企业注册接口：受 `NIVO_PUBLIC_REGISTER_MODE` 开关保护，自动新建隔离账套并登录。"""
+    if not RegistrationService.is_public_register_enabled():
+        raise HTTPException(status_code=403, detail=CLOSED_PUBLIC_REGISTER_MESSAGE)
     try:
         ledger_items = [item.model_dump() for item in body.ledgers] if body.ledgers else None
         res = RegistrationService.register_saas_enterprise(

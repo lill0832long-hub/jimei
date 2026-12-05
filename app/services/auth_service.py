@@ -900,6 +900,66 @@ class AuthService:
         return res
 
     @staticmethod
+    def change_own_password(actor: dict, old_password: str, new_password: str) -> dict:
+        """已登录用户自助修改本人登录密码：校验旧密码与新密码强度、原子递增 `token_version` 作废旧设备并记录审计日志。"""
+        if not actor or not isinstance(actor, dict):
+            raise PermissionError("请先登录")
+        uid = int(actor.get("id") or 0)
+        if uid <= 0:
+            raise PermissionError("无效的当前登录身份")
+
+        db_user = run_async(_auth_repo.get_by_id(uid))
+        if db_user is None or (hasattr(db_user, "is_active") and not db_user.is_active):
+            raise PermissionError("当前账号不存在或已被停用")
+
+        old_pwd = str(old_password or "")
+        if not old_pwd or not AuthService.verify_password(old_pwd, db_user.password_hash):
+            raise ValueError("当前密码不正确")
+
+        from app.services.sms_service import validate_password_strength
+        new_pwd = validate_password_strength(new_password)
+        if new_pwd == old_pwd:
+            raise ValueError("新密码不能与当前密码相同")
+
+        password_hash = AuthService.hash_password(new_pwd)
+        run_async_write(
+            _auth_repo.update(uid, password_hash=password_hash),
+            ledger_id=None,
+            invalidate_global=True,
+        )
+        from app.security import invalidate_user_auth_cache
+        invalidate_user_auth_cache(uid)
+
+        updated_user = AuthService.get_by_id(uid)
+        if updated_user is None:
+            raise RuntimeError("密码已更新，但重新读取账号信息失败")
+
+        audit_lid = updated_user.get("ledger_id")
+        if not audit_lid:
+            auth_lids = updated_user.get("authorized_ledger_ids") or []
+            audit_lid = auth_lids[0] if auth_lids else None
+        if audit_lid:
+            try:
+                AuthService.log_audit(
+                    int(audit_lid),
+                    action="change_own_password",
+                    module="auth",
+                    detail=f"用户 {updated_user['username']} 自助修改登录密码并作废历史设备令牌",
+                    user_id=uid,
+                    operator_name=updated_user["username"],
+                    target_table="users",
+                    target_id=uid,
+                )
+            except Exception:
+                pass
+
+        return {
+            "user": updated_user,
+            "token_version": int(updated_user.get("token_version") or 1),
+            "message": "密码修改成功，其他设备的旧登录态已即时失效",
+        }
+
+    @staticmethod
     def log_audit(ledger_id, action, **kwargs):
         """向指定账套写入一条操作审计日志记录。"""
         if ledger_id is None:

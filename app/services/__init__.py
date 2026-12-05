@@ -19,7 +19,7 @@ from .sms_service import SmsService
 from .registration_service import RegistrationService
 from .entitlement_service import EntitlementService
 from .group_cockpit_service import GroupCockpitService
-from .backup import start_auto_backup
+from .backup import create_hot_backup_gz_bytes, start_auto_backup
 
 __all__ = [
     "LedgerService",
@@ -43,4 +43,5 @@ __all__ = [
     "EntitlementService",
     "GroupCockpitService",
     "start_auto_backup",
+    "create_hot_backup_gz_bytes",
 ]

@@ -4,12 +4,13 @@ from datetime import datetime
 from nicegui import ui
 from app.components.ui_components import EmptyState, SectionHeader
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
+from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id, navigate
 from app.services import AuthService, VoucherService, ReportService
+from app.services.entitlement_service import EntitlementService
 from app.utils.error_messages import friendly_error
 
 def render_import():
-    """渲染凭证批量导入页面，按 RBAC 校验导入权限并支持模板下载与 Excel 上传导入。"""
+    """渲染凭证批量导入页面，按 RBAC 与套餐有效期校验导入权限并支持模板下载与 Excel 上传导入。"""
     lid = resolve_active_ledger_id()
     if not lid:
         return
@@ -19,6 +20,26 @@ def render_import():
                 icon="lock",
                 message="当前角色无权批量导入凭证",
                 hint="仅具备制单权限的会计、财务主管或全能企业主可使用批量导入功能，您可在「数据导出」页签导出财务数据",
+            )
+        return
+    ent_summary = EntitlementService.get_entitlement_summary(state.current_user, ledger_id=lid)
+    if ent_summary.get("is_readonly") and (state.current_user or {}).get("role") != "admin":
+        def _go_billing_renew():
+            """跳转至系统设置的套餐与卡密页签办理续费或卡密激活。"""
+            hub_tabs = getattr(state, "_hub_tabs", None)
+            if hub_tabs is None:
+                state._hub_tabs = {}
+                hub_tabs = state._hub_tabs
+            hub_tabs["settings"] = "billing"
+            navigate("settings")
+
+        with ui.card().classes("w-full"):
+            EmptyState(
+                icon="lock_clock",
+                message="当前企业套餐已到期（只读可导出模式）",
+                hint="套餐到期后已暂停凭证批量导入与写入操作，您的全部历史账簿完整保留且随时可在「数据导出」页签导出；续费或输入激活卡密后立即恢复导入。",
+                action=_go_billing_renew,
+                action_label="前往套餐与卡密续费",
             )
         return
     with ui.element("div").classes("panel-grid-2"):
@@ -83,6 +104,11 @@ async def do_import(upload_event):
     if not AuthService.check_permission(state.current_user, "import_data", ledger_id=lid):
         show_toast("当前角色无权批量导入凭证", "warning")
         return
+    try:
+        EntitlementService.assert_write_allowed(state.current_user, lid)
+    except Exception as exc:
+        show_toast(friendly_error(exc, "批量导入凭证"), "error")
+        return
     snap_gen = getattr(state, "nav_generation", 0)
     if lid in _IMPORT_IN_FLIGHT:
         return
@@ -94,7 +120,7 @@ async def do_import(upload_event):
             orig_name = getattr(upload_event.file, "name", "") or "import.xlsx"
         else:
             raw_bytes = upload_event.content.read()
-            orig_name = getattr(upload_event, "name", "") or "import.xlsx"
+            orig_name = getattr(upload_event.name, "") or "import.xlsx"
         if state.selected_ledger_id != lid or getattr(state, "nav_generation", 0) != snap_gen:
             return
         ext = os.path.splitext(orig_name)[1].lower()
@@ -105,7 +131,7 @@ async def do_import(upload_event):
         tmp.write(raw_bytes)
         tmp.close()
         tmp_path = tmp.name
-        result = VoucherService.import_from_excel(lid, tmp_path)
+        result = VoucherService.import_from_excel(lid, tmp_path, actor=state.current_user)
         os.unlink(tmp_path)
         tmp_path = None
 
@@ -115,13 +141,15 @@ async def do_import(upload_event):
 
         if imported > 0:
             state._dashboard_cache = None
-            msg = f"✅ 成功导入 {imported} 张凭证"
+            msg = f"成功导入 {imported} 张凭证"
             if errors:
                 msg += f"（{len(errors)} 行有误）"
             show_toast(msg, "success" if not errors else "warning")
             if errors:
                 with ui.dialog() as err_dlg, ui.card().classes("w-[500px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
-                    ui.label("⚠️ 导入错误详情").classes("text-base font-bold mb-2")
+                    with ui.row().classes("items-center gap-1.5 mb-2"):
+                        ui.icon("warning_amber", color="warning", size="20px")
+                        ui.label("导入错误详情").classes("text-base font-bold")
                     with ui.card_section().classes("max-h-[300px] overflow-y-auto"):
                         for err in errors[:20]:
                             ui.label(str(err)).classes("text-sm").style("color:var(--c-danger)")

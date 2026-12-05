@@ -5,7 +5,7 @@ import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from app.utils.error_messages import friendly_error
@@ -31,7 +31,8 @@ from app.security import (
     sign_session_cookie,
 )
 from app.services.arap_service import ArApService
-from app.services.auth_service import AuthService
+from app.services.auth_service import AuthService, ROLE_ADMIN, ROLE_CLIENT_PORTAL
+from app.services.backup import create_hot_backup_gz_bytes
 from app.services.counterparty_service import CounterpartyService
 from app.services.entitlement_service import EntitlementService
 from app.services.group_cockpit_service import GroupCockpitService
@@ -45,6 +46,12 @@ class LoginRequest(BaseModel):
     """标准密码登录请求载荷模型。"""
     username: str = Field(..., min_length=1, max_length=120)
     password: str = Field(..., min_length=1, max_length=256)
+
+
+class ChangeOwnPasswordRequest(BaseModel):
+    """已登录内部用户自助修改本人密码请求载荷模型。"""
+    old_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 class RefreshRequest(BaseModel):
@@ -379,6 +386,47 @@ async def api_v1_logout(request: Request):
     resp = JSONResponse({"success": True, "message": "已退出登录", "revoked_tokens": revoked})
     resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
+    resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
+    return resp
+
+
+@router.post("/auth/password/change")
+def api_v1_change_own_password(
+    body: ChangeOwnPasswordRequest,
+    request: Request,
+    user: dict = Depends(require_api_user),
+):
+    """任意已登录内部角色自助修改本人密码：原子递增 token_version 作废旧设备并立即刷新本端 Session Cookie。"""
+    if str(user.get("role") or "").strip() == ROLE_CLIENT_PORTAL:
+        raise HTTPException(status_code=403, detail="客户门户账号暂不支持通过内部接口改密，请联系专属会计重置")
+    try:
+        res = AuthService.change_own_password(user, body.old_password, body.new_password)
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+    new_user = res["user"]
+    access_token = create_access_token(new_user)
+    refresh_token = create_refresh_token(new_user)
+    sess_token = sign_session_cookie(new_user)
+    resp = JSONResponse({
+        "success": True,
+        "message": res["message"],
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+        "expires_in": ACCESS_TOKEN_TTL,
+        "token_version": res["token_version"],
+        "user": new_user,
+    })
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=sess_token,
+        max_age=86400,
+        path="/",
+        httponly=True,
+        secure=is_secure_request(request),
+        samesite="lax",
+    )
     resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
     return resp
 
@@ -872,6 +920,29 @@ def api_v1_admin_revoke_license_key(
         return {"success": True, "data": res}
     except Exception as exc:
         raise _map_domain_error(exc)
+
+
+@router.get("/admin/backup/download")
+def api_v1_admin_backup_download(
+    user: dict = Depends(require_api_user),
+):
+    """平台超级管理员一键在线热备并下载 `.db.gz` 压缩快照（仅 ROLE_ADMIN + backup_restore，非 admin 必返 403）。"""
+    if str(user.get("role") or "").strip() != ROLE_ADMIN:
+        raise HTTPException(status_code=403, detail="仅平台超级管理员可执行全库在线热备下载")
+    enforce_permission(user, "backup_restore")
+    try:
+        filename, gz_bytes = create_hot_backup_gz_bytes(user)
+    except Exception as exc:
+        raise _map_domain_error(exc)
+    return Response(
+        content=gz_bytes,
+        media_type="application/gzip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/group/overview")

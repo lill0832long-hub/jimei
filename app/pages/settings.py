@@ -1,5 +1,7 @@
 """系统设置 — 按角色动态裁剪的账套与企业 / 科目管理 / 成员与多账套权限 / AI 规则 / 审计日志 / 关于系统"""
 import json
+import os
+import tempfile
 from nicegui import ui
 from app.components.state import state
 from app.components import ui_helpers as _ui_helpers
@@ -350,8 +352,31 @@ def render_settings():
 
                             ob_btn = ui.button("保存期初余额", icon="save", color="positive", on_click=_save_opening).props("dense unelevated no-caps").classes("w-full")
 
+                            ui.separator().classes("my-2")
+                            ui.label("Excel 批量初始化：下载标准科目期初模板填写后，上传试算借贷平衡并一键批量写入").classes("text-xs").style("color:var(--c-text-muted)")
+                            with ui.row().classes("w-full gap-2 flex-wrap"):
+                                ui.button(
+                                    "下载期初模板 (.xlsx)",
+                                    icon="download",
+                                    color="primary",
+                                    on_click=lambda: _download_opening_balance_template(lid),
+                                ).props("dense outline no-caps").classes("flex-1 min-w-[140px]")
+                                ui.button(
+                                    "Excel 批量导入期初",
+                                    icon="upload_file",
+                                    color="primary",
+                                    on_click=lambda: _show_opening_balance_import_dialog(
+                                        actor,
+                                        lid,
+                                        default_year=int(ob_year.value) if ob_year.value is not None else state.selected_year,
+                                        default_month=int(ob_month.value) if ob_month.value is not None else state.selected_month,
+                                    ),
+                                ).props("dense unelevated no-caps").classes("flex-1 min-w-[140px]")
+
         if can_manage_self_approval:
             _render_self_approval_card()
+        if is_admin:
+            _render_admin_hot_backup_card(actor)
         if not is_boss_only and not can_manage_users:
             with ui.column().classes("w-full mt-3"):
                 _render_company_card()
@@ -1490,3 +1515,318 @@ def _show_admin_assign_plan_dialog(actor: dict, tenant_row: dict | None, on_done
             ui.button("取消", on_click=dlg.close).props("flat no-caps")
             save_btn = ui.button("确认调整", icon="check_circle", color="primary", on_click=_do_assign).props("unelevated no-caps")
     dlg.open()
+
+
+def _get_settings_export_dir() -> str:
+    """返回系统临时目录下的 Nivo 导出目录路径，确保零源码树落盘污染。"""
+    export_dir = os.path.join(tempfile.gettempdir(), "nivo_exports")
+    os.makedirs(export_dir, exist_ok=True)
+    return export_dir
+
+
+def _download_opening_balance_template(ledger_id: int):
+    """生成当前账套标准科目期初余额 Excel 模板并触发浏览器下载。"""
+    try:
+        raw_xlsx = AccountService.generate_opening_balance_template_bytes(int(ledger_id))
+        export_dir = _get_settings_export_dir()
+        fname = f"nivo_opening_balance_template_L{int(ledger_id)}.xlsx"
+        out_path = os.path.join(export_dir, fname)
+        with open(out_path, "wb") as fp:
+            fp.write(raw_xlsx)
+        ui.download(out_path, filename=fname)
+        show_toast("期初余额 Excel 模板已生成，请填写后点击批量导入", "success")
+    except Exception as exc:
+        show_toast(friendly_error(exc, "下载期初余额模板"), "error")
+
+
+def _show_opening_balance_import_dialog(
+    actor: dict,
+    ledger_id: int,
+    default_year: int,
+    default_month: int,
+):
+    """弹出期初余额 Excel 批量导入三段式对话框（上传校验、借贷试算平衡预览与一键批量写入）。"""
+    dlg = ui.dialog()
+    imp_state = {"preview": None, "busy": False}
+
+    with dlg, ui.card().classes("w-[780px] max-w-[95vw] max-h-[92vh] overflow-y-auto"):
+        # 第一段：标题说明
+        with ui.card_section().classes("pb-2 border-b border-grey-2"):
+            with ui.row().classes("items-center justify-between gap-2"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("upload_file", size="22px", color="primary")
+                    ui.label("Excel 批量导入期初余额").classes("text-base font-bold")
+                ui.button(icon="close", on_click=dlg.close).props("flat round dense size=sm")
+            ui.label("上传填写完毕的期初余额表（.xlsx / .xls / .csv），系统自动汇总借贷试算平衡并展示明细，确认平衡后一键批量写入。").classes("text-xs mt-1").style("color:var(--c-text-muted)")
+
+        # 第二段：期间选择 + 上传控件 + 实时校验预览区
+        with ui.card_section().classes("gap-3 py-3"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
+                imp_year = ui.number("导入年份 *", value=int(default_year), min=2000, max=2099, precision=0).props("outlined dense").classes("flex-1 min-w-[130px]")
+                imp_month = ui.number("导入月份 *", value=int(default_month), min=1, max=12, precision=0).props("outlined dense").classes("flex-1 min-w-[130px]")
+                ui.button(
+                    "下载标准模板 (.xlsx)",
+                    icon="download",
+                    color="primary",
+                    on_click=lambda: _download_opening_balance_template(ledger_id),
+                ).props("dense outline no-caps")
+
+            preview_box = ui.column().classes("w-full gap-2.5")
+
+            def _render_preview():
+                """根据最新解析结果渲染借贷平衡状态汇总卡片、异常明细及有效科目预览表。"""
+                preview_box.clear()
+                prev = imp_state["preview"]
+                if not prev:
+                    confirm_btn.disable()
+                    with preview_box:
+                        ui.label("请先上传 .xlsx / .xls / .csv 期初余额文件进行试算平衡校验。").classes("text-xs py-3 text-center").style("color:var(--c-text-muted)")
+                    return
+
+                total_debit = float(prev.get("total_debit") or 0.0)
+                total_credit = float(prev.get("total_credit") or 0.0)
+                diff = float(prev.get("diff") or 0.0)
+                balanced = bool(prev.get("balanced"))
+                valid_rows = list(prev.get("valid_rows") or [])
+                errors = list(prev.get("errors") or [])
+                valid_count = int(prev.get("valid_count") or len(valid_rows))
+                error_count = int(prev.get("error_count") or len(errors))
+
+                can_commit = bool(balanced and valid_count > 0)
+                if can_commit:
+                    confirm_btn.enable()
+                else:
+                    confirm_btn.disable()
+
+                with preview_box:
+                    # 汇总统计条（借方合计 / 贷方合计 / 借贷平衡状态 / 有效行统计）
+                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                        for k_lbl, k_val, k_color in [
+                            ("借方合计", f"¥{total_debit:,.2f}", "#1E293B"),
+                            ("贷方合计", f"¥{total_credit:,.2f}", "#1E293B"),
+                            ("有效 / 异常行", f"{valid_count} 有效 / {error_count} 异常", "#0F766E" if error_count == 0 else "#B45309"),
+                        ]:
+                            with ui.element("div").classes("flex-1 min-w-[140px] px-3 py-2 rounded-lg").style(
+                                "background:#F8FAFC;border:1px solid #E2E8F0;"
+                            ):
+                                ui.label(k_lbl).classes("text-xs").style("color:var(--c-text-muted)")
+                                ui.label(k_val).classes("text-sm font-bold tabular-nums mt-0.5").style(f"color:{k_color};")
+
+                        bal_bg = "#ECFDF5" if can_commit else "#FEF2F2"
+                        bal_bd = "#A7F3D0" if can_commit else "#FECACA"
+                        bal_fg = "#047857" if can_commit else "#B91C1C"
+                        bal_icon = "check_circle" if can_commit else "error_outline"
+                        if can_commit:
+                            bal_text = "借贷试算平衡 ✓"
+                        elif valid_count == 0:
+                            bal_text = "未解析到有效期初科目"
+                        else:
+                            bal_text = f"借贷不平 · 差额 ¥{abs(diff):,.2f}"
+                        with ui.element("div").classes("flex-1 min-w-[170px] px-3 py-2 rounded-lg").style(
+                            f"background:{bal_bg};border:1px solid {bal_bd};"
+                        ):
+                            ui.label("借贷平衡状态").classes("text-xs").style(f"color:{bal_fg};")
+                            with ui.row().classes("items-center gap-1 mt-0.5"):
+                                ui.icon(bal_icon, size="16px").style(f"color:{bal_fg};")
+                                ui.label(bal_text).classes("text-sm font-bold tabular-nums").style(f"color:{bal_fg};")
+
+                    # 错误行提示
+                    if errors:
+                        with ui.column().classes("w-full gap-1 px-3 py-2 rounded-lg max-h-[140px] overflow-y-auto").style(
+                            "background:#FEF2F2;border:1px solid #FECACA;"
+                        ):
+                            ui.label(f"发现 {len(errors)} 条校验异常（已跳过异常行，请核对后重新上传或确认平衡）：").classes("text-xs font-semibold").style("color:#B91C1C;")
+                            for err_msg in errors[:30]:
+                                ui.label(f"· {err_msg}").classes("text-xs").style("color:#991B1B;")
+
+                    # 有效科目明细预览表
+                    if valid_rows:
+                        p_cols = [
+                            {"name": "row_no", "label": "行号", "field": "row_no", "align": "center"},
+                            {"name": "account_code", "label": "科目代码", "field": "account_code", "align": "left"},
+                            {"name": "account_name", "label": "科目名称", "field": "account_name", "align": "left"},
+                            {"name": "category", "label": "类别", "field": "category", "align": "center"},
+                            {"name": "direction", "label": "方向", "field": "direction", "align": "center"},
+                            {"name": "debit_fmt", "label": "借方金额", "field": "debit_fmt", "align": "right"},
+                            {"name": "credit_fmt", "label": "贷方金额", "field": "credit_fmt", "align": "right"},
+                        ]
+                        p_rows = []
+                        for r in valid_rows:
+                            p_rows.append({
+                                "row_no": r.get("row_no", ""),
+                                "account_code": r.get("account_code", ""),
+                                "account_name": r.get("account_name", ""),
+                                "category": r.get("category", ""),
+                                "direction": r.get("direction", ""),
+                                "debit_fmt": f"¥{float(r.get('debit') or 0.0):,.2f}",
+                                "credit_fmt": f"¥{float(r.get('credit') or 0.0):,.2f}",
+                            })
+                        with ui.element("div").classes("w-full overflow-x-auto"):
+                            ui.table(
+                                columns=p_cols,
+                                rows=p_rows,
+                                row_key="account_code",
+                                pagination={"rowsPerPage": 8},
+                            ).props("dense flat bordered").classes("w-full text-xs")
+
+            async def _on_upload_preview(upload_event):
+                """异步读取上传的期初余额表并调用后端试算平衡预览接口。"""
+                try:
+                    if hasattr(upload_event, "file") and upload_event.file is not None:
+                        raw_bytes = await upload_event.file.read()
+                        orig_name = getattr(upload_event.file, "name", "") or "opening_balances.xlsx"
+                    else:
+                        raw_bytes = upload_event.content.read()
+                        orig_name = getattr(upload_event, "name", "") or "opening_balances.xlsx"
+                    ext = os.path.splitext(orig_name)[1].lower()
+                    if ext not in (".xlsx", ".xls", ".csv"):
+                        show_toast("仅支持 .xlsx、.xls 或 .csv 期初余额文件", "warning")
+                        return
+                    prev = AccountService.preview_opening_balances_excel(
+                        int(ledger_id),
+                        raw_bytes,
+                        filename=orig_name,
+                    )
+                    imp_state["preview"] = prev
+                    _render_preview()
+                    if prev.get("balanced") and int(prev.get("valid_count") or 0) > 0:
+                        show_toast(f"试算平衡通过：解析 {prev.get('valid_count')} 个科目，可点击确认写入", "success")
+                    elif int(prev.get("valid_count") or 0) > 0:
+                        show_toast(f"借贷不平，差额 ¥{abs(float(prev.get('diff') or 0.0)):,.2f}，请调整后再导入", "warning")
+                    else:
+                        show_toast("未解析到有效的期初余额行，请检查模板格式", "warning")
+                except Exception as exc:
+                    show_toast(friendly_error(exc, "解析期初余额文件"), "error")
+
+            ui.upload(
+                on_upload=_on_upload_preview,
+                auto_upload=True,
+                label="点击或拖拽上传期初余额文件 (.xlsx / .xls / .csv)",
+                max_file_size=10 * 1024 * 1024,
+            ).props("accept=.xlsx,.xls,.csv").classes("w-full")
+
+        # 第三段：确认提交操作区
+        with ui.card_section().classes("pt-2 border-t border-grey-2"):
+            def _do_commit_opening_balances():
+                """校验借贷平衡状态并以防连点锁批量写入期初余额。"""
+                if imp_state["busy"]:
+                    return
+                prev = imp_state["preview"]
+                if not prev or not prev.get("valid_rows"):
+                    show_toast("请先上传并校验期初余额文件", "warning")
+                    return
+                if not prev.get("balanced"):
+                    show_toast("当前期初余额借贷不平，禁止批量写入", "warning")
+                    return
+                try:
+                    _y = int(imp_year.value) if imp_year.value is not None else int(default_year)
+                    _m = int(imp_month.value) if imp_month.value is not None else int(default_month)
+                except (TypeError, ValueError):
+                    show_toast("请输入有效的会计年份与月份", "warning")
+                    return
+                if not (2000 <= _y <= 2099) or not (1 <= _m <= 12):
+                    show_toast("年份须在 2000–2099，月份须在 1–12", "warning")
+                    return
+
+                imp_state["busy"] = True
+                confirm_btn.disable()
+                confirm_btn.props("loading")
+                ok = False
+                try:
+                    res = AccountService.batch_import_opening_balances(
+                        int(ledger_id),
+                        _y,
+                        _m,
+                        prev["valid_rows"],
+                        actor=actor,
+                        allow_unbalanced=False,
+                    )
+                    state._dashboard_cache = None
+                    cnt = int(res.get("imported_count") or 0)
+                    td = float(res.get("total_debit") or 0.0)
+                    show_toast(
+                        f"已成功写入 {_y}年{_m}月 共 {cnt} 条期初余额（借贷平衡 ¥{td:,.2f}）",
+                        "success",
+                        duration=5000,
+                    )
+                    ok = True
+                    dlg.close()
+                    refresh_main()
+                except Exception as exc:
+                    show_toast(friendly_error(exc, "批量写入期初余额"), "error")
+                finally:
+                    if not ok:
+                        imp_state["busy"] = False
+                        if not getattr(confirm_btn, "is_deleted", False):
+                            confirm_btn.props(remove="loading")
+                            if imp_state["preview"] and imp_state["preview"].get("balanced"):
+                                confirm_btn.enable()
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("取消", on_click=dlg.close).props("flat no-caps")
+                confirm_btn = ui.button(
+                    "确认批量写入期初余额",
+                    icon="check_circle",
+                    color="positive",
+                    on_click=_do_commit_opening_balances,
+                ).props("unelevated no-caps")
+
+        _render_preview()
+    dlg.open()
+
+
+def _render_admin_hot_backup_card(actor: dict):
+    """渲染平台超级管理员专属数据库一键在线热备与 .db.gz 下载卡片（非 admin 严格不可见）。"""
+    if not _is_global_admin(actor):
+        return
+
+    with ui.card().classes("w-full mt-3"):
+        with ui.card_section().classes("py-2 px-3 border-b border-grey-1"):
+            with ui.row().classes("items-center justify-between flex-wrap gap-2"):
+                with ui.row().classes("items-center gap-1.5"):
+                    ui.icon("backup", size="18px", color="primary")
+                    ui.label("平台数据库一键热备下载").classes("text-sm font-semibold")
+                ui.badge("仅平台管理员可见", color="primary").props("outline")
+        with ui.card_section().classes("py-2.5 px-3"):
+            ui.label(
+                "执行 SQLite 在线一致性热备并采用 gzip 压缩打包为 .db.gz，无需停机、不阻塞线上业务，便于异地归档与灾备迁移。"
+            ).classes("text-xs mb-2.5").style("color:var(--c-text-secondary)")
+
+            bk_busy = {"active": False}
+
+            def _do_hot_backup():
+                """校验管理员权限并以防连点锁执行数据库在线热备下载。"""
+                if bk_busy["active"]:
+                    return
+                cur_actor = _current_actor()
+                if not _is_global_admin(cur_actor):
+                    show_toast("仅平台超级管理员可执行数据库热备下载", "error")
+                    return
+                bk_busy["active"] = True
+                bk_btn.disable()
+                bk_btn.props("loading")
+                try:
+                    from app.services.backup import create_hot_backup_gz_bytes
+                    filename, gz_bytes = create_hot_backup_gz_bytes(cur_actor)
+                    export_dir = _get_settings_export_dir()
+                    safe_name = os.path.basename(filename or "nivo_hot_backup.db.gz")
+                    out_path = os.path.join(export_dir, safe_name)
+                    with open(out_path, "wb") as fp:
+                        fp.write(gz_bytes)
+                    ui.download(out_path, filename=safe_name)
+                    size_kb = max(1, len(gz_bytes) // 1024)
+                    show_toast(f"热备完成（{safe_name}，约 {size_kb} KB），正在下载", "success", duration=5000)
+                except Exception as exc:
+                    show_toast(friendly_error(exc, "一键热备并下载数据库"), "error")
+                finally:
+                    bk_busy["active"] = False
+                    if not getattr(bk_btn, "is_deleted", False):
+                        bk_btn.props(remove="loading")
+                        bk_btn.enable()
+
+            bk_btn = ui.button(
+                "一键热备并下载 .db.gz",
+                icon="cloud_download",
+                color="primary",
+                on_click=_do_hot_backup,
+            ).props("dense unelevated no-caps")

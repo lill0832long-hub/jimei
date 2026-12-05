@@ -544,23 +544,27 @@ body.ios-keyboard-open .bottom-nav {
     body .ai-input-bar .q-btn,
     body .ai-kb-drawer .q-btn,
     body .ai-quick-cmd,
-    body .ocr-dialog-card > .ocr-dialog-footer .q-btn {
+    body .ocr-dialog-card > .ocr-dialog-footer .q-btn,
+    body .shell-pwd-dialog-footer .q-btn {
         min-height: var(--touch-target-min);
         touch-action: manipulation;
         -webkit-tap-highlight-color: transparent;
     }
-    body .q-card.ocr-dialog-card {
+    body .q-card.ocr-dialog-card,
+    body .q-card.shell-pwd-dialog-card {
         max-width: 96vw;
         max-height: 90vh;
         max-height: 90dvh;
         box-sizing: border-box;
     }
     body .ocr-dialog-card > .ocr-dialog-body,
+    body .shell-pwd-dialog-body,
     body .ai-kb-drawer {
         overscroll-behavior: contain;
         overscroll-behavior-x: contain;
     }
-    body .ocr-dialog-card > .ocr-dialog-footer {
+    body .ocr-dialog-card > .ocr-dialog-footer,
+    body .shell-pwd-dialog-footer {
         padding-bottom: calc(10px + env(safe-area-inset-bottom));
     }
 }
@@ -828,7 +832,8 @@ body.ios-keyboard-open .bottom-nav {
         width: 100%;
         max-width: 100%;
     }
-    body .q-card.ocr-dialog-card {
+    body .q-card.ocr-dialog-card,
+    body .q-card.shell-pwd-dialog-card {
         width: 96vw;
         max-width: 96vw;
         max-height: 88vh;
@@ -836,7 +841,10 @@ body.ios-keyboard-open .bottom-nav {
     }
     body .ocr-dialog-card > .ocr-dialog-header,
     body .ocr-dialog-card > .ocr-dialog-body,
-    body .ocr-dialog-card > .ocr-dialog-footer {
+    body .ocr-dialog-card > .ocr-dialog-footer,
+    body .shell-pwd-dialog-header,
+    body .shell-pwd-dialog-body,
+    body .shell-pwd-dialog-footer {
         padding-left: 12px;
         padding-right: 12px;
     }

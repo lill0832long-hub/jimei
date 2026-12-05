@@ -650,13 +650,113 @@ class VoucherService:
 
     # ── 辅助方法 ──
     @staticmethod
-    def import_from_excel(ledger_id, file_path):
-        """Excel导入 — 涉及文件解析和批量凭证创建，完成后精准失效该账套缓存。"""
-        from database.voucher import import_vouchers_from_excel
+    def import_from_excel(ledger_id, file_path, *, actor=None):
+        """Excel 批量导入凭证：校验账套权限与到期只读保护，统一走 `VoucherService.create` 强执行已结账期硬锁、发号与缓存失效。"""
+        import openpyxl
+
+        lid = int(ledger_id)
+        if actor is not None:
+            from app.services.auth_service import AuthService
+            from app.services.entitlement_service import EntitlementService
+
+            if not AuthService.can_access_ledger(actor, lid):
+                raise PermissionError("无权向未授权的企业账套批量导入凭证")
+            EntitlementService.assert_write_allowed(actor, ledger_id=lid, action_label="批量导入记账凭证")
+            if not (
+                AuthService.check_permission(actor, "import_data", ledger_id=lid)
+                or AuthService.check_permission(actor, "create_voucher", ledger_id=lid)
+            ):
+                raise PermissionError("当前角色无权批量导入记账凭证")
+
+        actor_uid = int(actor["id"]) if isinstance(actor, dict) and actor.get("id") not in (None, "") else None
+        result = {"total": 0, "imported": 0, "errors": [], "voucher_nos": []}
+        current_voucher = None
+
+        def _flush_voucher():
+            """校验单张聚合凭证并通过 `VoucherService.create` 落库（强制结账锁、发号与审计归属）。"""
+            nonlocal current_voucher
+            if not current_voucher:
+                return
+            v_date = current_voucher["date"]
+            v_desc = current_voucher["desc"]
+            entries = current_voucher["entries"]
+            if not entries:
+                result["errors"].append(f"凭证 {v_date} {v_desc} 无分录")
+                return
+            total_dr = sum(e["debit"] for e in entries)
+            total_cr = sum(e["credit"] for e in entries)
+            if abs(total_dr - total_cr) > 0.01:
+                result["errors"].append(
+                    f"凭证 {v_date} {v_desc} 借贷不平(借{total_dr:.2f} 贷{total_cr:.2f})"
+                )
+                return
+            try:
+                created = VoucherService.create(
+                    lid,
+                    v_date,
+                    v_desc,
+                    entries,
+                    status="draft",
+                    user_id=actor_uid,
+                    actor=actor,
+                )
+                vno = getattr(created, "voucher_no", str(created))
+                result["imported"] += 1
+                result["voucher_nos"].append(vno)
+            except (ValueError, PermissionError) as exc:
+                result["errors"].append(f"凭证 {v_date} {v_desc}: {exc}")
+
+        wb = openpyxl.load_workbook(file_path, data_only=True)
         try:
-            return import_vouchers_from_excel(ledger_id, file_path)
+            ws = wb.active
+            rows = list(ws.iter_rows(min_row=2, values_only=True))
+            for row_idx, row in enumerate(rows, start=2):
+                if not row or all(v is None for v in row):
+                    continue
+                result["total"] += 1
+                padded = list(row) + [None] * max(0, 6 - len(row))
+                date_val, desc_raw, code_raw, name_raw, debit_raw, credit_raw = padded[:6]
+
+                if isinstance(date_val, datetime):
+                    date_str = date_val.strftime("%Y-%m-%d")
+                elif date_val is None:
+                    date_str = ""
+                else:
+                    date_str = str(date_val).strip()
+
+                desc = str(desc_raw).strip() if desc_raw is not None else ""
+                code = str(code_raw).strip() if code_raw is not None else ""
+                if code.endswith(".0") and code[:-2].isdigit():
+                    code = code[:-2]
+                name = str(name_raw).strip() if name_raw is not None else ""
+                try:
+                    debit = float(debit_raw or 0)
+                    credit = float(credit_raw or 0)
+                except (TypeError, ValueError):
+                    result["errors"].append(f"第 {row_idx} 行金额格式无效（借={debit_raw!r}, 贷={credit_raw!r}）")
+                    continue
+
+                if current_voucher is None or date_str != current_voucher["date"] or desc != current_voucher["desc"]:
+                    _flush_voucher()
+                    current_voucher = {"date": date_str, "desc": desc, "entries": []}
+
+                if code:
+                    current_voucher["entries"].append({
+                        "account_code": code,
+                        "account_name": name,
+                        "debit": debit,
+                        "credit": credit,
+                        "summary": "",
+                    })
+
+            _flush_voucher()
         finally:
-            invalidate_ledger_cache(ledger_id)
+            try:
+                wb.close()
+            except Exception:
+                pass
+            invalidate_ledger_cache(lid)
+        return result
 
     @staticmethod
     def generate_from_text(ledger_id, text):

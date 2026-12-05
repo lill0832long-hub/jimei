@@ -1,5 +1,6 @@
-"""用户注册编排服务 — SaaS 企业多租户注册 + 客户门户限时邀请码注册 + 自主申请待审绑定"""
+"""用户注册编排服务 — SaaS 企业多租户注册 + 客户门户限时邀请码注册 + 自主申请待审绑定 + 短信找回密码"""
 from datetime import date, datetime, timedelta
+import os
 import re
 import secrets
 from typing import Optional
@@ -33,6 +34,7 @@ from app.services.sms_service import (
 )
 
 USERNAME_REGEX = re.compile(r"^[A-Za-z0-9_.\-]{3,40}$")
+CLOSED_PUBLIC_REGISTER_MESSAGE = "当前处于定向内测阶段，暂未开放公开自助注册，请联系管理员开通账号"
 
 
 def _now_str() -> str:
@@ -76,7 +78,122 @@ async def _ensure_username_available(username: str) -> None:
 # ── 1. SaaS 企业多租户公开注册 ──
 
 class RegistrationService:
-    """统一用户注册与审批服务（覆盖 SaaS 企业开账套 + 门户邀请码 + 门户待审申请）"""
+    """统一用户注册、公网注册开关、ICP 备案与短信找回密码服务（覆盖 SaaS 企业开账套 + 门户邀请码 + 门户待审申请）"""
+
+    @staticmethod
+    def get_public_register_mode() -> str:
+        """读取当前公网企业自助注册模式（返回 `'open'` 或 `'closed'`）。
+
+        优先级：
+        1. 显式配置 `NIVO_PUBLIC_REGISTER_MODE`（`closed`/`false`/`0`/`off` 返回 `closed`，其余 `open`）；
+        2. 兼容既有 `NIVO_ALLOW_PUBLIC_SAAS_REGISTER`；
+        3. 均未配置时，生产环境默认 `closed` 最小暴露，非生产默认 `open` 100% 兼容历史测试。
+        """
+        raw_mode = (os.getenv("NIVO_PUBLIC_REGISTER_MODE") or "").strip().lower()
+        if raw_mode:
+            return "closed" if raw_mode in ("closed", "close", "off", "false", "0", "disabled", "no") else "open"
+        raw_legacy = (os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER") or "").strip().lower()
+        if raw_legacy:
+            return "open" if raw_legacy in ("1", "true", "yes", "open", "on") else "closed"
+        from app.security import is_production_env
+        return "closed" if is_production_env() else "open"
+
+    @staticmethod
+    def is_public_register_enabled() -> bool:
+        """判断当前实例是否开放公网企业自助注册。"""
+        return RegistrationService.get_public_register_mode() == "open"
+
+    @staticmethod
+    def get_icp_footer_info() -> dict:
+        """读取公网合规页脚 ICP 备案号与公安联网备案号配置（未配置时自动留空零占位）。"""
+        icp = (os.getenv("NIVO_ICP_RECORD") or "").strip()
+        psb = (os.getenv("NIVO_PSB_RECORD") or "").strip()
+        return {
+            "icp_record": icp,
+            "psb_record": psb,
+            "icp_url": "https://beian.miit.gov.cn/" if icp else "",
+            "has_record": bool(icp or psb),
+        }
+
+    @staticmethod
+    def reset_password_by_sms(
+        phone: str,
+        sms_code: str,
+        new_password: str,
+        username: str = "",
+    ) -> dict:
+        """通过绑定手机号的短信验证码自助重置密码（即使关闭公开注册仍可用，重置后原子递增 `token_version` 作废旧设备）。"""
+        clean_phone = validate_phone(phone)
+        clean_pwd = validate_password_strength(new_password)
+        clean_uname = str(username or "").strip()
+
+        # 非消费预检：密码校验与错误验证码计数先持久化，若多账号未消歧不提前耗尽验证码
+        SmsService.verify_code(clean_phone, "reset_password", sms_code, consume=False)
+        pwd_hash = AuthService.hash_password(clean_pwd)
+
+        async def _commit_reset():
+            """单写事务原子定位活跃内部账号、消费短信验证码、写入 bcrypt 哈希并递增 `token_version`。"""
+            async with get_write_db() as session:
+                stmt = select(User).where(
+                    and_(
+                        User.phone == clean_phone,
+                        User.is_active == 1,
+                        User.role != ROLE_CLIENT_PORTAL,
+                    )
+                )
+                if clean_uname:
+                    stmt = stmt.where(User.username == clean_uname)
+                matched = list((await session.execute(stmt.order_by(User.id.asc()))).scalars().all())
+                if not matched:
+                    if clean_uname:
+                        raise FileNotFoundError("未找到与该手机号及登录账号匹配的活跃内部账号")
+                    raise FileNotFoundError("该手机号未绑定任何活跃内部账号")
+                if len(matched) > 1:
+                    raise ValueError("该手机号绑定了多个账号，请同时输入登录账号以确认需要重置的账号")
+
+                target = matched[0]
+                await consume_sms_code_in_session(session, clean_phone, "reset_password", sms_code)
+                target.password_hash = pwd_hash
+                new_tv = int(getattr(target, "token_version", None) or 1) + 1
+                target.token_version = new_tv
+                await session.flush()
+                return {
+                    "user_id": int(target.id),
+                    "username": str(target.username),
+                    "ledger_id": target.ledger_id,
+                    "token_version": new_tv,
+                }
+
+        updated = run_async(_commit_reset())
+        invalidate_all_cache()
+        from app.security import invalidate_user_auth_cache
+        invalidate_user_auth_cache(updated["user_id"])
+
+        audit_lid = updated.get("ledger_id")
+        if not audit_lid:
+            auth_lids = AuthService.get_authorized_ledger_ids({"id": updated["user_id"], "role": "viewer"})
+            audit_lid = auth_lids[0] if auth_lids else None
+        if audit_lid:
+            try:
+                AuthService.log_audit(
+                    int(audit_lid),
+                    action="reset_password_by_sms",
+                    module="auth",
+                    detail=f"用户 {updated['username']} 通过绑定手机号短信验证码自助重置密码并作废历史令牌",
+                    user_id=updated["user_id"],
+                    operator_name=updated["username"],
+                    target_table="users",
+                    target_id=updated["user_id"],
+                )
+            except Exception:
+                pass
+
+        return {
+            "user_id": updated["user_id"],
+            "username": updated["username"],
+            "token_version": updated["token_version"],
+            "message": "密码已重置成功，旧设备登录态已即时失效，请使用新密码登录",
+        }
 
     @staticmethod
     def register_saas_enterprise(
@@ -92,6 +209,9 @@ class RegistrationService:
         ledgers: Optional[list[dict]] = None,
     ) -> dict:
         """核验短信验证码后完成 SaaS 企业自助注册（支持单一/多账套原子建账与白名单角色选择，严禁自注册提权 admin）。"""
+        if not RegistrationService.is_public_register_enabled():
+            raise PermissionError(CLOSED_PUBLIC_REGISTER_MESSAGE)
+
         mode = str(account_mode or "single").strip().lower()
         if mode not in ("single", "multi"):
             raise ValueError("账套模式仅支持 single（单一账套）或 multi（多账套）")

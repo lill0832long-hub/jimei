@@ -327,3 +327,417 @@ class AccountService:
         return run_async(_aux_repo.multi_aux_search(
             ledger_id, kwargs.get("aux_filters"), year=kwargs.get("year"), month=kwargs.get("month")
         ))
+
+    # ── 期初余额 Excel 批量导入与自动借贷试算 ──
+
+    @staticmethod
+    def _natural_direction(category: str) -> str:
+        """按会计科目大类返回标准余额方向（资产/费用/成本为借，负债/权益/收入为贷）。"""
+        return "借" if str(category or "").strip() in ("资产", "费用", "成本") else "贷"
+
+    @staticmethod
+    def _excel_safe_text(val) -> str:
+        """清洗写入 Excel 单元格的文本并阻断公式注入（=, +, -, @ 开头自动加单引号转义）。"""
+        txt = str(val or "")
+        if txt and txt[0] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + txt
+        return txt
+
+    @staticmethod
+    def generate_opening_balance_template_bytes(ledger_id: int) -> bytes:
+        """预填充当前账套全量启用科目表生成 `.xlsx` 期初余额导入模板并返回纯内存字节流。"""
+        import io
+        import openpyxl
+        from openpyxl.styles import Alignment, Font, PatternFill
+
+        lid = int(ledger_id)
+        accounts = sorted(
+            AccountService.get_all(lid, active_only=True) or [],
+            key=lambda a: str(a.get("code") or ""),
+        )
+        wb = openpyxl.Workbook()
+        try:
+            ws = wb.active
+            ws.title = "期初余额导入模板"
+            headers = ["科目编码", "科目名称", "科目类别", "余额方向", "期初余额(元)"]
+            ws.append(headers)
+
+            header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+            header_font = Font(color="FFFFFF", bold=True, size=11)
+            for col_idx in range(1, len(headers) + 1):
+                cell = ws.cell(row=1, column=col_idx)
+                cell.fill = header_fill
+                cell.font = header_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[1].height = 24
+            ws.freeze_panes = "A2"
+
+            for acc in accounts:
+                code = str(acc.get("code") or "").strip()
+                name = str(acc.get("name") or "").strip()
+                cat = str(acc.get("category") or "").strip()
+                direction = AccountService._natural_direction(cat)
+                ws.append([
+                    AccountService._excel_safe_text(code),
+                    AccountService._excel_safe_text(name),
+                    AccountService._excel_safe_text(cat),
+                    direction,
+                    None,
+                ])
+                row_num = ws.max_row
+                ws.cell(row=row_num, column=1).number_format = "@"
+                ws.cell(row=row_num, column=4).alignment = Alignment(horizontal="center")
+                ws.cell(row=row_num, column=5).number_format = "#,##0.00"
+
+            widths = {"A": 14, "B": 28, "C": 12, "D": 12, "E": 18}
+            for col_letter, width in widths.items():
+                ws.column_dimensions[col_letter].width = width
+
+            guide = wb.create_sheet(title="填写说明")
+            guide.append(["期初余额批量导入填写说明"])
+            guide.append(["1. 请在「期初余额导入模板」工作表的 E 列（期初余额(元)）填写各科目期初余额，未涉及的科目留空或填 0 即可自动忽略。"])
+            guide.append(["2. 资产/费用/成本类科目默认余额方向为「借」，负债/权益/收入类默认余额方向为「贷」。"])
+            guide.append(["3. 备抵科目（如 1602 累计折旧、1702 累计摊销）可将余额方向改为「贷」填正数，或保持「借」填负数，系统自动折算试算借贷平衡。"])
+            guide.append(["4. 上传后系统将自动执行借贷平衡试算，借方合计须等于贷方合计方可正式写入期初余额。"])
+            guide.column_dimensions["A"].width = 92
+
+            buf = io.BytesIO()
+            wb.save(buf)
+            return buf.getvalue()
+        finally:
+            try:
+                wb.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _parse_opening_raw_rows(raw_bytes: bytes, filename: str) -> list[tuple[int, list]]:
+        """将上传的 `.xlsx` 或 `.csv` 原始字节解析为 `(行号, 列值列表)` 序列。"""
+        import csv
+        import io
+        from app.services.storage_service import MAX_FILE_BYTES
+
+        if not raw_bytes:
+            raise ValueError("上传文件内容为空")
+        if len(raw_bytes) > MAX_FILE_BYTES:
+            raise ValueError(f"上传文件超出 {MAX_FILE_BYTES // (1024 * 1024)}MB 大小上限")
+
+        fname = str(filename or "").strip().lower()
+        is_csv = fname.endswith(".csv")
+        if not is_csv and not fname.endswith(".xlsx"):
+            # 允许魔数判断：ZIP 头 PK\x03\x04 视为 xlsx，否则按 CSV 尝试
+            if raw_bytes[:4] != b"PK\x03\x04":
+                is_csv = True
+
+        if is_csv:
+            text_data = None
+            for enc in ("utf-8-sig", "utf-8", "gb18030"):
+                try:
+                    text_data = raw_bytes.decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if text_data is None:
+                raise ValueError("CSV 文件编码无法识别，请另存为 UTF-8 或 Excel (.xlsx) 格式")
+            reader = csv.reader(io.StringIO(text_data))
+            return [(idx, list(row)) for idx, row in enumerate(reader, start=1)]
+
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
+        try:
+            ws = wb.active
+            return [(idx, list(row)) for idx, row in enumerate(ws.iter_rows(values_only=True), start=1)]
+        finally:
+            try:
+                wb.close()
+            except Exception:
+                pass
+
+    @staticmethod
+    def preview_opening_balances_excel(
+        ledger_id: int,
+        raw_bytes: bytes,
+        filename: str = "opening_balances.xlsx",
+    ) -> dict:
+        """解析 `.xlsx`/`.csv` 期初余额表，逐行校验科目编码并精确汇总借贷试算平衡预览结果。"""
+        import math
+
+        lid = int(ledger_id)
+        all_rows = AccountService._parse_opening_raw_rows(raw_bytes, filename)
+        if not all_rows:
+            raise ValueError("文件内未检测到任何数据行")
+
+        # 定位表头行并识别列映射（支持中英文列名与标准 5 列模板）
+        header_row_idx = 0
+        col_code, col_dir, col_bal = 0, 3, 4
+        for pos, (_, cells) in enumerate(all_rows[:5]):
+            norm_cells = [str(c or "").strip().lower() for c in cells]
+            if any(h in ("科目编码", "科目代码", "account_code", "code") for h in norm_cells):
+                header_row_idx = pos
+                for ci, h in enumerate(norm_cells):
+                    if h in ("科目编码", "科目代码", "account_code", "code"):
+                        col_code = ci
+                    elif h in ("余额方向", "方向", "direction", "借贷方向"):
+                        col_dir = ci
+                    elif any(k in h for k in ("期初余额", "期初", "余额", "balance", "amount")):
+                        if h not in ("余额方向",):
+                            col_bal = ci
+                break
+        else:
+            # 无表头匹配时默认第一行为表头，3 列文件自动将第 3 列视为余额列
+            first_len = len(all_rows[0][1])
+            if first_len == 3:
+                col_code, col_dir, col_bal = 0, -1, 2
+            elif first_len == 2:
+                col_code, col_dir, col_bal = 0, -1, 1
+
+        acct_map = {
+            str(a.get("code") or "").strip(): a
+            for a in (AccountService.get_all(lid, active_only=True) or [])
+            if str(a.get("code") or "").strip()
+        }
+
+        valid_rows: list[dict] = []
+        errors: list[str] = []
+        seen_codes: set[str] = set()
+        total_dr_cents = 0
+        total_cr_cents = 0
+        scanned_rows = 0
+
+        for row_no, cells in all_rows[header_row_idx + 1:]:
+            if not cells or all(c is None or str(c).strip() == "" for c in cells):
+                continue
+            scanned_rows += 1
+
+            raw_code = cells[col_code] if col_code < len(cells) else None
+            raw_dir = cells[col_dir] if (0 <= col_dir < len(cells)) else None
+            raw_bal = cells[col_bal] if col_bal < len(cells) else None
+
+            code = str(raw_code or "").strip().lstrip("'")
+            if code.endswith(".0") and code[:-2].isdigit():
+                code = code[:-2]
+
+            bal_str = str(raw_bal if raw_bal is not None else "").strip()
+            if bal_str == "":
+                continue
+            bal_clean = bal_str.replace(",", "").replace("¥", "").replace("￥", "").replace(" ", "")
+            try:
+                bal_val = float(bal_clean)
+            except (TypeError, ValueError):
+                errors.append(f"第 {row_no} 行（科目 {code or '空'}）：期初余额 '{bal_str}' 不是有效数字")
+                continue
+            if not math.isfinite(bal_val) or abs(bal_val) > 1e12:
+                errors.append(f"第 {row_no} 行（科目 {code or '空'}）：期初余额超出允许范围")
+                continue
+
+            val_cents = int(round(bal_val * 100))
+            if val_cents == 0:
+                continue
+
+            if not code:
+                errors.append(f"第 {row_no} 行：缺少科目编码")
+                continue
+            acct = acct_map.get(code)
+            if acct is None:
+                errors.append(f"第 {row_no} 行：科目编码 '{code}' 不存在于当前账套科目表")
+                continue
+            if code in seen_codes:
+                errors.append(f"第 {row_no} 行：科目编码 '{code}' 重复填写")
+                continue
+            seen_codes.add(code)
+
+            natural_dir = AccountService._natural_direction(acct.get("category", ""))
+            dir_raw_s = str(raw_dir or "").strip().lower()
+            if dir_raw_s in ("",):
+                chosen_dir = natural_dir
+            elif dir_raw_s in ("借", "借方", "debit", "dr"):
+                chosen_dir = "借"
+            elif dir_raw_s in ("贷", "贷方", "credit", "cr"):
+                chosen_dir = "贷"
+            else:
+                errors.append(f"第 {row_no} 行（科目 {code}）：余额方向 '{raw_dir}' 无效，仅支持「借」或「贷」")
+                continue
+
+            # 按报表引擎口径折算带方向存储余额（与自然方向一致为同号，相反取负）
+            stored_cents = val_cents if chosen_dir == natural_dir else -val_cents
+            if natural_dir == "借":
+                dr_cents = stored_cents if stored_cents >= 0 else 0
+                cr_cents = -stored_cents if stored_cents < 0 else 0
+            else:
+                cr_cents = stored_cents if stored_cents >= 0 else 0
+                dr_cents = -stored_cents if stored_cents < 0 else 0
+
+            total_dr_cents += dr_cents
+            total_cr_cents += cr_cents
+            valid_rows.append({
+                "row_no": row_no,
+                "account_code": code,
+                "account_name": str(acct.get("name") or ""),
+                "category": str(acct.get("category") or ""),
+                "direction": "借" if dr_cents > 0 else "贷",
+                "balance": round(stored_cents / 100.0, 2),
+                "debit": round(dr_cents / 100.0, 2),
+                "credit": round(cr_cents / 100.0, 2),
+            })
+
+        diff_cents = total_dr_cents - total_cr_cents
+        balanced = bool(len(valid_rows) > 0 and len(errors) == 0 and diff_cents == 0)
+        return {
+            "filename": str(filename or ""),
+            "total_rows": scanned_rows,
+            "valid_count": len(valid_rows),
+            "error_count": len(errors),
+            "total_debit": round(total_dr_cents / 100.0, 2),
+            "total_credit": round(total_cr_cents / 100.0, 2),
+            "diff": round(diff_cents / 100.0, 2),
+            "balanced": balanced,
+            "valid_rows": valid_rows,
+            "errors": errors,
+        }
+
+    @staticmethod
+    def batch_import_opening_balances(
+        ledger_id: int,
+        year: int,
+        month: int,
+        rows: list[dict],
+        *,
+        actor=None,
+        allow_unbalanced: bool = False,
+    ) -> dict:
+        """原子批量写入期初余额：强制权限/到期只读校验与借贷平衡试算（不平默认拦截），单一 `get_write_db()` 事务落盘并写审计日志。"""
+        import math
+        from sqlalchemy import and_, select
+        from app.models.base import get_write_db
+        from app.models.opening_balance import OpeningBalance
+
+        lid = int(ledger_id)
+        y = int(year)
+        m = int(month)
+        if y < 2000 or y > 2100 or m < 1 or m > 12:
+            raise ValueError(f"无效的会计期间：{year}-{month}")
+
+        if actor is not None:
+            from app.services.auth_service import AuthService
+            from app.services.entitlement_service import EntitlementService
+
+            if not AuthService.can_access_ledger(actor, lid):
+                raise PermissionError("无权操作未授权的企业账套期初余额")
+            EntitlementService.assert_write_allowed(actor, ledger_id=lid, action_label="批量导入期初余额")
+            if not AuthService.check_permission(actor, "manage_accounts", ledger_id=lid):
+                raise PermissionError("当前角色无权批量导入期初余额，仅管理员、企业主或财务主管可执行此操作")
+
+        if not rows or not isinstance(rows, list):
+            raise ValueError("期初余额导入列表不能为空，请先上传并核对至少一条有效科目数据")
+
+        acct_map = {
+            str(a.get("code") or "").strip(): a
+            for a in (AccountService.get_all(lid, active_only=True) or [])
+            if str(a.get("code") or "").strip()
+        }
+
+        clean_items: list[tuple[str, float]] = []
+        seen: set[str] = set()
+        total_dr_cents = 0
+        total_cr_cents = 0
+
+        for idx, item in enumerate(rows, start=1):
+            if not isinstance(item, dict):
+                raise ValueError(f"第 {idx} 条期初数据格式无效")
+            code = str(item.get("account_code") or item.get("code") or "").strip()
+            if not code or code not in acct_map:
+                raise ValueError(f"第 {idx} 条科目编码 '{code}' 不存在于当前账套科目表")
+            if code in seen:
+                raise ValueError(f"科目编码 '{code}' 在本次批量导入中重复出现")
+            seen.add(code)
+
+            try:
+                bal_val = float(item.get("balance", 0))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"科目 '{code}' 期初余额格式无效") from exc
+            if not math.isfinite(bal_val) or abs(bal_val) > 1e12:
+                raise ValueError(f"科目 '{code}' 期初余额超出允许范围")
+
+            stored_cents = int(round(bal_val * 100))
+            natural_dir = AccountService._natural_direction(acct_map[code].get("category", ""))
+            if natural_dir == "借":
+                dr_cents = stored_cents if stored_cents >= 0 else 0
+                cr_cents = -stored_cents if stored_cents < 0 else 0
+            else:
+                cr_cents = stored_cents if stored_cents >= 0 else 0
+                dr_cents = -stored_cents if stored_cents < 0 else 0
+
+            total_dr_cents += dr_cents
+            total_cr_cents += cr_cents
+            clean_items.append((code, round(stored_cents / 100.0, 2)))
+
+        diff_cents = total_dr_cents - total_cr_cents
+        if not allow_unbalanced and diff_cents != 0:
+            raise ValueError(
+                f"期初余额借贷不平衡：借方合计 ¥{total_dr_cents / 100.0:,.2f}，"
+                f"贷方合计 ¥{total_cr_cents / 100.0:,.2f}，"
+                f"差额 ¥{abs(diff_cents) / 100.0:,.2f}，请核对平账后再导入"
+            )
+
+        async def _commit_batch():
+            """在单一写事务内原子批量 Upsert 当前期间全部期初余额记录。"""
+            async with get_write_db() as session:
+                codes = [c for c, _ in clean_items]
+                existing_rows = (
+                    await session.execute(
+                        select(OpeningBalance).where(
+                            and_(
+                                OpeningBalance.ledger_id == lid,
+                                OpeningBalance.year == y,
+                                OpeningBalance.month == m,
+                                OpeningBalance.account_code.in_(codes),
+                            )
+                        )
+                    )
+                ).scalars().all()
+                existing_map = {str(r.account_code): r for r in existing_rows}
+                for code, bal in clean_items:
+                    ob = existing_map.get(code)
+                    if ob is not None:
+                        ob.balance = bal
+                    else:
+                        session.add(
+                            OpeningBalance(
+                                ledger_id=lid,
+                                account_code=code,
+                                year=y,
+                                month=m,
+                                balance=bal,
+                            )
+                        )
+                await session.flush()
+
+        run_async_write(_commit_batch(), ledger_id=lid)
+
+        try:
+            from app.services.auth_service import AuthService
+            AuthService.log_audit(
+                lid,
+                action="batch_import_opening_balances",
+                module="settings",
+                detail=(
+                    f"批量导入 {y}年{m:02d}月 期初余额 {len(clean_items)} 个科目"
+                    f"（借方合计 ¥{total_dr_cents / 100.0:,.2f} / 贷方合计 ¥{total_cr_cents / 100.0:,.2f}）"
+                ),
+                user_id=actor.get("id") if isinstance(actor, dict) else None,
+                operator_name=actor.get("username") if isinstance(actor, dict) else None,
+                target_table="opening_balances",
+            )
+        except Exception:
+            pass
+
+        return {
+            "ledger_id": lid,
+            "year": y,
+            "month": m,
+            "imported_count": len(clean_items),
+            "total_debit": round(total_dr_cents / 100.0, 2),
+            "total_credit": round(total_cr_cents / 100.0, 2),
+            "diff": round(diff_cents / 100.0, 2),
+            "balanced": diff_cents == 0,
+        }

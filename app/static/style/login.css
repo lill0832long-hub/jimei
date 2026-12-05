@@ -675,3 +675,50 @@
     .login-options-row { margin-top: 10px; margin-bottom: 12px; }
     .login-footer { padding: 10px 24px 12px; }
 }
+
+/* 登录页忘记密码入口与弹窗触控样式（无强制覆盖） */
+.login-forgot-btn {
+    color: #C8102E;
+    font-weight: 600;
+    font-size: 12px;
+    padding: 4px 6px;
+    min-height: 36px;
+    -webkit-tap-highlight-color: transparent;
+}
+.login-forgot-btn:hover {
+    color: #9E0B24;
+}
+
+@media (max-width: 767px), (hover: none) and (pointer: coarse), (pointer: coarse) {
+    .auth-dialog-card input,
+    .auth-dialog-card select,
+    .auth-dialog-card textarea,
+    .auth-dialog-card .q-field__native {
+        font-size: 16px;
+    }
+}
+
+/* 登录页底部可选 ICP / 公安备案号合规页脚（未配置时不渲染） */
+.login-icp-footer {
+    position: relative;
+    z-index: 4;
+    margin-top: 14px;
+    padding: 4px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 14px;
+    font-size: 11.5px;
+    color: #64748B;
+    text-align: center;
+}
+.login-icp-link {
+    color: #64748B;
+    text-decoration: none;
+    transition: color 0.15s ease;
+}
+.login-icp-link:hover {
+    color: #1E293B;
+    text-decoration: underline;
+}

@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from typing import Optional
 
-from sqlalchemy import and_, delete, select, update
+from sqlalchemy import and_, delete, func, select, update
 
 from app.models.base import get_write_db
 from app.models.registration import SmsVerificationCode
@@ -28,11 +28,19 @@ from app.services._utils import run_async
 
 logger = logging.getLogger(__name__)
 
-VALID_SMS_PURPOSES = {"saas_register", "portal_invite", "portal_apply"}
+VALID_SMS_PURPOSES = {"saas_register", "register", "portal_invite", "portal_apply", "reset_password"}
 PHONE_REGEX = re.compile(r"^1[3-9]\d{9}$")
 SMS_TTL_SEC = int(os.getenv("NIVO_SMS_TTL_SEC", "300"))          # 5 分钟有效
 SMS_COOLDOWN_SEC = int(os.getenv("NIVO_SMS_COOLDOWN_SEC", "60")) # 60 秒发送间隔
 SMS_MAX_ATTEMPTS = 5
+
+
+def _normalize_sms_purpose(purpose: str) -> str:
+    """规范化短信验证码业务场景编码（将 `register` 别名统一映射为 `saas_register`）。"""
+    p = str(purpose or "").strip().lower()
+    if p not in VALID_SMS_PURPOSES:
+        raise ValueError(f"无效验证码场景：{purpose}")
+    return "saas_register" if p == "register" else p
 
 
 def validate_phone(phone: str) -> str:
@@ -342,6 +350,27 @@ async def _send_code_async(phone: str, purpose: str, client_ip: str, bypass_cool
         await session.execute(delete(SmsVerificationCode).where(SmsVerificationCode.expires_at < now - 3600))
 
         if not bypass_cooldown:
+            if purpose == "reset_password" and client_ip and client_ip != "local":
+                ip_window = max(60, int(os.getenv("NIVO_SMS_RESET_IP_WINDOW_SEC", "600")))
+                ip_limit = max(1, int(os.getenv("NIVO_SMS_RESET_IP_LIMIT", "15")))
+                min_exp = now - ip_window + SMS_TTL_SEC
+                recent_ip_cnt = int(
+                    (
+                        await session.execute(
+                            select(func.count(SmsVerificationCode.id)).where(
+                                and_(
+                                    SmsVerificationCode.purpose == "reset_password",
+                                    SmsVerificationCode.client_ip == client_ip,
+                                    SmsVerificationCode.expires_at >= min_exp,
+                                )
+                            )
+                        )
+                    ).scalar()
+                    or 0
+                )
+                if recent_ip_cnt >= ip_limit:
+                    raise PermissionError("当前网络请求找回密码验证码过于频繁，请稍后再试")
+
             latest = (
                 await session.execute(
                     select(SmsVerificationCode)
@@ -495,18 +524,14 @@ class SmsService:
 
     @staticmethod
     def send_code(phone: str, purpose: str, client_ip: str = "local", bypass_cooldown: bool = False) -> dict:
-        """发送注册或认证场景的 6 位短信验证码并执行同号冷却与防刷拦截。"""
+        """发送注册、门户或找回密码场景的 6 位短信验证码并执行同号冷却与 IP 防刷拦截。"""
         clean_phone = validate_phone(phone)
-        p = str(purpose or "").strip().lower()
-        if p not in VALID_SMS_PURPOSES:
-            raise ValueError(f"无效验证码场景：{purpose}")
+        p = _normalize_sms_purpose(purpose)
         return run_async(_send_code_async(clean_phone, p, client_ip, bypass_cooldown=bypass_cooldown))
 
     @staticmethod
     def verify_code(phone: str, purpose: str, code: str, consume: bool = True) -> bool:
         """核验用户提交的短信验证码是否有效并默认标记已消费防止重放。"""
         clean_phone = validate_phone(phone)
-        p = str(purpose or "").strip().lower()
-        if p not in VALID_SMS_PURPOSES:
-            raise ValueError(f"无效验证码场景：{purpose}")
+        p = _normalize_sms_purpose(purpose)
         return run_async(_verify_code_async(clean_phone, p, code, consume=consume))

@@ -511,16 +511,17 @@ def _sync_shell_after_nav(
 
 
 def _close_shell_dialogs():
-    """统一关闭并销毁壳层搜索弹窗与待办提醒弹窗，防止切页/切账套/登出后残留遮罩或旧数据。"""
+    """统一关闭并销毁壳层搜索弹窗、待办提醒弹窗与改密弹窗，防止切页/切账套/登出后残留遮罩或旧数据。"""
     _close_prev_search_dialog()
-    prev_notif = getattr(state, "_notif_dialog", None)
-    if prev_notif is not None:
-        try:
-            prev_notif.close()
-            prev_notif.delete()
-        except Exception:
-            pass
-        state._notif_dialog = None
+    for attr_name in ("_notif_dialog", "_pwd_dialog"):
+        prev_dlg = getattr(state, attr_name, None)
+        if prev_dlg is not None:
+            try:
+                prev_dlg.close()
+                prev_dlg.delete()
+            except Exception:
+                pass
+            setattr(state, attr_name, None)
 
 
 def _schedule_safe_nav(fn):
@@ -1481,6 +1482,7 @@ def refresh_role_badges(ledgers_count=None) -> None:
             "billing": can_access_page(user, "settings", subtab="billing", ledger_id=lid_cur),
             "audit_log": can_access_page(user, "audit_log", ledger_id=lid_cur),
             "notif": _user_has_any_notif_access(user, ledger_id=lid_cur),
+            "change_password": _can_change_own_password(user),
         }
         dead_m = []
         for mkey, mel in menu_items.items():
@@ -2024,6 +2026,328 @@ def _open_notification_center():
     dlg.open()
 
 
+def _can_change_own_password(user) -> bool:
+    """判断当前登录身份是否为可自助修改本人密码的内部工作台账号（覆盖全部非 client_portal 已登录角色）。"""
+    if not isinstance(user, dict) or not user.get("id"):
+        return False
+    role = str(user.get("role") or "").strip().lower()
+    return bool(role) and role != "client_portal"
+
+
+def _check_own_password_inputs(old_password: str, new_password: str, confirm_password: str) -> tuple[str, str]:
+    """校验自助修改密码三项输入，返回 `(错误字段键, 友好中文提示)`；全部通过时返回 `("", "")`。"""
+    old_pwd = str(old_password or "")
+    new_pwd = str(new_password or "")
+    confirm_pwd = str(confirm_password or "")
+    if not old_pwd:
+        return "old", "请输入当前密码"
+    if not new_pwd:
+        return "new", "请输入新密码（至少 8 位且包含字母和数字）"
+    if len(new_pwd) < 8 or not (any(ch.isalpha() for ch in new_pwd) and any(ch.isdigit() for ch in new_pwd)):
+        return "new", "新密码至少需要 8 位，且必须同时包含字母和数字"
+    if not confirm_pwd:
+        return "confirm", "请再次输入新密码进行确认"
+    if new_pwd != confirm_pwd:
+        return "confirm", "两次输入的新密码不一致，请重新核对"
+    if new_pwd == old_pwd:
+        return "new", "新密码不能与当前密码相同"
+    return "", ""
+
+
+def _build_cookie_exchange_js(exchange_token: str, *, await_result: bool = False) -> str:
+    """构造纯 ES5 浏览器脚本，通过一次性令牌调用 `/api/v1/auth/exchange-cookie` 刷新当前端 HttpOnly 会话 Cookie。"""
+    import json as _json
+
+    tok_js = _json.dumps(str(exchange_token or ""))
+    if await_result:
+        return (
+            "(function(){"
+            f"var tok={tok_js};"
+            "return fetch('/api/v1/auth/exchange-cookie',{"
+            "method:'POST',credentials:'same-origin',"
+            "headers:{'Content-Type':'application/json'},"
+            "body:JSON.stringify({token:tok})"
+            "}).then(function(r){return !!(r&&r.ok);},function(){return false;});"
+            "})()"
+        )
+    return (
+        "(function(){try{"
+        f"var tok={tok_js};"
+        "fetch('/api/v1/auth/exchange-cookie',{"
+        "method:'POST',credentials:'same-origin',"
+        "headers:{'Content-Type':'application/json'},"
+        "body:JSON.stringify({token:tok})"
+        "}).catch(function(){});"
+        "}catch(e){}})();"
+    )
+
+
+def _sync_user_after_password_change(res: dict, cur_actor: dict) -> tuple[dict, int, str]:
+    """在改密成功后同步当前会话 `state.current_user['token_version']` 并签发一次性 HttpOnly Cookie 换取令牌。"""
+    from app.security import create_cookie_exchange_token
+
+    new_user = res.get("user") if isinstance(res, dict) and isinstance(res.get("user"), dict) else None
+    fallback_tv = int(cur_actor.get("token_version") or 1) + 1
+    new_tv = int(
+        (res or {}).get("token_version")
+        or (new_user or {}).get("token_version")
+        or fallback_tv
+    )
+    cookie_user = dict(new_user) if new_user is not None else dict(cur_actor)
+    cookie_user["token_version"] = new_tv
+
+    cur_state_user = state.current_user if isinstance(state.current_user, dict) else None
+    if cur_state_user is not None and int(cur_state_user.get("id") or 0) == int(cookie_user.get("id") or 0):
+        if new_user is not None:
+            for k, v in new_user.items():
+                if k != "password_hash":
+                    cur_state_user[k] = v
+        cur_state_user["token_version"] = new_tv
+
+    exchange_tok = create_cookie_exchange_token(cookie_user, ttl_seconds=30)
+    return cookie_user, new_tv, exchange_tok
+
+
+def submit_change_own_password(
+    old_password: str,
+    new_password: str,
+    confirm_password: str,
+    *,
+    actor=None,
+    trigger_js: bool = True,
+) -> dict:
+    """执行已登录内部用户自助改密业务流：本地校验 -> 服务端改密并递增 `token_version` -> 同步会话与 Cookie。"""
+    from app.services import AuthService
+
+    cur_actor = actor if isinstance(actor, dict) else (state.current_user if isinstance(state.current_user, dict) else None)
+    if not _can_change_own_password(cur_actor):
+        raise PermissionError("请先使用内部工作台账号登录后再修改密码")
+
+    err_field, err_msg = _check_own_password_inputs(old_password, new_password, confirm_password)
+    if err_field:
+        raise ValueError(err_msg)
+
+    res = AuthService.change_own_password(cur_actor, str(old_password or ""), str(new_password or ""))
+    cookie_user, new_tv, exchange_tok = _sync_user_after_password_change(res, cur_actor)
+    if trigger_js:
+        _run_js_safe(_build_cookie_exchange_js(exchange_tok, await_result=False))
+    return {
+        "user": cookie_user,
+        "token_version": new_tv,
+        "exchange_token": exchange_tok,
+        "message": str((res or {}).get("message") or "密码修改成功"),
+    }
+
+
+def open_change_password_dialog():
+    """打开全角色通用「修改我的密码」三段式移动安全弹窗（防连点、>=16px 输入、0 Emoji、即时续期本设备 Cookie）。"""
+    import asyncio as _asyncio
+    from nicegui import core as _ng_core
+    from app.security import create_cookie_exchange_token
+    from app.services import AuthService
+
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    if not _can_change_own_password(user):
+        show_toast("请先使用内部工作台账号登录后再修改密码", "warning")
+        return
+
+    prev_dlg = getattr(state, "_pwd_dialog", None)
+    if prev_dlg is not None:
+        try:
+            prev_dlg.close()
+            prev_dlg.delete()
+        except Exception:
+            pass
+        state._pwd_dialog = None
+
+    uname = str(user.get("username") or "当前账号")
+    submitting = {"active": False}
+
+    dlg = ui.dialog()
+    state._pwd_dialog = dlg
+
+    def _close_pwd_dlg():
+        """安全关闭并销毁修改密码弹窗并清理敏感输入引用。"""
+        if submitting["active"]:
+            return
+        try:
+            old_input.value = ""
+            new_input.value = ""
+            confirm_input.value = ""
+        except Exception:
+            pass
+        try:
+            dlg.close()
+            dlg.delete()
+        except Exception:
+            pass
+        if getattr(state, "_pwd_dialog", None) is dlg:
+            state._pwd_dialog = None
+
+    def _on_dlg_hide(_e=None):
+        """弹窗通过遮罩或 Esc 隐藏后同步清理状态引用。"""
+        if getattr(state, "_pwd_dialog", None) is dlg:
+            state._pwd_dialog = None
+
+    dlg.on("hide", _on_dlg_hide)
+
+    with dlg, ui.card().props('id="shellChangePwdDialog"').classes("shell-pwd-dialog-card"):
+        # 第一段：固定顶部标题栏
+        with ui.row(wrap=False).classes("shell-pwd-dialog-header items-center justify-between w-full"):
+            with ui.row(wrap=False).classes("items-center gap-2 min-w-0"):
+                with ui.element("div").classes("shell-pwd-dialog-badge"):
+                    ui.icon("vpn_key", size="18px")
+                with ui.column().classes("gap-0 min-w-0"):
+                    ui.label("修改我的密码").classes("shell-pwd-dialog-title")
+                    ui.label(f"当前账号：{uname}").classes("shell-pwd-dialog-sub")
+            ui.button(icon="close", color=None, on_click=_close_pwd_dlg) \
+                .props('flat dense round aria-label="关闭修改密码弹窗"').classes("shell-pwd-dialog-close")
+
+        # 第二段：可滚动表单主体区（移动端输入字体 ≥16px 防 iOS 缩放）
+        with ui.column().classes("shell-pwd-dialog-body w-full"):
+            with ui.row(wrap=False).classes("shell-pwd-security-tip items-start gap-2 w-full"):
+                ui.icon("verified_user", size="18px").classes("shell-pwd-tip-icon shrink-0")
+                ui.label("修改成功后本设备将自动保持在线，同时立即使其他历史设备的登录状态失效。").classes("shell-pwd-tip-text")
+
+            old_input = ui.input(
+                label="当前密码",
+                password=True,
+                password_toggle_button=True,
+                placeholder="请输入当前登录密码",
+            ).props('outlined dense hide-bottom-space autocomplete="current-password" id="shellPwdOldInput"').classes("w-full shell-pwd-input")
+            with old_input.add_slot("prepend"):
+                ui.icon("lock_outline", size="18px").classes("text-grey-6")
+
+            new_input = ui.input(
+                label="新密码（≥8位含字母和数字）",
+                password=True,
+                password_toggle_button=True,
+                placeholder="至少 8 位，需同时包含字母和数字",
+            ).props('outlined dense hide-bottom-space autocomplete="new-password" id="shellPwdNewInput"').classes("w-full shell-pwd-input")
+            with new_input.add_slot("prepend"):
+                ui.icon("vpn_key", size="18px").classes("text-grey-6")
+
+            confirm_input = ui.input(
+                label="确认新密码",
+                password=True,
+                password_toggle_button=True,
+                placeholder="请再次输入新密码",
+            ).props('outlined dense hide-bottom-space autocomplete="new-password" id="shellPwdConfirmInput"').classes("w-full shell-pwd-input")
+            with confirm_input.add_slot("prepend"):
+                ui.icon("check_circle_outline", size="18px").classes("text-grey-6")
+
+            err_box = ui.row(wrap=False).classes("shell-pwd-error-box items-center gap-2 w-full")
+            with err_box:
+                ui.icon("error_outline", size="16px").classes("shrink-0")
+                err_lbl = ui.label("").classes("shell-pwd-error-text")
+            err_box.set_visibility(False)
+
+        # 第三段：固定底部操作栏（支持安全区 env(safe-area-inset-bottom) 与 ≥44px 触控热区）
+        with ui.row(wrap=False).classes("shell-pwd-dialog-footer items-center justify-end gap-2 w-full"):
+            cancel_btn = ui.button("取消", color=None, on_click=_close_pwd_dlg) \
+                .props("flat no-caps").classes("shell-pwd-cancel-btn")
+            submit_btn = ui.button("确认修改", icon="vpn_key", color="primary") \
+                .props('unelevated no-caps id="shellPwdSubmitBtn"').classes("shell-pwd-submit-btn")
+
+    input_map = {"old": old_input, "new": new_input, "confirm": confirm_input}
+
+    def _clear_pwd_errors():
+        """清除修改密码弹窗中所有字段的错误高亮与内联提示。"""
+        for inp in input_map.values():
+            inp.props(remove="error")
+        err_lbl.set_text("")
+        err_box.set_visibility(False)
+
+    def _show_pwd_error(field_key: str, msg: str):
+        """在弹窗内联错误区及顶部提示条展示友好校验信息并聚焦对应输入框。"""
+        err_lbl.set_text(msg)
+        err_box.set_visibility(True)
+        target_inp = input_map.get(field_key)
+        if target_inp is not None:
+            target_inp.props("error")
+            try:
+                target_inp.run_method("focus")
+            except Exception:
+                pass
+        show_toast(msg, "warning")
+
+    async def _on_submit_pwd(_e=None):
+        """防连点异步提交个人改密请求，成功后刷新当前端 HttpOnly Cookie 并关闭弹窗。"""
+        if submitting["active"] or getattr(dlg, "is_deleted", False):
+            return
+        _clear_pwd_errors()
+
+        cur_actor = state.current_user if isinstance(state.current_user, dict) else user
+        if not _can_change_own_password(cur_actor):
+            _show_pwd_error("", "登录状态已失效，请重新登录")
+            return
+
+        old_val = str(old_input.value or "")
+        new_val = str(new_input.value or "")
+        confirm_val = str(confirm_input.value or "")
+
+        err_field, err_msg = _check_own_password_inputs(old_val, new_val, confirm_val)
+        if err_field:
+            _show_pwd_error(err_field, err_msg)
+            return
+
+        submitting["active"] = True
+        submit_btn.props("loading")
+        submit_btn.disable()
+        cancel_btn.disable()
+        try:
+            res = await _asyncio.to_thread(AuthService.change_own_password, cur_actor, old_val, new_val)
+            cookie_user, _new_tv, exchange_tok = _sync_user_after_password_change(res, cur_actor)
+
+            cookie_ok = False
+            if getattr(_ng_core, "loop", None) is not None and not getattr(dlg, "is_deleted", False):
+                try:
+                    js_res = await ui.run_javascript(
+                        _build_cookie_exchange_js(exchange_tok, await_result=True),
+                        timeout=6.0,
+                    )
+                    cookie_ok = bool(js_res)
+                except Exception:
+                    cookie_ok = False
+                if not cookie_ok:
+                    try:
+                        retry_tok = create_cookie_exchange_token(cookie_user, ttl_seconds=30)
+                        _run_js_safe(_build_cookie_exchange_js(retry_tok, await_result=False))
+                    except Exception:
+                        pass
+
+            submitting["active"] = False
+            _close_pwd_dlg()
+            ok_tip = (
+                "密码修改成功，当前设备已自动续期在线，其他历史设备登录已即刻失效"
+                if cookie_ok
+                else "密码修改成功，当前设备会话正在同步，其他历史设备登录已即刻失效"
+            )
+            show_toast(ok_tip, "success", duration=4500)
+        except Exception as exc:
+            friendly_msg = friendly_error(exc, "修改密码", logger_obj=_logger)
+            target_key = "old" if "当前密码" in friendly_msg else ("new" if "新密码" in friendly_msg or "密码" in friendly_msg else "")
+            if not getattr(dlg, "is_deleted", False):
+                _show_pwd_error(target_key, friendly_msg)
+            else:
+                show_toast(friendly_msg, "error")
+        finally:
+            submitting["active"] = False
+            if not getattr(dlg, "is_deleted", False):
+                try:
+                    submit_btn.props(remove="loading")
+                    submit_btn.enable()
+                    cancel_btn.enable()
+                except Exception:
+                    pass
+
+    submit_btn.on_click(_on_submit_pwd)
+    old_input.on("keydown.enter", lambda: new_input.run_method("focus"))
+    new_input.on("keydown.enter", lambda: confirm_input.run_method("focus"))
+    confirm_input.on("keydown.enter", _on_submit_pwd)
+    dlg.open()
+
+
 def _do_shell_logout():
     """执行统一登出：关壳层弹窗、清理 AI 用户对话缓存、全量重置客户端状态、收抽屉并清除服务端会话。"""
     from app.pages.auth import do_logout
@@ -2202,11 +2526,17 @@ def render_header():
                             menu_aud_item.set_visibility(can_access_page(user, "audit_log", ledger_id=lid))
                             menu_notif_item = ui.menu_item("待办提醒", on_click=_open_notification_center)
                             menu_notif_item.set_visibility(_user_has_any_notif_access(user, ledger_id=lid))
+                            with ui.menu_item(on_click=open_change_password_dialog).props('id="headerMenuChangePwd"').classes("header-user-menu-item") as menu_pwd_item:
+                                with ui.row(wrap=False).classes("items-center gap-2 no-wrap"):
+                                    ui.icon("vpn_key", size="17px").classes("header-user-menu-icon")
+                                    ui.label("修改我的密码")
+                            menu_pwd_item.set_visibility(_can_change_own_password(user))
                             sync["user_menu_items"] = {
                                 "settings": menu_set_item,
                                 "billing": menu_bill_item,
                                 "audit_log": menu_aud_item,
                                 "notif": menu_notif_item,
+                                "change_password": menu_pwd_item,
                             }
                             ui.separator()
                             ui.menu_item("退出登录", on_click=_do_shell_logout)
@@ -2705,6 +3035,11 @@ def _build_sidebar_content(sidebar_el):
                     _run_js_safe("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
                     _open_notification_center()
 
+                def _drawer_open_change_password():
+                    """收起抽屉后打开个人自助修改密码弹窗。"""
+                    _run_js_safe("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
+                    open_change_password_dialog()
+
                 with ui.element("div").classes("sidebar-drawer-account"):
                     with ui.element("div").classes("sidebar-drawer-user-row"):
                         with ui.element("div").classes("sidebar-drawer-avatar"):
@@ -2717,6 +3052,10 @@ def _build_sidebar_content(sidebar_el):
                                 sync["role_badges"].append(d_role_el)
                                 sync["mode_badges"].append(d_mode_el)
                     with ui.element("div").classes("sidebar-drawer-actions"):
+                        if _can_change_own_password(user):
+                            ui.button("修改我的密码", icon="vpn_key", on_click=_drawer_open_change_password) \
+                                .props('outline dense no-caps color=primary id="drawerChangePwdBtn"') \
+                                .classes("sidebar-drawer-action-btn sidebar-drawer-pwd-btn")
                         ui.button("搜索", icon="search", on_click=_drawer_open_search) \
                             .props("outline dense no-caps color=secondary").classes("sidebar-drawer-action-btn")
                         if _user_has_any_notif_access(user, ledger_id=lid):

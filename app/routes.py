@@ -11,15 +11,36 @@
 对外标准接口统一收敛于 `app/api_v1.py`、`app/api_portal.py`、`app/api_registration.py`。
 """
 import logging
+import os
 import time
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
-from app.security import is_secure_request
+from app.security import is_production_env, is_secure_request
 from app.services.storage_service import MAX_FILE_BYTES
+from app.version import VERSION
 
 logger = logging.getLogger(__name__)
+_APP_START_MONOTONIC = time.monotonic()
+
+
+def get_vault_display_tag() -> str:
+    """根据当前数据库后端与运行环境返回登录页安全徽标展示标签（绝不暴露路径或连接串）。"""
+    env_url = (os.getenv("DATABASE_URL") or "").strip().lower()
+    if env_url.startswith("postgres"):
+        return "CLOUD VAULT · POSTGRESQL"
+    try:
+        from app.models import base as _models_base
+        driver = str(getattr(getattr(_models_base.engine, "url", None), "drivername", "") or "").lower()
+        if driver.startswith("postgres"):
+            return "CLOUD VAULT · POSTGRESQL"
+    except Exception:
+        pass
+    if is_production_env():
+        return "CLOUD VAULT · ENCRYPTED"
+    return "LOCAL VAULT · ENCRYPTED"
 
 # 上传请求体上限：单个附件最大 10MB + 256KB multipart 表单边界余量
 _MAX_UPLOAD_HTTP_BYTES = MAX_FILE_BYTES + 256 * 1024
@@ -204,6 +225,38 @@ def register_routes(app):
             )
 
         return response
+
+    @app.get("/healthz")
+    async def healthz():
+        """轻量零会话健康探针：异步执行 `SELECT 1` 探库，健康返回 200、异常返回 503，绝不泄露路径或密钥。"""
+        from app.models.base import get_read_db
+
+        uptime = round(max(0.0, time.monotonic() - _APP_START_MONOTONIC), 1)
+        try:
+            async with get_read_db() as session:
+                await session.execute(text("SELECT 1"))
+            return JSONResponse(
+                {
+                    "status": "ok",
+                    "db": "ok",
+                    "version": VERSION,
+                    "uptime_seconds": uptime,
+                },
+                status_code=200,
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as exc:
+            logger.warning("Healthz database probe failed: %s", exc)
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "db": "unavailable",
+                    "version": VERSION,
+                    "uptime_seconds": uptime,
+                },
+                status_code=503,
+                headers={"Cache-Control": "no-store"},
+            )
 
     # ── 注册标准 REST API v1（认证 / 往来主档 / 应收应付 / 客户门户 / 注册短信） ──
     from app.api_v1 import register_api_v1
