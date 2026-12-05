@@ -1,10 +1,11 @@
 """
 Nivo V2.1 — 模块化主入口
 """
-import sys, os
+import logging, sys, os
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
+_logger = logging.getLogger(__name__)
 
 # ── 品牌与版本信息（单一来源：app/version.py） ──
 from app.version import APP_TITLE
@@ -223,12 +224,26 @@ register_page("reports_center", render_reports_center)
 from app.components.ui_helpers import (
     can_access_page as _can_access_page,
     render_guarded_page,
+    show_page_error,
 )
+from app.utils.error_messages import friendly_error
 
 
 def render_page():
-    """根据 state.current_page 分发到对应渲染函数（与站内导航共享同一权限与账套边界守卫）"""
-    render_guarded_page()
+    """根据 state.current_page 分发到对应渲染函数（与站内导航共享同一权限与账套边界守卫，异常统一脱敏展示）。"""
+    try:
+        render_guarded_page()
+    except Exception as e:
+        msg = friendly_error(e, "页面加载", logger_obj=_logger)
+        if state._tab_contents is not None:
+            show_page_error(
+                state._tab_contents,
+                title="页面加载失败",
+                message=msg,
+                retry_fn=render_page,
+            )
+        else:
+            ui.label(msg).classes("text-sm text-negative p-4")
 
 
 @ui.page("/", viewport=_MOBILE_VIEWPORT)

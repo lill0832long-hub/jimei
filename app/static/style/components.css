@@ -199,3 +199,93 @@
         touch-action: manipulation;
     }
 }
+
+/* 离线 PaddleOCR 识别进度提示、低置信度待复核字段与预警框 */
+.ocr-loading-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid #BFDBFE;
+    background: #EFF6FF;
+    color: #1E3A8A;
+    font-size: 13px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ocr-warn-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid #F59E0B;
+    background: #FFFBEB;
+    color: #92400E;
+    font-size: 12px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.ocr-low-conf-field .q-field__control {
+    background: #FFFBEB;
+}
+
+.ocr-low-conf-field .q-field__control:before {
+    border-color: #D97706;
+    border-width: 1.5px;
+}
+
+.ocr-receipt-card {
+    border: 1px solid #CBD5E1;
+    background: #F8FAFC;
+}
+
+.q-card.ocr-dialog-card {
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    max-height: 90vh;
+    overflow: hidden;
+    padding: 0;
+    gap: 0;
+}
+
+.ocr-dialog-card > .ocr-dialog-header {
+    flex: 0 0 auto;
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--c-border-light);
+}
+
+.ocr-dialog-card > .ocr-dialog-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ocr-dialog-card > .ocr-dialog-footer {
+    flex: 0 0 auto;
+    padding: 10px 16px;
+    border-top: 1px solid var(--c-border);
+    background: #FFFFFF;
+}
+
+.ocr-compact-uploader .q-uploader__list {
+    min-height: 0;
+    max-height: 88px;
+    padding: 4px 8px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.ocr-compact-uploader .q-uploader__file {
+    min-height: 0;
+    padding: 4px 8px;
+}

@@ -4,6 +4,7 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.components.ui_components import KpiCard, EmptyState, SectionHeader, StatusBadge
 from app.services.fixed_asset_service import FixedAssetService
+from app.utils.error_messages import friendly_error
 
 
 def render_fixed_assets():
@@ -97,7 +98,7 @@ def render_fixed_assets():
             else:
                 show_toast("该资产本期无需计提折旧", "info")
         except Exception as e:
-            show_toast(f"❌ 折旧计提失败: {e}", "error")
+            show_toast(friendly_error(e, "计提固定资产折旧"), "error")
 
     def _do_dispose(asset):
         """弹出指定固定资产的处置方式与收入录入对话框。"""
@@ -136,7 +137,7 @@ def render_fixed_assets():
             else:
                 show_toast("资产不存在", "error")
         except Exception as e:
-            show_toast(f"❌ 处置失败: {e}", "error")
+            show_toast(friendly_error(e, "处置固定资产"), "error")
 
     def _show_add_dialog():
         """弹出新增固定资产卡片录入对话框。"""
@@ -194,7 +195,7 @@ def render_fixed_assets():
             dlg.close()
             refresh_main()
         except Exception as e:
-            show_toast(f"❌ 添加失败: {e}", "error")
+            show_toast(friendly_error(e, "新增固定资产"), "error")
 
     # ── 主界面 ──
     assets = FixedAssetService.get_all(lid) or []

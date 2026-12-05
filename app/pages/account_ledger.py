@@ -1,7 +1,26 @@
+import os
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import refresh_main, drill_down_to_voucher
+from app.components.ui_helpers import refresh_main, drill_down_to_voucher, show_toast
 from app.services import LedgerService, AccountService
+from app.services.print_service import export_a4_ledger_pdf
+from app.utils.error_messages import friendly_error
+
+
+def _download_account_ledger_a4(ledger_id: int, year: int, month: int, account_code: str):
+    """生成 A4 三栏式科目明细账装订打印 PDF 并触发浏览器下载。"""
+    try:
+        fpath = export_a4_ledger_pdf(
+            ledger_id, year, month, account_code=account_code or None, mode="detail"
+        )
+        fname = os.path.basename(fpath)
+        try:
+            ui.download(fpath, filename=fname, media_type="application/pdf")
+        except RuntimeError:
+            pass
+        show_toast(f"✅ A4 明细账装订 PDF 已生成 → {fname}", "success")
+    except Exception as exc:
+        show_toast(friendly_error(exc, "生成 A4 明细账装订 PDF"), "error")
 
 def render_account_ledger():
     """科目明细账 — 科目选择+期间选择+明细列表（日期、凭证号、摘要、借方、贷方、余额）"""
@@ -45,6 +64,14 @@ def render_account_ledger():
                     on_change=lambda e: _on_al_account_change(e.value),
                 ).props("outlined dense").classes("w-64 max-w-full")
                 ui.button("🔍 查询", color="primary", on_click=lambda: (setattr(state, '_al_selected_code', al_acct_sel.value), refresh_main())).props("dense no-caps").classes("text-xs")
+                ui.button(
+                    "A4 账簿装订打印",
+                    icon="print",
+                    color="blue",
+                    on_click=lambda: _download_account_ledger_a4(
+                        lid, state.selected_year, state.selected_month, al_acct_sel.value or saved_code
+                    ),
+                ).props("dense outline no-caps").classes("text-xs")
 
     # 获取科目明细账数据
     current_code = getattr(state, '_al_selected_code', saved_code)

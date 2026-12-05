@@ -1,10 +1,153 @@
-"""发票管理：台账、本地核验、风险分析和凭证联动。"""
+"""发票管理：数电票解析、离线 PaddleOCR 发票/回单识别、台账核验、风险分析与凭证联动。"""
+import asyncio
+import os
+import re
+
 from nicegui import ui
 
 from app.components.ui_components import EmptyState, SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import refresh_main, show_toast
-from app.services import AccountService, CounterpartyService, InvoiceService, LedgerService, ReportService
+from app.services import AccountService, CounterpartyService, InvoiceService, LedgerService
+from app.services.einvoice_parser import (
+    batch_import_and_generate_vouchers,
+    create_voucher_from_receipt,
+    parse_einvoice_bytes,
+    parse_receipt_bytes,
+)
+from app.utils.error_messages import friendly_error
+
+_OCR_LOW_CONF_THRESHOLD = 0.80
+_OCR_HIGH_CONF_THRESHOLD = 0.85
+_OCR_IMAGE_OR_PDF_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".pdf")
+_RECEIPT_NAME_RE = re.compile(
+    r"(?:回单|小票|收据|水单|车票|机票|酒店|行程单|报销|bank|slip|receipt|travel|expense)",
+    re.IGNORECASE,
+)
+
+
+def _format_ocr_source_badge(item: dict) -> tuple[str, str]:
+    """根据解析来源与置信度生成界面展示徽章文案及配色。"""
+    src = str(item.get("parse_source") or "").strip()
+    conf = float(item.get("ocr_confidence") or 0.0)
+    pct = int(round(conf * 100))
+    conf_color = "positive" if conf >= _OCR_HIGH_CONF_THRESHOLD else "warning"
+
+    if src in ("xml_parser", "pdf_parser", "ofd_parser"):
+        return "数电票原文件直解析", "positive"
+    if src == "paddleocr_offline":
+        return f"PaddleOCR 离线识别 · {pct}%", conf_color
+    if src == "paddleocr_pdf_scan":
+        return f"扫描 PDF 自动 OCR · {pct}%", conf_color
+    if src == "paddleocr_receipt":
+        return f"PaddleOCR 回单识别 · {pct}%", conf_color
+    if src in ("paddleocr_plus_vision", "openai_vision"):
+        return f"多模态视觉识别 · {pct}%", conf_color
+    if src in ("image_template", "pdf_scan_template"):
+        return "需人工核对补录", "warning"
+    return "解析完成", "primary"
+
+
+def _format_elapsed_badge(elapsed_ms: float) -> str:
+    """将 OCR 耗时毫秒数格式化为简洁可读的耗时徽章文本。"""
+    ms = float(elapsed_ms or 0.0)
+    if ms <= 0:
+        return ""
+    if ms >= 1000.0:
+        return f"{ms / 1000.0:.1f}s"
+    return f"{int(round(ms))}ms"
+
+
+def _is_low_conf_field(item: dict, field_key: str, *, required: bool = False) -> bool:
+    """判定指定字段在 OCR 识别结果中是否属于低置信度或缺失待复核字段。"""
+    src = str(item.get("parse_source") or "").strip()
+    if src in ("xml_parser", "pdf_parser", "ofd_parser"):
+        if not required:
+            return False
+        val = item.get(field_key)
+        if isinstance(val, (int, float)):
+            return float(val) <= 0
+        return not str(val or "").strip()
+
+    fc = item.get("field_confidences") or {}
+    if field_key in fc:
+        try:
+            return float(fc[field_key]) < _OCR_LOW_CONF_THRESHOLD
+        except (TypeError, ValueError):
+            return False
+    if required:
+        val = item.get(field_key)
+        if isinstance(val, (int, float)):
+            return float(val) <= 0
+        return not str(val or "").strip()
+    return False
+
+
+def _field_label_with_conf(base_label: str, item: dict, field_key: str, *, required: bool = False) -> str:
+    """当字段置信度低于阈值时在标签末尾追加复核提示文案。"""
+    if _is_low_conf_field(item, field_key, required=required):
+        return f"{base_label}（请复核）"
+    return base_label
+
+
+def _style_confidence_control(ctrl, item: dict, field_key: str, *, required: bool = False):
+    """为低置信度字段附加柔和琥珀色边框与背景提示，便于会计快速人工复核。"""
+    if _is_low_conf_field(item, field_key, required=required):
+        ctrl.props("color=amber-9 bg-color=amber-1").classes("ocr-low-conf-field")
+    return ctrl
+
+
+def _parse_uploaded_document(
+    fname: str,
+    raw_bytes: bytes,
+    *,
+    ledger_id: int,
+    doc_mode: str = "auto",
+) -> dict:
+    """按文档模式在后台线程执行数电票或银行回单/报销小票的离线识别与结构化解析。"""
+    ext = os.path.splitext(str(fname or ""))[1].lower()
+    mode = str(doc_mode or "auto").strip().lower()
+
+    if mode == "receipt":
+        rec = parse_receipt_bytes(fname, raw_bytes, ledger_id=ledger_id)
+        rec["_kind"] = "receipt"
+        return rec
+
+    if mode == "invoice":
+        inv = parse_einvoice_bytes(fname, raw_bytes, ledger_id=ledger_id)
+        inv["_kind"] = "invoice"
+        return inv
+
+    # 智能识别模式：文件名明确命中回单/小票关键词且为图片或 PDF 时优先走回单识别
+    if ext in _OCR_IMAGE_OR_PDF_EXTS and _RECEIPT_NAME_RE.search(fname or ""):
+        try:
+            rec = parse_receipt_bytes(fname, raw_bytes, ledger_id=ledger_id)
+            rec["_kind"] = "receipt"
+            return rec
+        except RuntimeError:
+            pass
+
+    inv = parse_einvoice_bytes(fname, raw_bytes, ledger_id=ledger_id)
+    # 通用相机文件名上传银行回单/报销小票时：若未提取到任何发票号与购销方税号则自动尝试回单识别
+    if (
+        ext in _OCR_IMAGE_OR_PDF_EXTS
+        and inv.get("parse_source") in ("paddleocr_offline", "paddleocr_pdf_scan")
+        and not inv.get("invoice_no")
+        and not inv.get("seller_tax_no")
+        and not inv.get("buyer_tax_no")
+    ):
+        try:
+            rec = parse_receipt_bytes(fname, raw_bytes, ledger_id=ledger_id)
+            if rec.get("receipt_type") in ("bank_slip", "travel_receipt") or (
+                float(rec.get("amount") or 0) > 0 and not inv.get("seller_name")
+            ):
+                rec["_kind"] = "receipt"
+                return rec
+        except Exception:
+            pass
+
+    inv["_kind"] = "invoice"
+    return inv
 
 
 _STATUS_META = {
@@ -32,6 +175,31 @@ def render_invoices():
 
     summary = InvoiceService.get_summary(ledger_id)
 
+    # 顶置核心数电票与回单拍照识别入口（确保手机与平板横竖屏首屏一键可达）
+    with ui.card().classes("w-full mb-2 report-card"):
+        with ui.card_section().classes("py-2.5 px-3"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                SectionHeader("发票管理", icon="receipt")
+                with ui.row().classes("gap-2 flex-wrap"):
+                    ui.button(
+                        "拍照 / 批量上传数电票",
+                        icon="photo_camera",
+                        color="primary",
+                        on_click=lambda: _show_einvoice_batch_dialog(ledger_id, initial_mode="auto"),
+                    ).props("dense unelevated no-caps")
+                    ui.button(
+                        "回单 / 小票识别",
+                        icon="document_scanner",
+                        color="secondary",
+                        on_click=lambda: _show_einvoice_batch_dialog(ledger_id, initial_mode="receipt"),
+                    ).props("dense outline no-caps")
+                    ui.button(
+                        "手动录入",
+                        icon="add",
+                        color="secondary",
+                        on_click=lambda: _show_add_invoice_dialog(ledger_id),
+                    ).props("dense outline no-caps")
+
     with ui.element("div").classes("kpi-grid-3"):
         _summary_card("进项发票", summary.get("input_count", 0), summary.get("input_total", 0), "var(--c-primary)")
         _summary_card("销项发票", summary.get("output_count", 0), summary.get("output_total", 0), "var(--c-success)")
@@ -39,11 +207,7 @@ def render_invoices():
 
     with ui.card().classes("w-full mt-2 report-card"):
         with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-            with ui.row().classes("items-center justify-between flex-wrap gap-2"):
-                SectionHeader("发票台账", icon="receipt")
-                with ui.row().classes("gap-2 flex-wrap"):
-                    ui.button("OCR识别", color="blue", on_click=lambda: _show_ocr_dialog(ledger_id)).props("dense outline no-caps icon=camera_alt")
-                    ui.button("手动录入", color="primary", on_click=lambda: _show_add_invoice_dialog(ledger_id)).props("dense no-caps icon=add")
+            SectionHeader("发票台账", icon="receipt_long")
 
         from app.pages.hubs import bind_lazy_tab_panels
 
@@ -173,7 +337,7 @@ def _verify_invoice(ledger_id: int, invoice_id: int):
             high_risk = [item["message"] for item in result["issues"] if item["severity"] == "high"]
             show_toast("；".join(high_risk) or "核验未通过", "warning")
     except Exception as exc:
-        show_toast(str(exc), "error")
+        show_toast(friendly_error(exc, "发票核验"), "error")
 
 
 def _show_risk_dialog(ledger_id: int, invoice_id: int):
@@ -181,7 +345,7 @@ def _show_risk_dialog(ledger_id: int, invoice_id: int):
     try:
         result = InvoiceService.analyze(ledger_id, int(invoice_id))
     except Exception as exc:
-        show_toast(str(exc), "error")
+        show_toast(friendly_error(exc, "发票风险分析"), "error")
         return
 
     level_label, level_color = _RISK_META[result["risk_level"]]
@@ -297,7 +461,7 @@ def _do_generate_voucher(
         dialog.close()
         refresh_main()
     except Exception as exc:
-        show_toast(str(exc), "error")
+        show_toast(friendly_error(exc, "发票生成凭证"), "error")
 
 
 def _show_add_invoice_dialog(ledger_id: int):
@@ -446,36 +610,560 @@ def _do_add_invoice(
         dialog.close()
         refresh_main()
     except Exception as exc:
-        show_toast(str(exc), "error")
+        show_toast(friendly_error(exc, "录入发票"), "error")
 
 
-def _show_ocr_dialog(ledger_id: int):
-    """弹出发票图片 OCR 智能识别上传对话框。"""
+def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
+    """弹出数电票、拍照/扫描发票及银行回单/报销小票的离线 OCR 识别、复核编辑与一键生凭证对话框。"""
+    accounts = AccountService.get_all(ledger_id) or []
+    acct_name_map = {
+        str(a["code"]): str(a.get("name") or "").strip()
+        for a in accounts
+        if a.get("code")
+    }
+    acct_opts = {
+        str(a["code"]): f"{a['code']} {a.get('name', '')}".strip()
+        for a in sorted(accounts, key=lambda x: str(x.get("code", "")))
+        if a.get("code")
+    }
+    parsed_items: list[dict] = []
+    seq_counter = {"n": 0}
+    mode_state = {"mode": initial_mode if initial_mode in ("auto", "invoice", "receipt") else "auto"}
+    in_flight = {"count": 0}
+
     dialog = ui.dialog()
-    with dialog, ui.card().classes("w-[480px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
-        with ui.card_section():
-            ui.label("OCR识别发票").classes("text-lg font-bold")
-        with ui.card_section().classes("gap-3"):
-            ui.label("上传发票图片或 PDF，系统读取后进入本地核验流程。") \
-                .classes("text-sm").style("color:var(--c-text-secondary)")
-            ui.upload(
-                label="选择文件",
-                on_upload=lambda event: _do_ocr_upload(dialog, ledger_id, event),
-            ).props("accept=.jpg,.jpeg,.png,.pdf").classes("w-full")
-            ui.separator()
-            ui.label("支持增值税专票、普票、电子发票和机动车销售统一发票。") \
-                .classes("text-xs").style("color:var(--c-text-muted)")
-        with ui.card_section().classes("row justify-end"):
-            ui.button("关闭", on_click=dialog.close).props("flat")
+    with dialog, ui.card().classes("w-[880px] max-w-[96vw] ocr-dialog-card").style(
+        "display:flex;flex-direction:column;flex-wrap:nowrap;max-height:90vh;overflow:hidden;padding:0;gap:0;"
+    ):
+        with ui.card_section().classes("ocr-dialog-header shrink-0").style(
+            "flex:0 0 auto;padding:14px 16px 10px;border-bottom:1px solid var(--c-border-light);"
+        ):
+            with ui.row().classes("w-full items-center justify-between gap-2"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("document_scanner", color="primary", size="22px")
+                    ui.label("票据与回单离线识别 · 一键批量生凭证").classes("text-lg font-bold")
+                ui.button(icon="close", on_click=dialog.close).props("flat round dense")
+            ui.label(
+                "支持数电票 XML / PDF / OFD、无文字层扫描版 PDF、手机拍发票照片、银行回单与差旅/报销小票；本地 PaddleOCR 离线推理零外部密钥，低置信度字段自动标黄提示复核。"
+            ).classes("text-xs mt-1").style("color:var(--c-text-secondary)")
+
+        with ui.card_section().classes("ocr-dialog-body flex-1 min-h-0 overflow-y-auto").style(
+            "flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 16px;display:flex;flex-direction:column;gap:10px;"
+        ):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                ui.label("识别模式").classes("text-xs font-semibold").style("color:var(--c-text-secondary)")
+                ui.toggle(
+                    {
+                        "auto": "智能识别",
+                        "invoice": "发票",
+                        "receipt": "回单 / 小票",
+                    },
+                    value=mode_state["mode"],
+                    on_change=lambda e: mode_state.__setitem__("mode", e.value or "auto"),
+                ).props("no-caps dense toggle-color=primary unelevated")
+
+            upload_slot = ui.column().classes("w-full")
+
+            ocr_loading_row = ui.element("div").classes("ocr-loading-bar")
+            with ocr_loading_row:
+                ui.spinner("dots", size="sm", color="primary")
+                ocr_loading_lbl = ui.label("正在本地离线识别票据，请稍候...").classes("text-xs font-medium")
+            ocr_loading_row.set_visibility(False)
+
+            summary_row = ui.row().classes("w-full items-center justify-between flex-wrap gap-2")
+            preview_col = ui.column().classes("w-full gap-3")
+            result_box = ui.column().classes("w-full gap-1")
+
+            def _render_card_header(it: dict, uid: int):
+                """渲染单张票据/回单卡片顶部复选框、来源与置信度徽章、耗时、纠偏及移除按钮。"""
+                is_receipt = it.get("_kind") == "receipt"
+                fmt_lbl = (
+                    str(it.get("receipt_type_label") or "回单/小票")
+                    if is_receipt
+                    else str(it.get("format") or "FILE").upper()
+                )
+                src_text, src_color = _format_ocr_source_badge(it)
+                elapsed_txt = _format_elapsed_badge(it.get("ocr_elapsed_ms") or 0.0)
+                rot_angle = int(it.get("rotated_angle") or 0)
+
+                with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                    with ui.row().classes("items-center gap-1.5 flex-wrap"):
+                        ui.checkbox(
+                            value=bool(it.get("_selected")),
+                            on_change=lambda e, row=it: (
+                                row.__setitem__("_selected", bool(e.value)),
+                                _refresh_preview(),
+                            ),
+                        ).props("dense")
+                        ui.badge(fmt_lbl, color="teal-7" if is_receipt else "primary")
+                        ui.label(it.get("filename") or "未命名文件").classes("text-sm font-bold")
+                        ui.badge(src_text, color=src_color)
+                        if elapsed_txt:
+                            ui.badge(elapsed_txt, color="grey-7").props("outline")
+                        if rot_angle:
+                            ui.badge(f"已自动扶正 {rot_angle}°", color="indigo-7")
+                        if it.get("_created_voucher_no"):
+                            ui.badge(f"已生成 {it['_created_voucher_no']}", color="positive")
+                        elif it.get("is_duplicate"):
+                            ui.badge("疑似重复", color="negative")
+                        elif it.get("needs_manual_fill"):
+                            ui.badge("需核对补录", color="warning")
+
+                    def _remove_item(target_uid=uid):
+                        """从批量预览队列中移除单张已上传票据或回单。"""
+                        parsed_items[:] = [x for x in parsed_items if x["_uid"] != target_uid]
+                        _refresh_preview()
+
+                    ui.button(icon="delete_outline", color="grey-7", on_click=_remove_item).props("flat round dense")
+
+                if it.get("duplicate_message"):
+                    with ui.row().classes("items-center gap-1.5 w-full"):
+                        ui.icon("warning", color="negative", size="16px")
+                        ui.label(str(it["duplicate_message"])).classes("text-xs text-negative")
+
+                warnings_list = [str(w).strip() for w in (it.get("ocr_warnings") or []) if str(w).strip()]
+                if warnings_list:
+                    with ui.element("div").classes("ocr-warn-box"):
+                        for w_txt in warnings_list:
+                            with ui.row().classes("items-center gap-1.5 no-wrap"):
+                                ui.icon("info", color="amber-9", size="15px")
+                                ui.label(w_txt).classes("text-xs")
+
+                if it.get("guide_message"):
+                    with ui.row().classes("items-center gap-1.5 w-full"):
+                        ui.icon("auto_awesome", color="primary", size="15px")
+                        ui.label(str(it["guide_message"])).classes("text-xs").style("color:var(--c-text-secondary)")
+
+            def _render_invoice_card(it: dict, uid: int):
+                """渲染数电票/拍照发票的可编辑预览卡片及低置信度标黄提示。"""
+                sug = it.get("suggested_accounts") or {}
+                with ui.card().classes("w-full").style("border:1px solid var(--c-border);background:#FAFBFC;"):
+                    with ui.card_section().classes("p-3 gap-2"):
+                        _render_card_header(it, uid)
+
+                        with ui.row().classes("w-full gap-2 flex-wrap"):
+                            ui.select(
+                                options={"input": "进项发票", "output": "销项发票"},
+                                value=it.get("invoice_type") or "input",
+                                label="进/销项",
+                                on_change=lambda e, row=it: row.__setitem__("invoice_type", e.value),
+                            ).props("outlined dense").classes("w-28 min-w-[110px]")
+                            inv_no_ctrl = ui.input(
+                                label=_field_label_with_conf("发票号码 *", it, "invoice_no", required=True),
+                                value=str(it.get("invoice_no") or ""),
+                                on_change=lambda e, row=it: row.__setitem__("invoice_no", (e.value or "").strip()),
+                            ).props("outlined dense").classes("flex-1 min-w-[235px] tabular-nums")
+                            _style_confidence_control(inv_no_ctrl, it, "invoice_no", required=True)
+                            inv_date_ctrl = ui.input(
+                                label=_field_label_with_conf("开票日期", it, "invoice_date", required=True),
+                                value=str(it.get("invoice_date") or ""),
+                                on_change=lambda e, row=it: row.__setitem__("invoice_date", (e.value or "").strip()),
+                            ).props("type=date outlined dense").classes("w-40 min-w-[155px]")
+                            _style_confidence_control(inv_date_ctrl, it, "invoice_date", required=True)
+
+                        with ui.row().classes("w-full gap-2 flex-wrap"):
+                            seller_ctrl = ui.input(
+                                label=_field_label_with_conf("销售方名称", it, "seller_name", required=True),
+                                value=str(it.get("seller_name") or ""),
+                                on_change=lambda e, row=it: row.__setitem__("seller_name", (e.value or "").strip()),
+                            ).props("outlined dense").classes("flex-1 min-w-[180px]")
+                            _style_confidence_control(seller_ctrl, it, "seller_name", required=True)
+                            buyer_ctrl = ui.input(
+                                label=_field_label_with_conf("购买方名称", it, "buyer_name"),
+                                value=str(it.get("buyer_name") or ""),
+                                on_change=lambda e, row=it: row.__setitem__("buyer_name", (e.value or "").strip()),
+                            ).props("outlined dense").classes("flex-1 min-w-[180px]")
+                            _style_confidence_control(buyer_ctrl, it, "buyer_name")
+
+                        with ui.row().classes("w-full gap-2 flex-wrap items-center"):
+                            tot_in_ref = {"el": None}
+
+                            def _update_amt(row=it, field="total_amount", val=0, ref=tot_in_ref):
+                                """同步修订不含税金额或税额并自动重算价税合计。"""
+                                row[field] = round(float(val or 0), 2)
+                                new_tot = round(float(row.get("total_amount") or 0) + float(row.get("tax_amount") or 0), 2)
+                                row["total_with_tax"] = new_tot
+                                if ref["el"] is not None:
+                                    ref["el"].value = new_tot
+
+                            net_ctrl = ui.number(
+                                label=_field_label_with_conf("不含税金额", it, "total_amount", required=True),
+                                value=float(it.get("total_amount") or 0),
+                                min=0,
+                                format="%.2f",
+                                on_change=lambda e, row=it, ref=tot_in_ref: _update_amt(row, "total_amount", e.value, ref),
+                            ).props("outlined dense").classes("flex-1 min-w-[125px]")
+                            _style_confidence_control(net_ctrl, it, "total_amount", required=True)
+                            tax_ctrl = ui.number(
+                                label=_field_label_with_conf("税额", it, "tax_amount"),
+                                value=float(it.get("tax_amount") or 0),
+                                min=0,
+                                format="%.2f",
+                                on_change=lambda e, row=it, ref=tot_in_ref: _update_amt(row, "tax_amount", e.value, ref),
+                            ).props("outlined dense").classes("flex-1 min-w-[110px]")
+                            _style_confidence_control(tax_ctrl, it, "tax_amount")
+                            gross_ctrl = ui.number(
+                                label=_field_label_with_conf("价税合计", it, "total_with_tax", required=True),
+                                value=float(it.get("total_with_tax") or 0),
+                                min=0,
+                                format="%.2f",
+                                on_change=lambda e, row=it: row.__setitem__("total_with_tax", round(float(e.value or 0), 2)),
+                            ).props("outlined dense").classes("flex-1 min-w-[125px]")
+                            _style_confidence_control(gross_ctrl, it, "total_with_tax", required=True)
+                            tot_in_ref["el"] = gross_ctrl
+                            ui.switch(
+                                "进项税可抵扣",
+                                value=bool(it.get("deductible_tax", True)),
+                                on_change=lambda e, row=it: row.__setitem__("deductible_tax", bool(e.value)),
+                            )
+
+                        with ui.row().classes("w-full gap-2 flex-wrap"):
+                            p_code = str(it.get("primary_account_code") or sug.get("primary_account_code") or "")
+                            s_code = str(it.get("settlement_account_code") or sug.get("settlement_account_code") or "")
+                            local_opts = dict(acct_opts)
+                            if p_code and p_code not in local_opts:
+                                local_opts[p_code] = f"{p_code} {sug.get('primary_account_name', '')}".strip()
+                            if s_code and s_code not in local_opts:
+                                local_opts[s_code] = f"{s_code} {sug.get('settlement_account_name', '')}".strip()
+
+                            def _set_inv_acct(row, code_key, name_key, code_val):
+                                """同步更新发票卡片所选科目编码与名称。"""
+                                code_str = str(code_val or "").strip()
+                                row[code_key] = code_str
+                                row[name_key] = acct_name_map.get(code_str, "")
+
+                            ui.select(
+                                options=local_opts,
+                                value=p_code or None,
+                                label="费用 / 收入科目",
+                                on_change=lambda e, row=it: _set_inv_acct(row, "primary_account_code", "primary_account_name", e.value),
+                            ).props("outlined dense").classes("flex-1 min-w-[180px]")
+                            ui.select(
+                                options=local_opts,
+                                value=s_code or None,
+                                label="往来 / 结算科目",
+                                on_change=lambda e, row=it: _set_inv_acct(row, "settlement_account_code", "settlement_account_name", e.value),
+                            ).props("outlined dense").classes("flex-1 min-w-[180px]")
+
+            def _render_receipt_card(it: dict, uid: int):
+                """渲染银行回单与差旅/报销小票的可编辑预览卡片及快捷生凭证操作。"""
+                sug = it.get("suggested_accounts") or {}
+                dir_map = {"inflow": ("收款流入", "positive"), "outflow": ("付款流出", "orange-9"), "expense": ("费用报销", "blue-8")}
+                dir_lbl, dir_col = dir_map.get(str(it.get("direction") or "expense"), ("费用报销", "blue-8"))
+
+                with ui.card().classes("w-full ocr-receipt-card"):
+                    with ui.card_section().classes("p-3 gap-2"):
+                        _render_card_header(it, uid)
+
+                        with ui.row().classes("items-center gap-2 flex-wrap"):
+                            ui.badge(dir_lbl, color=dir_col).props("outline")
+                            if it.get("bank_name"):
+                                ui.label(f"银行：{it['bank_name']}").classes("text-xs").style("color:var(--c-text-secondary)")
+                            if it.get("reference_no"):
+                                ui.label(f"回单/流水号：{it['reference_no']}").classes("text-xs").style("color:var(--c-text-secondary)")
+
+                        with ui.row().classes("w-full gap-2 flex-wrap"):
+                            date_ctrl = ui.input(
+                                label=_field_label_with_conf("交易日期", it, "transaction_date", required=True),
+                                value=str(it.get("transaction_date") or ""),
+                                on_change=lambda e, row=it: row.__setitem__("transaction_date", (e.value or "").strip()),
+                            ).props("type=date outlined dense").classes("w-40 flex-1 min-w-[140px]")
+                            _style_confidence_control(date_ctrl, it, "transaction_date", required=True)
+                            cp_ctrl = ui.input(
+                                label=_field_label_with_conf("对方户名 / 商户", it, "counterparty_name", required=True),
+                                value=str(it.get("counterparty_name") or ""),
+                                on_change=lambda e, row=it: row.__setitem__("counterparty_name", (e.value or "").strip()),
+                            ).props("outlined dense").classes("flex-1 min-w-[180px]")
+                            _style_confidence_control(cp_ctrl, it, "counterparty_name", required=True)
+                            amt_ctrl = ui.number(
+                                label=_field_label_with_conf("交易金额 *", it, "amount", required=True),
+                                value=float(it.get("amount") or 0),
+                                min=0,
+                                format="%.2f",
+                                on_change=lambda e, row=it: row.__setitem__("amount", round(float(e.value or 0), 2)),
+                            ).props("outlined dense").classes("w-36 flex-1 min-w-[130px]")
+                            _style_confidence_control(amt_ctrl, it, "amount", required=True)
+
+                        sum_ctrl = ui.input(
+                            label=_field_label_with_conf("凭证摘要 / 用途", it, "summary"),
+                            value=str(it.get("summary") or ""),
+                            on_change=lambda e, row=it: row.__setitem__("summary", (e.value or "").strip()),
+                        ).props("outlined dense").classes("w-full")
+                        _style_confidence_control(sum_ctrl, it, "summary")
+
+                        with ui.row().classes("w-full gap-2 flex-wrap"):
+                            d_code = str(it.get("debit_account_code") or sug.get("debit_account_code") or "")
+                            c_code = str(it.get("credit_account_code") or sug.get("credit_account_code") or "")
+                            local_opts = dict(acct_opts)
+                            if d_code and d_code not in local_opts:
+                                local_opts[d_code] = f"{d_code} {sug.get('debit_account_name', '')}".strip()
+                            if c_code and c_code not in local_opts:
+                                local_opts[c_code] = f"{c_code} {sug.get('credit_account_name', '')}".strip()
+
+                            def _set_rec_acct(row, code_key, name_key, code_val):
+                                """同步更新回单卡片所选借/贷方科目编码与名称。"""
+                                code_str = str(code_val or "").strip()
+                                row[code_key] = code_str
+                                row[name_key] = acct_name_map.get(code_str, "")
+
+                            ui.select(
+                                options=local_opts,
+                                value=d_code or None,
+                                label="借方科目",
+                                on_change=lambda e, row=it: _set_rec_acct(row, "debit_account_code", "debit_account_name", e.value),
+                            ).props("outlined dense").classes("flex-1 min-w-[180px]")
+                            ui.select(
+                                options=local_opts,
+                                value=c_code or None,
+                                label="贷方科目",
+                                on_change=lambda e, row=it: _set_rec_acct(row, "credit_account_code", "credit_account_name", e.value),
+                            ).props("outlined dense").classes("flex-1 min-w-[180px]")
+
+                        with ui.row().classes("w-full justify-end gap-2 flex-wrap pt-1"):
+                            def _create_single_receipt(auto_post: bool, row=it):
+                                """将单张已核对的银行回单或报销小票直接生成平衡记账凭证。"""
+                                try:
+                                    op_uid = (state.current_user or {}).get("id")
+                                    res = create_voucher_from_receipt(
+                                        ledger_id,
+                                        dict(row),
+                                        auto_post=auto_post,
+                                        user_id=op_uid,
+                                    )
+                                    state._dashboard_cache = None
+                                    row["_created_voucher_no"] = res.get("voucher_no") or ""
+                                    row["_selected"] = False
+                                    status_txt = "已过账" if auto_post else "草稿"
+                                    show_toast(
+                                        f"已为「{row.get('filename') or '回单'}」生成{status_txt}凭证 {res.get('voucher_no')}",
+                                        "success",
+                                    )
+                                    _refresh_preview()
+                                    refresh_main()
+                                except Exception as exc:
+                                    show_toast(friendly_error(exc, "回单生成凭证"), "error")
+
+                            ui.button(
+                                "生成草稿凭证",
+                                icon="flash_on",
+                                color="secondary",
+                                on_click=lambda r=it: _create_single_receipt(False, r),
+                            ).props("dense outline no-caps")
+                            ui.button(
+                                "生成并过账",
+                                icon="check_circle",
+                                color="primary",
+                                on_click=lambda r=it: _create_single_receipt(True, r),
+                            ).props("dense unelevated no-caps")
+
+            def _refresh_preview():
+                """重绘已上传票据/回单的汇总统计条与可编辑解析预览卡片。"""
+                summary_row.clear()
+                preview_col.clear()
+                total_cnt = len(parsed_items)
+                inv_cnt = sum(1 for it in parsed_items if it.get("_kind") != "receipt")
+                rec_cnt = total_cnt - inv_cnt
+                sel_cnt = sum(1 for it in parsed_items if it.get("_selected"))
+                dup_cnt = sum(1 for it in parsed_items if it.get("is_duplicate"))
+
+                with summary_row:
+                    if total_cnt:
+                        parts = [f"已识别 {total_cnt} 份"]
+                        if inv_cnt and rec_cnt:
+                            parts.append(f"发票 {inv_cnt} / 回单小票 {rec_cnt}")
+                        parts.append(f"已勾选 {sel_cnt} 份")
+                        if dup_cnt:
+                            parts.append(f"疑似重复 {dup_cnt} 份")
+                        ui.label(" · ".join(parts)).classes("text-sm font-semibold")
+                        with ui.row().classes("gap-1.5 flex-wrap"):
+                            def _select_all(flag: bool):
+                                """全选或取消全选当前预览列表中的票据与回单。"""
+                                for it in parsed_items:
+                                    it["_selected"] = flag
+                                _refresh_preview()
+
+                            def _clear_all():
+                                """清空当前待导入票据与回单预览列表。"""
+                                parsed_items.clear()
+                                result_box.clear()
+                                _refresh_preview()
+
+                            ui.button("全选", on_click=lambda: _select_all(True)).props("flat dense no-caps size=sm")
+                            ui.button("全不选", on_click=lambda: _select_all(False)).props("flat dense no-caps size=sm")
+                            ui.button("清空", color="red", on_click=_clear_all).props("flat dense no-caps size=sm")
+
+                with preview_col:
+                    if not parsed_items:
+                        ui.label(
+                            "请点击上方区域选择数电票（XML / PDF / OFD）、扫描件 PDF、拍照发票或银行回单 / 报销小票（支持一次多选）。"
+                        ).classes("text-xs text-center py-4 w-full").style("color:var(--c-text-muted)")
+                        return
+
+                    for it in parsed_items:
+                        uid = it["_uid"]
+                        if it.get("_kind") == "receipt":
+                            _render_receipt_card(it, uid)
+                        else:
+                            _render_invoice_card(it, uid)
+
+            async def _on_upload_einvoice(event):
+                """异步读取上传文件并在后台线程执行离线 PaddleOCR / 数电票解析后刷新预览。"""
+                in_flight["count"] += 1
+                fname = "invoice"
+                try:
+                    fobj = getattr(event, "file", None)
+                    if fobj is not None:
+                        fname = fobj.name
+                        raw_bytes = await fobj.read()
+                    else:
+                        fname = getattr(event, "name", "invoice.xml")
+                        raw_bytes = event.content.read()
+
+                    if not getattr(dialog, "is_deleted", False):
+                        ocr_loading_lbl.text = f"正在离线识别「{fname}」（本地推理，不阻塞页面操作）..."
+                        ocr_loading_row.set_visibility(True)
+
+                    parsed = await asyncio.to_thread(
+                        _parse_uploaded_document,
+                        fname,
+                        raw_bytes,
+                        ledger_id=ledger_id,
+                        doc_mode=mode_state["mode"],
+                    )
+                    if getattr(dialog, "is_deleted", False):
+                        return
+
+                    seq_counter["n"] += 1
+                    sug = parsed.get("suggested_accounts") or {}
+                    parsed["_uid"] = seq_counter["n"]
+                    if parsed.get("_kind") == "receipt":
+                        parsed["_selected"] = not bool(parsed.get("needs_manual_fill"))
+                        parsed["debit_account_code"] = sug.get("debit_account_code") or ""
+                        parsed["debit_account_name"] = sug.get("debit_account_name") or acct_name_map.get(parsed["debit_account_code"], "")
+                        parsed["credit_account_code"] = sug.get("credit_account_code") or ""
+                        parsed["credit_account_name"] = sug.get("credit_account_name") or acct_name_map.get(parsed["credit_account_code"], "")
+                    else:
+                        parsed["_selected"] = not bool(parsed.get("is_duplicate"))
+                        parsed["primary_account_code"] = sug.get("primary_account_code") or ""
+                        parsed["primary_account_name"] = sug.get("primary_account_name") or acct_name_map.get(parsed["primary_account_code"], "")
+                        parsed["settlement_account_code"] = sug.get("settlement_account_code") or ""
+                        parsed["settlement_account_name"] = sug.get("settlement_account_name") or acct_name_map.get(parsed["settlement_account_code"], "")
+
+                    parsed_items.append(parsed)
+                    _refresh_preview()
+
+                    src_lbl, _ = _format_ocr_source_badge(parsed)
+                    if parsed.get("_kind") == "receipt":
+                        amt_val = float(parsed.get("amount") or 0.0)
+                        if parsed.get("needs_manual_fill"):
+                            show_toast(f"「{fname}」已识别（{src_lbl}），请补充标黄字段后生成凭证", "info")
+                        else:
+                            show_toast(f"「{fname}」识别成功（{src_lbl} · ¥{amt_val:,.2f}）", "success")
+                    elif parsed.get("is_duplicate"):
+                        show_toast(f"「{fname}」已识别，但检测到疑似重复发票，默认未勾选", "warning")
+                    elif parsed.get("needs_manual_fill"):
+                        show_toast(f"「{fname}」已识别（{src_lbl}），请核对标黄字段后生成凭证", "info")
+                    else:
+                        show_toast(
+                            f"「{fname}」识别成功（{src_lbl} · 价税合计 ¥{float(parsed.get('total_with_tax') or 0):,.2f}）",
+                            "success",
+                        )
+                except Exception as exc:
+                    if not getattr(dialog, "is_deleted", False):
+                        show_toast(friendly_error(exc, "识别票据文件"), "error")
+                finally:
+                    in_flight["count"] = max(0, in_flight["count"] - 1)
+                    if in_flight["count"] == 0 and not getattr(dialog, "is_deleted", False):
+                        ocr_loading_row.set_visibility(False)
+
+            with upload_slot:
+                ui.upload(
+                    label="点击拍照 / 拖拽批量上传（数电票 XML / PDF / OFD · 扫描 PDF · 发票照片 · 银行回单 / 报销小票）",
+                    auto_upload=True,
+                    multiple=True,
+                    on_upload=_on_upload_einvoice,
+                ).props('accept=".xml,.pdf,.ofd,image/*" flat bordered no-thumbnails').classes("w-full ocr-compact-uploader")
+
+            _refresh_preview()
+
+        with ui.card_section().classes("ocr-dialog-footer shrink-0 row justify-end gap-2 flex-wrap").style(
+            "flex:0 0 auto;padding:10px 16px;border-top:1px solid var(--c-border);background:#FFFFFF;"
+        ):
+            ui.button("关闭", on_click=dialog.close).props("flat no-caps")
+
+            def _run_batch(auto_post: bool):
+                """对已勾选的所有数电票与回单/小票执行一键批量入账并生成平衡会计凭证。"""
+                chosen_inv = [dict(it) for it in parsed_items if it.get("_selected") and it.get("_kind") != "receipt"]
+                chosen_rec = [it for it in parsed_items if it.get("_selected") and it.get("_kind") == "receipt"]
+                if not chosen_inv and not chosen_rec:
+                    show_toast("请先上传并勾选至少一张发票或回单/小票", "warning")
+                    return
+                try:
+                    op_uid = (state.current_user or {}).get("id")
+                    created_inv = 0
+                    created_vch = 0
+                    skipped_dup = 0
+                    all_errs: list[str] = []
+
+                    if chosen_inv:
+                        res = batch_import_and_generate_vouchers(
+                            ledger_id,
+                            chosen_inv,
+                            auto_post=auto_post,
+                            user_id=op_uid,
+                        )
+                        created_inv += int(res.get("created_invoices") or 0)
+                        created_vch += int(res.get("created_vouchers") or 0)
+                        skipped_dup += int(res.get("skipped_duplicates") or 0)
+                        for er in (res.get("errors") or []):
+                            if isinstance(er, str):
+                                all_errs.append(er)
+                            else:
+                                all_errs.append(
+                                    f"{er.get('invoice_no') or er.get('filename') or '发票'}：{er.get('error') or er.get('message') or '生成失败'}"
+                                )
+
+                    for rec_row in chosen_rec:
+                        try:
+                            rec_res = create_voucher_from_receipt(
+                                ledger_id,
+                                dict(rec_row),
+                                auto_post=auto_post,
+                                user_id=op_uid,
+                            )
+                            rec_row["_created_voucher_no"] = rec_res.get("voucher_no") or ""
+                            rec_row["_selected"] = False
+                            created_vch += 1
+                        except Exception as rec_exc:
+                            all_errs.append(
+                                f"{rec_row.get('filename') or '回单/小票'}：{friendly_error(rec_exc, '回单生凭证')}"
+                            )
+
+                    state._dashboard_cache = None
+                    result_box.clear()
+                    total_selected = len(chosen_inv) + len(chosen_rec)
+                    msg = f"已处理 {total_selected} 份：生成凭证 {created_vch} 张"
+                    if created_inv:
+                        msg = f"已处理 {total_selected} 份：登记发票 {created_inv} 张，生成凭证 {created_vch} 张"
+                    if skipped_dup:
+                        msg += f"，跳过重复 {skipped_dup} 张"
+                    if all_errs:
+                        msg += f"，{len(all_errs)} 份需人工核对"
+                        with result_box:
+                            for er_txt in all_errs:
+                                with ui.row().classes("items-center gap-1.5"):
+                                    ui.icon("warning", color="negative", size="15px")
+                                    ui.label(er_txt).classes("text-xs text-negative")
+                        show_toast(msg, "warning")
+                        _refresh_preview()
+                        refresh_main()
+                    else:
+                        show_toast(msg, "success")
+                        dialog.close()
+                        refresh_main()
+                except Exception as exc:
+                    show_toast(friendly_error(exc, "批量生成凭证"), "error")
+
+            ui.button("一键批量生成草稿凭证", icon="flash_on", color="secondary", on_click=lambda: _run_batch(False)).props("outline no-caps")
+            ui.button("一键批量生成并过账", icon="check_circle", color="primary", on_click=lambda: _run_batch(True)).props("unelevated no-caps")
     dialog.open()
-
-
-def _do_ocr_upload(dialog, ledger_id, upload_event):
-    """处理上传的发票图片并调用 OCR 识别服务解析票面信息。"""
-    result = ReportService.ocr_recognize_invoice(upload_event.file.name)
-    if result.get("status") == "mock":
-        show_toast(result["message"], "info")
-    else:
-        show_toast("OCR识别成功", "success")
-    dialog.close()
-    refresh_main()

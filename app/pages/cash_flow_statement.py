@@ -6,6 +6,7 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast, navigate, refresh_main
 from app.utils.pdf import build_pdf
 from app.services import LedgerService, ReportService
+from app.utils.error_messages import friendly_error
 
 
 def _resolve_cash_flow_export_path(fname: str, filepath=None) -> tuple[str, str]:
@@ -158,7 +159,7 @@ def _export_cash_flow_excel(method="direct", filepath=None):
         show_toast(f"✅ 现金流量表已导出 → {fname}", "success")
         return fpath
     except Exception as e:
-        show_toast(f"❌ Excel导出失败: {e}", "error")
+        show_toast(friendly_error(e, "导出现金流量表 Excel"), "error")
         return None
 
 
@@ -204,7 +205,7 @@ def _export_cash_flow_pdf(method="direct", filepath=None):
         show_toast(f"✅ 现金流量表PDF已导出 → {fname}", "success")
         return fpath
     except Exception as e:
-        show_toast(f"❌ PDF导出失败: {e}", "error")
+        show_toast(friendly_error(e, "导出现金流量表 PDF"), "error")
         return None
 
 

@@ -8,6 +8,7 @@ from app.components.ui_components import HeroKpiCard, TickerKpiStrip, EmptyState
 from app.services import LedgerService, ReportService, VoucherService
 from app.services.backup import _backup_status, _AUTO_BACKUP_DIR, _AUTO_BACKUP_INTERVAL_HOURS
 from app.utils.period import generate_periods
+from app.utils.error_messages import friendly_error
 from database.connection import DB_PATH
 
 _AUTO_BACKUP_ENABLED = True
@@ -535,7 +536,7 @@ def render_dashboard():
                     else:
                         EmptyState(icon="bar_chart", message="暂无趋势数据")
                 except Exception as exc:
-                    EmptyState(icon="error_outline", message=f"图表加载失败：{exc}")
+                    EmptyState(icon="error_outline", message=friendly_error(exc, "收支趋势图加载"))
 
         # 右侧：费用占比饼图
         with ui.card().style("flex-direction: column;"):
@@ -565,7 +566,7 @@ def render_dashboard():
                     else:
                         EmptyState(icon="pie_chart", message="本月暂无费用发生额")
                 except Exception as exc:
-                    EmptyState(icon="error_outline", message=f"图表加载失败：{exc}")
+                    EmptyState(icon="error_outline", message=friendly_error(exc, "费用占比图加载"))
 
     # ── 第四行：系统健康状态面板（复用顶部已获取的 _health，零重复查询）──
     try:

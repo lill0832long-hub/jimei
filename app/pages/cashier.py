@@ -4,6 +4,7 @@ from app.components.ui_components import SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast
 from app.services import AccountService
+from app.utils.error_messages import friendly_error
 
 
 def _cash_report_rows(ledger_id, start_date, end_date):
@@ -33,7 +34,7 @@ def _refresh_cash_report(ledger_id, start_date, end_date, table):
         table.update()
         show_toast("资金报表已更新", "success")
     except Exception as exc:
-        show_toast(f"资金报表查询失败: {exc}", "error")
+        show_toast(friendly_error(exc, "查询资金报表"), "error")
 
 
 def render_cash_report_panel(lid):

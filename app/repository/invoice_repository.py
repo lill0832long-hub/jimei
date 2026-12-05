@@ -1,14 +1,22 @@
 """发票台账仓储 — 管理进销项发票主档、明细行及凭证关联状态。"""
-from sqlalchemy import case, func, select, text
+from sqlalchemy import case, func, select
 from app.models.invoice import Invoice, InvoiceVoucher
 from app.models.voucher import JournalEntry, Voucher
-from app.models.base import get_db as _default_get_db, get_db, get_read_db
+from app.models.voucher_workflow import VoucherWorkflow
+from app.models.base import get_db as _default_get_db, get_db, get_read_db, get_write_db
+from app.repository._dialect import begin_immediate_if_sqlite
+from app.repository.voucher_repository import _is_period_closed_in_session
 from .base import BaseRepository
 
 
 def _read_db():
     """优先使用无提交只读会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
     return get_read_db() if get_db is _default_get_db else get_db()
+
+
+def _write_db():
+    """优先使用微串行化写会话；若单元测试重写了模块级 get_db 则自动兼容回退。"""
+    return get_write_db() if get_db is _default_get_db else get_db()
 
 
 class InvoiceRepository(BaseRepository):
@@ -107,7 +115,7 @@ class InvoiceRepository(BaseRepository):
     async def create(self, ledger_id: int, **kwargs):
         """持久化新建进项或销项发票记录。"""
         async with get_db() as session:
-            await session.execute(text("BEGIN IMMEDIATE"))
+            await begin_immediate_if_sqlite(session)
             duplicate = await session.execute(
                 select(Invoice.id).where(
                     Invoice.ledger_id == ledger_id,
@@ -125,7 +133,7 @@ class InvoiceRepository(BaseRepository):
     async def link_voucher(self, ledger_id: int, invoice_id: int, voucher_no: str):
         """写入发票与记账凭证号的关联记录（一票一凭证约束）。"""
         async with get_db() as session:
-            await session.execute(text("BEGIN IMMEDIATE"))
+            await begin_immediate_if_sqlite(session)
             invoice_result = await session.execute(
                 select(Invoice).where(
                     Invoice.id == invoice_id,
@@ -170,10 +178,16 @@ class InvoiceRepository(BaseRepository):
         voucher_date: str,
         description: str,
         entries: list,
+        voucher_status: str = "draft",
+        user_id: int = None,
     ):
-        """在单事务内根据发票自动生成记账凭证并建立关联。"""
-        async with get_db() as session:
-            await session.execute(text("BEGIN IMMEDIATE"))
+        """在单事务内校验期间未结账并根据已登记发票自动生成记账凭证及关联。"""
+        async with _write_db() as session:
+            await begin_immediate_if_sqlite(session)
+            closed, period_str = await _is_period_closed_in_session(session, ledger_id, voucher_date)
+            if closed:
+                raise PermissionError(f"会计期间 {period_str} 已结账，禁止由发票生成凭证，请先执行反结账")
+
             invoice_result = await session.execute(
                 select(Invoice).where(
                     Invoice.id == invoice_id,
@@ -208,6 +222,7 @@ class InvoiceRepository(BaseRepository):
                     break
                 sequence += 1
 
+            status_val = "posted" if voucher_status == "posted" else "draft"
             voucher = Voucher(
                 ledger_id=ledger_id,
                 voucher_no=voucher_no,
@@ -215,7 +230,7 @@ class InvoiceRepository(BaseRepository):
                 description=description,
                 total_debit=total_debit,
                 total_credit=total_credit,
-                status="draft",
+                status=status_val,
             )
             session.add(voucher)
             await session.flush()
@@ -239,10 +254,118 @@ class InvoiceRepository(BaseRepository):
                 voucher_id=voucher.id,
                 ledger_id=ledger_id,
             ))
+            if status_val == "posted":
+                session.add(VoucherWorkflow(
+                    voucher_id=voucher.id,
+                    ledger_id=ledger_id,
+                    action="post",
+                    from_status="draft",
+                    to_status="posted",
+                    user_id=user_id,
+                    comment="数电票批量自动生成并过账",
+                ))
             invoice.status = "verified"
             await session.flush()
             await session.refresh(voucher)
             return voucher
+
+    async def create_invoice_and_voucher_atomic(
+        self,
+        ledger_id: int,
+        invoice_payload: dict,
+        voucher_date: str,
+        description: str,
+        entries: list,
+        voucher_status: str = "draft",
+        user_id: int = None,
+    ) -> dict:
+        """在单一写事务内原子完成已结账检查、防重入库发票、生成平衡凭证与建立关联。"""
+        async with _write_db() as session:
+            await begin_immediate_if_sqlite(session)
+            closed, period_str = await _is_period_closed_in_session(session, ledger_id, voucher_date)
+            if closed:
+                raise PermissionError(f"会计期间 {period_str} 已结账，禁止由发票生成凭证，请先执行反结账")
+
+            duplicate = await session.execute(
+                select(Invoice.id).where(
+                    Invoice.ledger_id == ledger_id,
+                    Invoice.invoice_no == invoice_payload.get("invoice_no"),
+                )
+            )
+            if duplicate.scalar_one_or_none() is not None:
+                raise ValueError("同一账套已存在相同号码的发票")
+
+            total_debit = round(sum(float(item.get("debit") or 0) for item in entries), 2)
+            total_credit = round(sum(float(item.get("credit") or 0) for item in entries), 2)
+            if abs(total_debit - total_credit) > 0.01:
+                raise ValueError(f"借贷不平衡: 借方合计 {total_debit:.2f}, 贷方合计 {total_credit:.2f}")
+
+            invoice = Invoice(ledger_id=ledger_id, status="verified", **invoice_payload)
+            session.add(invoice)
+            await session.flush()
+
+            count_result = await session.execute(
+                select(func.count(Voucher.id)).where(Voucher.ledger_id == ledger_id)
+            )
+            sequence = int(count_result.scalar() or 0) + 1
+            while True:
+                voucher_no = f"PZ{ledger_id:02d}{sequence:06d}"
+                number_result = await session.execute(
+                    select(Voucher.id).where(Voucher.voucher_no == voucher_no)
+                )
+                if number_result.scalar_one_or_none() is None:
+                    break
+                sequence += 1
+
+            status_val = "posted" if voucher_status == "posted" else "draft"
+            voucher = Voucher(
+                ledger_id=ledger_id,
+                voucher_no=voucher_no,
+                date=voucher_date,
+                description=description,
+                total_debit=total_debit,
+                total_credit=total_credit,
+                status=status_val,
+            )
+            session.add(voucher)
+            await session.flush()
+
+            for entry_data in entries:
+                session.add(JournalEntry(
+                    ledger_id=ledger_id,
+                    voucher_id=voucher.id,
+                    account_code=entry_data["account_code"],
+                    account_name=entry_data["account_name"],
+                    debit=float(entry_data.get("debit") or 0),
+                    credit=float(entry_data.get("credit") or 0),
+                    summary=entry_data.get("summary", ""),
+                    tax_type=entry_data.get("tax_type"),
+                    tax_amount=entry_data.get("tax_amount"),
+                    tax_rate=entry_data.get("tax_rate"),
+                ))
+
+            session.add(InvoiceVoucher(
+                invoice_id=invoice.id,
+                voucher_id=voucher.id,
+                ledger_id=ledger_id,
+            ))
+            if status_val == "posted":
+                session.add(VoucherWorkflow(
+                    voucher_id=voucher.id,
+                    ledger_id=ledger_id,
+                    action="post",
+                    from_status="draft",
+                    to_status="posted",
+                    user_id=user_id,
+                    comment="数电票批量自动生成并过账",
+                ))
+            await session.flush()
+            return {
+                "invoice_id": invoice.id,
+                "voucher_id": voucher.id,
+                "voucher_no": voucher.voucher_no,
+                "voucher_status": status_val,
+            }
 
     async def get_vouchers(self, ledger_id: int, invoice_id: int):
         """查询指定发票已关联的全部记账凭证摘要列表。"""

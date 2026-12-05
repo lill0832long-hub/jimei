@@ -16,7 +16,7 @@ from app.models.portal import PortalMessage, PortalTicket, StatementConfirmation
 from app.models.registration import PortalRegistrationRequest
 from app.models.user import User
 from app.repository.base import BaseRepository
-from app.repository.cash_flow_repository import NOT_CLOSING_SQL_COND
+from app.repository._dialect import not_closing_sql
 from app.repository.counterparty_repository import ArApRepository
 
 VALID_DOC_CATEGORIES = {"invoice", "bank_slip", "contract", "other"}
@@ -1137,6 +1137,7 @@ class PortalRepository(BaseRepository):
             year_start = f"{yr:04d}-01-01"
             month_start = f"{yr:04d}-{mn:02d}-01"
             month_end = f"{yr:04d}-{mn:02d}-31"
+            not_closing_cond = not_closing_sql("v", session=session)
             fin = (
                 await session.execute(
                     text(
@@ -1144,12 +1145,12 @@ class PortalRepository(BaseRepository):
                         SELECT
                             COALESCE(SUM(CASE
                                 WHEN v.date >= :mstart AND a.category = '收入'
-                                     AND {NOT_CLOSING_SQL_COND}
+                                     AND {not_closing_cond}
                                 THEN COALESCE(je.credit, 0) - COALESCE(je.debit, 0)
                                 ELSE 0 END), 0) AS revenue,
                             COALESCE(SUM(CASE
                                 WHEN v.date >= :mstart AND a.category = '费用'
-                                     AND {NOT_CLOSING_SQL_COND}
+                                     AND {not_closing_cond}
                                 THEN COALESCE(je.debit, 0) - COALESCE(je.credit, 0)
                                 ELSE 0 END), 0) AS expense,
                             COALESCE(SUM(CASE

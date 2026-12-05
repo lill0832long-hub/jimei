@@ -4,6 +4,7 @@ from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import VoucherService, AccountService
+from app.utils.error_messages import friendly_error
 
 
 def render_scheduled_tasks_panel(lid: int):
@@ -135,7 +136,7 @@ def _do_save_template(d, ledger_id, name, vtype, desc, rows, acct_options):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "保存定期凭证模板"), "error")
 
 
 def _show_schedule_dialog(ledger_id: int):
@@ -186,7 +187,7 @@ def _do_add_schedule(d, ledger_id, name, template_id, cron, next_run):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "新增定期凭证任务"), "error")
 
 
 def _quick_template(ledger_id: int, template_type: str):
@@ -225,4 +226,4 @@ def _quick_template(ledger_id: int, template_type: str):
         show_toast(f"✅ 模板「{t['name']}」创建成功", "success")
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "应用快捷模板"), "error")

@@ -11,6 +11,8 @@
 3. 在线往来对账单查看、一键签认或异议自动建工单
 4. 专属会计在线工单对话与附件收发
 """
+import asyncio
+import os
 from datetime import date
 
 from nicegui import ui
@@ -20,7 +22,74 @@ from app.services import (
     LedgerService,
     PortalService,
 )
+from app.services.einvoice_parser import parse_einvoice_bytes, parse_receipt_bytes
 from app.version import APP_TITLE
+from app.utils.error_messages import friendly_error
+
+_PORTAL_OCR_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".pdf")
+_PORTAL_OCR_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _extract_portal_ocr_summary(fname: str, raw: bytes, doc_category: str, ledger_id: int) -> dict:
+    """在后台线程对客户上传的发票/回单照片或 PDF 执行离线 PaddleOCR 预提取（异常安全静默降级）。"""
+    ext = os.path.splitext(str(fname or ""))[1].lower()
+    if ext not in _PORTAL_OCR_EXTS or not raw or len(raw) > _PORTAL_OCR_MAX_BYTES:
+        return {"ok": False, "skipped": True}
+    cat = str(doc_category or "invoice").strip().lower()
+    if cat not in ("invoice", "bank_slip"):
+        return {"ok": False, "skipped": True}
+
+    try:
+        if cat == "bank_slip":
+            rec = parse_receipt_bytes(fname, raw, ledger_id=ledger_id)
+            parts: list[str] = []
+            lbl = str(rec.get("receipt_type_label") or "银行回单").strip()
+            if lbl:
+                parts.append(lbl)
+            cp = str(rec.get("counterparty_name") or "").strip()
+            if cp:
+                parts.append(f"对方 {cp[:28]}")
+            amt = float(rec.get("amount") or 0.0)
+            if amt > 0:
+                parts.append(f"金额 ¥{amt:,.2f}")
+            tx_date = str(rec.get("transaction_date") or "").strip()
+            if tx_date and (amt > 0 or cp):
+                parts.append(tx_date)
+            if amt > 0 or cp:
+                return {
+                    "ok": True,
+                    "kind": "receipt",
+                    "summary": " · ".join(parts),
+                    "confidence_pct": int(round(float(rec.get("ocr_confidence") or 0.0) * 100)),
+                    "parse_source": str(rec.get("parse_source") or "paddleocr_receipt"),
+                }
+            return {"ok": False}
+
+        inv = parse_einvoice_bytes(fname, raw, ledger_id=ledger_id)
+        inv_no = str(inv.get("invoice_no") or "").strip()
+        seller = str(inv.get("seller_name") or "").strip()
+        gross = float(inv.get("total_with_tax") or 0.0)
+        inv_date = str(inv.get("invoice_date") or "").strip()
+        parts = []
+        if inv_no:
+            parts.append(f"发票号 {inv_no}")
+        if seller:
+            parts.append(f"销方 {seller[:28]}")
+        if gross > 0:
+            parts.append(f"价税合计 ¥{gross:,.2f}")
+        if inv_date and (inv_no or gross > 0):
+            parts.append(inv_date)
+        if inv_no or gross > 0 or seller:
+            return {
+                "ok": True,
+                "kind": "invoice",
+                "summary": " · ".join(parts),
+                "confidence_pct": int(round(float(inv.get("ocr_confidence") or 0.0) * 100)),
+                "parse_source": str(inv.get("parse_source") or ""),
+            }
+        return {"ok": False}
+    except Exception:
+        return {"ok": False}
 
 _DOC_CAT_LABELS = {
     "invoice": "发票",
@@ -88,6 +157,8 @@ _PORTAL_CSS = """
   .portal-desktop-tabs .q-tab { flex-shrink: 0; white-space: nowrap; min-height: 44px; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   .portal-msg-client { background: var(--p-accent-soft); border: 1px solid #F5C2CB; border-radius: 10px; padding: 10px 12px; max-width: 85%; margin-left: auto; word-break: break-word; }
   .portal-msg-staff { background: #F8FAFC; border: 1px solid var(--p-border); border-radius: 10px; padding: 10px 12px; max-width: 85%; margin-right: auto; word-break: break-word; }
+  .ocr-compact-uploader .q-uploader__list { min-height: 0; max-height: 88px; padding: 4px 8px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  .ocr-compact-uploader .q-uploader__file { min-height: 0; padding: 4px 8px; }
   .portal-bottom-nav { display: none; }
   @media (max-width: 1199px) {
     .portal-shell .q-btn,
@@ -194,7 +265,7 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
                     _toast("登录密码已修改成功！", "success")
                     dlg.close()
                 except Exception as exc:
-                    _toast(str(exc), "error")
+                    _toast(friendly_error(exc, "修改密码"), "error")
             with ui.card_section().classes("row justify-end gap-2 pt-0"):
                 ui.button("取消", on_click=dlg.close).props("flat no-caps")
                 ui.button("确认修改", color="primary", on_click=_do_chg).props("no-caps")
@@ -351,10 +422,18 @@ def _render_home_tab(ledger_id: int, cp_id, puser: dict, switch_tab):
 def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
     """渲染客户门户票据上传与审核进度查询页签。"""
     with ui.element("div").classes("portal-card p-4 w-full"):
-        ui.label("上传财务票据（发票 / 银行回单 / 合同）").classes("text-sm font-bold mb-2")
+        ui.label("上传财务票据（发票 / 银行回单 / 合同 · 图片与 PDF 自动离线识别）").classes("text-sm font-bold mb-2")
         with ui.row().classes("w-full gap-2 flex-wrap mb-2"):
             cat_sel = ui.select(options=_DOC_CAT_LABELS, value="invoice", label="票据类型").props("outlined dense").classes("w-40")
             note_inp = ui.input("票据说明（选填）", placeholder="例如：11月办公房租发票 / 招行付款回单").props("outlined dense").classes("flex-1 min-w-[200px]")
+
+        ocr_status_row = ui.row().classes("w-full items-center gap-2 px-3 py-2 rounded mb-2").style(
+            "background:#EFF6FF;border:1px solid #BFDBFE;color:#1E3A8A;"
+        )
+        with ocr_status_row:
+            ui.spinner("dots", size="sm", color="primary")
+            ocr_status_lbl = ui.label("正在上传并离线提取票据摘要，请稍候...").classes("text-xs font-medium")
+        ocr_status_row.set_visibility(False)
 
         def _render_docs_list():
             """刷新并渲染当前客户已上传票据的审核状态列表。"""
@@ -387,7 +466,7 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
                                     ui.link("下载", f"/api/v1/portal/documents/{d['id']}/download", new_tab=True).classes("text-xs text-primary font-medium ml-1")
 
         async def _on_upload(event):
-            """异步接收客户上传的财务票据文件并提交审核队列。"""
+            """异步接收客户上传的财务票据，非阻塞触发离线 OCR 摘要预提取后提交审核队列。"""
             try:
                 fobj = getattr(event, "file", None)
                 if fobj is not None:
@@ -396,26 +475,62 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
                 else:
                     fname = getattr(event, "name", "upload.pdf")
                     raw = event.content.read()
+
+                doc_cat = cat_sel.value or "invoice"
+                user_note = (note_inp.value or "").strip()
+                ext = os.path.splitext(str(fname or ""))[1].lower()
+                ocr_meta: dict = {"ok": False}
+
+                if ext in _PORTAL_OCR_EXTS and doc_cat in ("invoice", "bank_slip"):
+                    if not getattr(ocr_status_row, "is_deleted", False):
+                        ocr_status_lbl.text = f"正在上传「{fname}」并执行离线票据识别，请稍候..."
+                        ocr_status_row.set_visibility(True)
+                    try:
+                        ocr_meta = await asyncio.wait_for(
+                            asyncio.to_thread(_extract_portal_ocr_summary, fname, raw, doc_cat, ledger_id),
+                            timeout=25.0,
+                        )
+                    except Exception:
+                        ocr_meta = {"ok": False}
+                    finally:
+                        if not getattr(ocr_status_row, "is_deleted", False):
+                            ocr_status_row.set_visibility(False)
+
+                final_note = user_note
+                if ocr_meta.get("ok") and ocr_meta.get("summary"):
+                    ocr_tag = f"[OCR预提取] {ocr_meta['summary']}"
+                    final_note = f"{user_note} ｜ {ocr_tag}" if user_note else ocr_tag
+                    final_note = final_note[:300]
+
                 PortalService.upload_document(
                     ledger_id=ledger_id,
                     file_name=fname,
                     content=raw,
-                    doc_category=cat_sel.value or "invoice",
-                    client_note=(note_inp.value or "").strip(),
+                    doc_category=doc_cat,
+                    client_note=final_note,
                     uploaded_by=puser.get("id"),
                     counterparty_id=cp_id,
                 )
+                if getattr(list_box, "is_deleted", False):
+                    return
                 note_inp.value = ""
-                _toast(f"「{fname}」已上传，等待专属会计审核", "success")
+                if ocr_meta.get("ok") and ocr_meta.get("summary"):
+                    conf_pct = int(ocr_meta.get("confidence_pct") or 0)
+                    conf_txt = f"（置信度 {conf_pct}%）" if conf_pct > 0 else ""
+                    _toast(f"「{fname}」已上传 · 离线 OCR 已提取：{ocr_meta['summary']}{conf_txt}", "success")
+                else:
+                    _toast(f"「{fname}」已上传，等待专属会计审核", "success")
                 _render_docs_list()
             except Exception as exc:
-                _toast(str(exc), "error")
+                if not getattr(ocr_status_row, "is_deleted", False):
+                    ocr_status_row.set_visibility(False)
+                _toast(friendly_error(exc, "上传财务票据"), "error")
 
         ui.upload(
-            label="点击选择或拖拽上传（支持 JPG/PNG/PDF/Excel，≤10MB）",
+            label="点击拍照或拖拽上传（支持 JPG/PNG/WEBP/PDF/Excel，≤10MB，发票/回单自动离线识别）",
             auto_upload=True,
             on_upload=_on_upload,
-        ).props("accept=.jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv flat bordered").classes("w-full")
+        ).props("accept=.jpg,.jpeg,.png,.webp,.bmp,.pdf,.xlsx,.xls,.csv flat bordered no-thumbnails").classes("w-full ocr-compact-uploader")
 
         ui.separator().classes("my-3")
         ui.label("我的传票进度").classes("text-sm font-bold")
@@ -501,7 +616,7 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
                     dlg.close()
                     _load_stmt()
                 except Exception as exc:
-                    _toast(str(exc), "error")
+                    _toast(friendly_error(exc, "提交对账签认"), "error")
             with ui.card_section().classes("row justify-end gap-2 pt-0"):
                 ui.button("取消", on_click=dlg.close).props("flat no-caps")
                 ui.button(
@@ -526,7 +641,7 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
                 end_date=sel_state["end_date"],
             )
         except Exception as exc:
-            _toast(str(exc), "error")
+            _toast(friendly_error(exc, "加载往来对账单"), "error")
             return
 
         with stmt_area:
@@ -642,7 +757,7 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                     dlg.close()
                     _render_body()
                 except Exception as exc:
-                    _toast(str(exc), "error")
+                    _toast(friendly_error(exc, "提交咨询工单"), "error")
 
             with ui.card_section().classes("row justify-end gap-2 pt-0"):
                 ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -739,7 +854,7 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                             )
                                             _render_body()
                                         except Exception as exc:
-                                            _toast(str(exc), "error")
+                                            _toast(friendly_error(exc, "发送工单回复"), "error")
                                     reply_inp.on("keydown.enter", _send_reply)
                                     ui.button("发送", color="primary", icon="send", on_click=_send_reply).props("dense unelevated no-caps")
 
@@ -767,7 +882,7 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                         _toast(f"附件「{fname}」已发送", "success")
                                         _render_body()
                                     except Exception as exc:
-                                        _toast(str(exc), "error")
+                                        _toast(friendly_error(exc, "上传工单附件"), "error")
 
                                 ui.upload(
                                     label="📎 直接发送图片 / PDF / 表格附件（≤10MB）",

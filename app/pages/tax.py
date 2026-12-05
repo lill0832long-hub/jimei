@@ -4,6 +4,7 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.components.ui_components import SectionHeader
 from app.services import TaxService, LedgerService
+from app.utils.error_messages import friendly_error
 
 
 def render_tax():
@@ -148,7 +149,7 @@ def _save_tax_config(ledger_id, taxpayer_type, default_rate):
         show_toast("✅ 增值税配置已保存", "success")
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "保存增值税配置"), "error")
 
 
 def _show_add_rate_dialog(ledger_id):
@@ -179,4 +180,4 @@ def _do_add_rate(d, ledger_id, name, rate, desc):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "新增税率"), "error")

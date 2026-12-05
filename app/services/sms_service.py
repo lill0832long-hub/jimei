@@ -5,14 +5,19 @@
 - NIVO_SMS_PROVIDER=aliyun（对接阿里云短信服务 Dysmsapi）
 - NIVO_SMS_PROVIDER=tencent（对接腾讯云短信服务 SMS）
 """
-from datetime import datetime
+from datetime import datetime, timezone
+import base64
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
 import secrets
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Optional
 
 from sqlalchemy import and_, delete, select, update
@@ -63,8 +68,207 @@ def _sms_provider() -> str:
     return (os.getenv("NIVO_SMS_PROVIDER") or "mock").strip().lower()
 
 
+def _aliyun_percent_encode(val: str) -> str:
+    """按阿里云 RPC POP v1 签名规范执行 RFC 3986 百分号编码。"""
+    return urllib.parse.quote(str(val), safe="~").replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
+
+
+def sign_aliyun_dysmsapi_request(
+    params: dict,
+    access_key_secret: str,
+    *,
+    method: str = "POST",
+) -> tuple[str, str]:
+    """使用纯标准库计算阿里云短信服务（Dysmsapi）HMAC-SHA1 签名及规范查询串。
+
+    Returns:
+        `(signature_b64, signed_form_body)` 元组，可直接作为 POST 表单体提交。
+    """
+    sorted_items = sorted((str(k), str(v)) for k, v in params.items() if k != "Signature" and v is not None)
+    canonical_qs = "&".join(f"{_aliyun_percent_encode(k)}={_aliyun_percent_encode(v)}" for k, v in sorted_items)
+    string_to_sign = f"{method.upper()}&%2F&{_aliyun_percent_encode(canonical_qs)}"
+    digest = hmac.new(
+        f"{access_key_secret}&".encode("utf-8"),
+        string_to_sign.encode("utf-8"),
+        hashlib.sha1,
+    ).digest()
+    signature = base64.b64encode(digest).decode("ascii")
+    signed_body = f"Signature={_aliyun_percent_encode(signature)}&{canonical_qs}"
+    return signature, signed_body
+
+
+def sign_tencent_tc3_request(
+    payload: dict,
+    secret_id: str,
+    secret_key: str,
+    *,
+    host: str = "sms.tencentcloudapi.com",
+    region: str = "ap-guangzhou",
+    timestamp: Optional[int] = None,
+    action: str = "SendSms",
+    version: str = "2021-01-11",
+    service: str = "sms",
+) -> tuple[dict[str, str], bytes]:
+    """使用纯标准库计算腾讯云短信 API v3（TC3-HMAC-SHA256）完整鉴权请求头与 JSON 报文体。"""
+    ts = int(timestamp if timestamp is not None else time.time())
+    date_utc = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    body_bytes = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    hashed_payload = hashlib.sha256(body_bytes).hexdigest()
+
+    content_type = "application/json; charset=utf-8"
+    canonical_headers = (
+        f"content-type:{content_type}\n"
+        f"host:{host.lower()}\n"
+        f"x-tc-action:{action.lower()}\n"
+    )
+    signed_headers = "content-type;host;x-tc-action"
+    canonical_request = f"POST\n/\n\n{canonical_headers}\n{signed_headers}\n{hashed_payload}"
+    credential_scope = f"{date_utc}/{service}/tc3_request"
+    string_to_sign = (
+        f"TC3-HMAC-SHA256\n{ts}\n{credential_scope}\n"
+        f"{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
+    )
+
+    secret_date = hmac.new(f"TC3{secret_key}".encode("utf-8"), date_utc.encode("utf-8"), hashlib.sha256).digest()
+    secret_service = hmac.new(secret_date, service.encode("utf-8"), hashlib.sha256).digest()
+    secret_signing = hmac.new(secret_service, b"tc3_request", hashlib.sha256).digest()
+    signature = hmac.new(secret_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    auth_header = (
+        f"TC3-HMAC-SHA256 Credential={secret_id}/{credential_scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
+    headers = {
+        "Authorization": auth_header,
+        "Content-Type": content_type,
+        "Host": host,
+        "X-TC-Action": action,
+        "X-TC-Timestamp": str(ts),
+        "X-TC-Version": version,
+        "X-TC-Region": region,
+    }
+    return headers, body_bytes
+
+
+def _send_aliyun_sms(
+    phone: str,
+    code: str,
+    *,
+    access_key: str,
+    secret_key: str,
+    sign_name: str,
+    template_code: str,
+    endpoint: Optional[str] = None,
+    region: str = "cn-hangzhou",
+    timeout: float = 10.0,
+) -> dict:
+    """向阿里云 Dysmsapi（或自定义测试端点）发送 HMAC-SHA1 签名短信请求并核验回执。"""
+    target_url = (endpoint or os.getenv("NIVO_SMS_ENDPOINT") or "https://dysmsapi.aliyuncs.com/").strip()
+    params = {
+        "AccessKeyId": access_key,
+        "Action": "SendSms",
+        "Format": "JSON",
+        "PhoneNumbers": phone,
+        "RegionId": region,
+        "SignName": sign_name,
+        "SignatureMethod": "HMAC-SHA1",
+        "SignatureNonce": secrets.token_hex(12),
+        "SignatureVersion": "1.0",
+        "TemplateCode": template_code,
+        "TemplateParam": json.dumps({"code": code}, ensure_ascii=False),
+        "Timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "Version": "2017-05-25",
+    }
+    signature, form_body = sign_aliyun_dysmsapi_request(params, secret_key, method="POST")
+    req = urllib.request.Request(
+        target_url,
+        data=form_body.encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp_json = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body_txt = exc.read().decode("utf-8", errors="ignore") if exc.fp else str(exc)
+        raise RuntimeError(f"阿里云短信网关返回 HTTP {exc.code}: {body_txt[:200]}") from exc
+    except urllib.error.URLError as exc:
+        raise ConnectionError(f"阿里云短信网关连接失败: {exc.reason}") from exc
+
+    if str(resp_json.get("Code") or "").upper() != "OK":
+        raise RuntimeError(f"阿里云短信发送失败: {resp_json.get('Code')} - {resp_json.get('Message')}")
+    return {
+        "provider": "aliyun",
+        "sent": True,
+        "debug_code": None,
+        "request_id": resp_json.get("RequestId", ""),
+        "biz_id": resp_json.get("BizId", ""),
+        "signature": signature,
+    }
+
+
+def _send_tencent_sms(
+    phone: str,
+    code: str,
+    *,
+    secret_id: str,
+    secret_key: str,
+    sign_name: str,
+    template_id: str,
+    sdk_app_id: str,
+    endpoint: Optional[str] = None,
+    region: str = "ap-guangzhou",
+    timeout: float = 10.0,
+) -> dict:
+    """向腾讯云 SMS v3（或自定义测试端点）发送 TC3-HMAC-SHA256 签名短信请求并核验回执。"""
+    target_url = (endpoint or os.getenv("NIVO_SMS_ENDPOINT") or "https://sms.tencentcloudapi.com/").strip()
+    parsed = urllib.parse.urlparse(target_url)
+    host = parsed.netloc or "sms.tencentcloudapi.com"
+    e164_phone = phone if phone.startswith("+") else f"+86{phone}"
+    payload = {
+        "PhoneNumberSet": [e164_phone],
+        "SmsSdkAppId": sdk_app_id,
+        "SignName": sign_name,
+        "TemplateId": template_id,
+        "TemplateParamSet": [code],
+    }
+    headers, body_bytes = sign_tencent_tc3_request(
+        payload,
+        secret_id=secret_id,
+        secret_key=secret_key,
+        host=host,
+        region=region,
+    )
+    req = urllib.request.Request(target_url, data=body_bytes, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp_json = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body_txt = exc.read().decode("utf-8", errors="ignore") if exc.fp else str(exc)
+        raise RuntimeError(f"腾讯云短信网关返回 HTTP {exc.code}: {body_txt[:200]}") from exc
+    except urllib.error.URLError as exc:
+        raise ConnectionError(f"腾讯云短信网关连接失败: {exc.reason}") from exc
+
+    body_resp = resp_json.get("Response") if isinstance(resp_json, dict) else None
+    if not isinstance(body_resp, dict):
+        raise RuntimeError("腾讯云短信网关返回格式无效")
+    if body_resp.get("Error"):
+        err = body_resp["Error"]
+        raise RuntimeError(f"腾讯云短信发送失败: {err.get('Code')} - {err.get('Message')}")
+    status_set = body_resp.get("SendStatusSet") or []
+    if status_set and str(status_set[0].get("Code") or "").lower() != "ok":
+        raise RuntimeError(f"腾讯云短信下发被拒: {status_set[0].get('Code')} - {status_set[0].get('Message')}")
+    return {
+        "provider": "tencent",
+        "sent": True,
+        "debug_code": None,
+        "request_id": body_resp.get("RequestId", ""),
+        "serial_no": status_set[0].get("SerialNo", "") if status_set else "",
+    }
+
+
 def _dispatch_sms(phone: str, purpose: str, code: str) -> dict:
-    """按配置通道派发短信验证码（生产环境默认禁止降级使用 mock 通道）。"""
+    """按配置通道派发短信验证码（生产环境默认禁止降级使用 mock 通道，支持阿里云/腾讯云真实 HTTP 签名发送）。"""
     from app.security import is_production_env
     provider = _sms_provider()
     is_prod = is_production_env()
@@ -78,19 +282,50 @@ def _dispatch_sms(phone: str, purpose: str, code: str) -> dict:
         if not hide_dbg:
             print(f"[NIVO-SMS-MOCK] 手机号={phone} 场景={purpose} 验证码={code}（{SMS_TTL_SEC}秒有效）")
         return {"provider": "mock", "sent": True, "debug_code": None if hide_dbg else code}
-    if provider in ("aliyun", "tencent"):
-        # 生产对接钩子：校验关键配置已齐备，由对应云厂商 SDK/HTTP 发送
+    if provider == "aliyun":
         ak = os.getenv("NIVO_SMS_ACCESS_KEY", "").strip()
         sk = os.getenv("NIVO_SMS_SECRET_KEY", "").strip()
         sign = os.getenv("NIVO_SMS_SIGN_NAME", "").strip()
         tpl = os.getenv("NIVO_SMS_TEMPLATE_CODE", "").strip()
         if not (ak and sk and sign and tpl):
             raise RuntimeError(
-                f"短信通道 '{provider}' 缺少配置（需设置 NIVO_SMS_ACCESS_KEY / SECRET_KEY / SIGN_NAME / TEMPLATE_CODE）"
+                "短信通道 'aliyun' 缺少配置（需设置 NIVO_SMS_ACCESS_KEY / SECRET_KEY / SIGN_NAME / TEMPLATE_CODE）"
             )
-        # 生产环境中可在此接入阿里云 Dysmsapi 或腾讯云 SMS HTTP 接口
-        logger.info("[NIVO-SMS-%s] queued sms to %s (tpl=%s)", provider.upper(), phone, tpl)
-        return {"provider": provider, "sent": True, "debug_code": None}
+        region = os.getenv("NIVO_SMS_REGION", "cn-hangzhou").strip() or "cn-hangzhou"
+        res = _send_aliyun_sms(
+            phone,
+            code,
+            access_key=ak,
+            secret_key=sk,
+            sign_name=sign,
+            template_code=tpl,
+            region=region,
+        )
+        logger.info("[NIVO-SMS-ALIYUN] sent sms to %s (tpl=%s req=%s)", phone, tpl, res.get("request_id"))
+        return res
+    if provider == "tencent":
+        ak = os.getenv("NIVO_SMS_ACCESS_KEY", "").strip()
+        sk = os.getenv("NIVO_SMS_SECRET_KEY", "").strip()
+        sign = os.getenv("NIVO_SMS_SIGN_NAME", "").strip()
+        tpl = os.getenv("NIVO_SMS_TEMPLATE_CODE", "").strip()
+        app_id = os.getenv("NIVO_SMS_APP_ID", "").strip()
+        if not (ak and sk and sign and tpl and app_id):
+            raise RuntimeError(
+                "短信通道 'tencent' 缺少配置（需设置 NIVO_SMS_ACCESS_KEY / SECRET_KEY / SIGN_NAME / TEMPLATE_CODE / APP_ID）"
+            )
+        region = os.getenv("NIVO_SMS_REGION", "ap-guangzhou").strip() or "ap-guangzhou"
+        res = _send_tencent_sms(
+            phone,
+            code,
+            secret_id=ak,
+            secret_key=sk,
+            sign_name=sign,
+            template_id=tpl,
+            sdk_app_id=app_id,
+            region=region,
+        )
+        logger.info("[NIVO-SMS-TENCENT] sent sms to %s (tpl=%s req=%s)", phone, tpl, res.get("request_id"))
+        return res
     raise ValueError(f"不支持的短信通道: {provider}")
 
 

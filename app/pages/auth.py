@@ -4,6 +4,7 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast
 from app.services import AuthService, LedgerService
 from app.version import APP_TITLE, BRAND_NAME, VERSION_NAME
+from app.utils.error_messages import friendly_error
 
 
 def do_logout():
@@ -265,7 +266,7 @@ def do_login(username, password, login_btn, remember, username_input):
     try:
         login_rate_limiter.check_allowed(ip, username)
     except HTTPException as exc:
-        show_toast(str(exc.detail), "error")
+        show_toast(friendly_error(exc, "登录验证"), "error")
         login_btn.props(remove="loading")
         return
 
@@ -365,7 +366,7 @@ def _show_unified_register_dialog(init_invite: str = ""):
             else:
                 show_toast("短信验证码已发送，请注意查收", "success")
         except Exception as exc:
-            show_toast(str(exc), "error")
+            show_toast(friendly_error(exc, "发送短信验证码"), "error")
 
     dlg = ui.dialog()
     with dlg, ui.card().classes("w-[560px] max-w-[95vw] max-h-[92vh] overflow-y-auto"):
@@ -420,7 +421,7 @@ def _show_unified_register_dialog(init_invite: str = ""):
                             ok_msg=f"企业账套「{res['ledger']['name']}」创建成功，正在进入工作台…",
                         )
                     except Exception as exc:
-                        show_toast(str(exc), "error")
+                        show_toast(friendly_error(exc, "企业自助注册"), "error")
 
                 with ui.row().classes("w-full justify-end gap-2 mt-2"):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -442,7 +443,7 @@ def _show_unified_register_dialog(init_invite: str = ""):
                         inv_info.text = f"✓ 已校验：{info['ledger_name']} · {info['counterparty_name']}（有效至 {info['expires_at'][:16]}）"
                         inv_info.style("color:#0F766E")
                     except Exception as exc:
-                        inv_info.text = f"✗ {exc}"
+                        inv_info.text = f"✗ {friendly_error(exc, '校验邀请码')}"
                         inv_info.style("color:#C8102E")
 
                 if init_invite:
@@ -474,7 +475,7 @@ def _show_unified_register_dialog(init_invite: str = ""):
                         )
                         _finish_login_cookie(user, ledger_id=user.get("ledger_id"), ok_msg="客户账号激活成功，正在进入自助工作台…")
                     except Exception as exc:
-                        show_toast(str(exc), "error")
+                        show_toast(friendly_error(exc, "受邀账号注册"), "error")
 
                 with ui.row().classes("w-full justify-end gap-2 mt-2"):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -510,7 +511,7 @@ def _show_unified_register_dialog(init_invite: str = ""):
                         show_toast("开通申请已提交！请等待专属会计审批通过后在本页面登录", "success", duration=6000)
                         dlg.close()
                     except Exception as exc:
-                        show_toast(str(exc), "error")
+                        show_toast(friendly_error(exc, "提交客户开通申请"), "error")
 
                 with ui.row().classes("w-full justify-end gap-2 mt-2"):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")

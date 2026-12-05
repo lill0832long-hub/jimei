@@ -6,6 +6,7 @@ from app.components.ui_components import SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import LedgerService, VoucherService, ReportService
+from app.utils.error_messages import friendly_error
 
 def render_import():
     """渲染凭证批量导入页面，支持模板下载与 Excel 上传导入。"""
@@ -115,7 +116,7 @@ async def do_import(upload_event):
                 os.unlink(tmp_path)
             except OSError:
                 pass
-        show_toast(f"❌ 导入失败: {e}", "error")
+        show_toast(friendly_error(e, "批量导入凭证"), "error")
 
 
 def _generate_template():

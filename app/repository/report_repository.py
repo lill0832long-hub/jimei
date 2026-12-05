@@ -8,9 +8,9 @@ from app.models.account import Account
 from app.models.opening_balance import OpeningBalance
 from app.models.ledger import Ledger
 from app.models.base import get_db as _default_get_db, get_db, get_read_db
+from app.repository._dialect import is_closing_vno_sql
 from app.repository.cash_flow_repository import (
     CashFlowRepository,
-    IS_CLOSING_VNO_SQL_COND,
     not_closing_voucher_expr,
 )
 from app.repository._cache import (
@@ -1048,6 +1048,7 @@ class ReportRepository:
         # 2) 单条范围索引 SQL 聚合全年分月借贷发生额（精确识别 %结转% / %-CLOSE / 14 位数字编号 JZYYYYMMDDNNNN）
         ystart = f"{yr:04d}-01-01"
         yend = f"{yr:04d}-12-31"
+        closing_vno_cond = is_closing_vno_sql("v", session=session)
         agg_rows = (
             await session.execute(
                 text(
@@ -1056,7 +1057,7 @@ class ReportRepository:
                         CAST(substr(v.date, 6, 2) AS INTEGER) AS m,
                         je.account_code,
                         CASE WHEN v.description IS NULL OR v.description NOT LIKE '%结转%' THEN 0 ELSE 1 END AS is_closing,
-                        CASE WHEN {IS_CLOSING_VNO_SQL_COND} THEN 1 ELSE 0 END AS is_close_vno,
+                        CASE WHEN {closing_vno_cond} THEN 1 ELSE 0 END AS is_close_vno,
                         COALESCE(SUM(je.debit), 0) AS dr,
                         COALESCE(SUM(je.credit), 0) AS cr
                     FROM vouchers v
@@ -1225,7 +1226,7 @@ class ReportRepository:
                         Voucher.date >= min_start,
                         Voucher.date <= max_end,
                         Account.is_active == 1,
-                        not_closing_voucher_expr(),
+                        not_closing_voucher_expr(session=session),
                     )
                 )
                 .group_by(func.substr(Voucher.date, 1, 7), Account.category)
@@ -1275,7 +1276,7 @@ class ReportRepository:
                         Voucher.date <= month_end,
                         Account.category.in_(["收入", "费用"]),
                         Account.is_active == 1,
-                        not_closing_voucher_expr(),
+                        not_closing_voucher_expr(session=session),
                     )
                 )
                 .group_by(JournalEntry.account_code, JournalEntry.account_name, Account.category)
@@ -1321,7 +1322,7 @@ class ReportRepository:
                         Voucher.status == "posted",
                         Account.category.in_(["收入", "费用"]),
                         Account.is_active == 1,
-                        not_closing_voucher_expr(),
+                        not_closing_voucher_expr(session=session),
                     )
                 )
                 .group_by(func.substr(Voucher.date, 1, 7), Account.category)

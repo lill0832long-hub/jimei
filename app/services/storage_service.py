@@ -363,3 +363,24 @@ class StorageService:
             return None
         with open(abs_path, "rb") as fh:
             return fh.read()
+
+    @staticmethod
+    def delete_file(stored_path: Optional[str]) -> bool:
+        """按存储路径安全删除本地附件或 S3/OSS 对象（带 AWS SigV4 签名 DELETE）。"""
+        if not stored_path:
+            return False
+        if stored_path.startswith("s3://"):
+            cfg = _s3_config()
+            rest = stored_path[5:]
+            bucket, _, obj_key = rest.partition("/")
+            if bucket and bucket != cfg["bucket"]:
+                cfg = {**cfg, "bucket": bucket}
+            url, headers = _sign_s3_request("DELETE", obj_key, payload=b"", cfg=cfg)
+            req = urllib.request.Request(url, headers=headers, method="DELETE")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.status in (200, 202, 204)
+        abs_path = StorageService.resolve_safe_path(stored_path)
+        if not abs_path:
+            return False
+        os.remove(abs_path)
+        return True

@@ -3,6 +3,7 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import VoucherService
+from app.utils.error_messages import friendly_error
 
 
 def _get_user_id():
@@ -24,7 +25,7 @@ def do_submit_review(voucher_no):
         show_toast(f"凭证 {voucher_no} 已提交审核", "info")
         refresh_main()
     except Exception as e:
-        show_toast(f"提交审核失败: {e}", "error")
+        show_toast(friendly_error(e, "提交凭证审核"), "error")
 
 
 def do_approve_voucher(voucher_no):
@@ -36,7 +37,7 @@ def do_approve_voucher(voucher_no):
         show_toast(f"凭证 {voucher_no} 已审核通过，请点击「过账」完成入账", "success")
         refresh_main()
     except Exception as e:
-        show_toast(f"审核失败: {e}", "error")
+        show_toast(friendly_error(e, "审核凭证"), "error")
 
 
 def do_direct_post_voucher(voucher_no):
@@ -48,7 +49,7 @@ def do_direct_post_voucher(voucher_no):
         show_toast(f"✅ 凭证 {voucher_no} 已审核并过账", "success")
         refresh_main()
     except Exception as e:
-        show_toast(f"过账失败: {e}", "error")
+        show_toast(friendly_error(e, "直接过账凭证"), "error")
 
 
 def do_reject_voucher(voucher_no, reason="审核拒绝"):
@@ -60,7 +61,7 @@ def do_reject_voucher(voucher_no, reason="审核拒绝"):
         show_toast(f"凭证 {voucher_no} 已退回草稿", "warning")
         refresh_main()
     except Exception as e:
-        show_toast(f"驳回失败: {e}", "error")
+        show_toast(friendly_error(e, "驳回凭证"), "error")
 
 
 def show_reject_dialog(voucher_no):
@@ -101,7 +102,7 @@ def do_post_voucher(voucher_no):
         show_toast(f"凭证 {voucher_no} 已过账", "success")
         refresh_main()
     except Exception as e:
-        show_toast(f"过账失败: {e}", "error")
+        show_toast(friendly_error(e, "凭证过账"), "error")
 
 
 def do_delete_voucher(voucher_no):
@@ -114,7 +115,7 @@ def do_delete_voucher(voucher_no):
         state.selected_voucher_no = None
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "删除凭证"), "error")
 
 
 def show_reverse_dialog(voucher_no):
@@ -151,4 +152,4 @@ def _do_reverse(d, voucher_no, reason):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "冲销凭证"), "error")

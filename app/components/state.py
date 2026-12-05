@@ -6,8 +6,14 @@ _sidebar_container / _tab_bar_container / _tab_contents / tabs / current_page / 
 在测试或启动阶段（无 NiceGUI client 上下文）自动回退到进程级默认实例，保持 100% API 兼容。
 """
 from collections import OrderedDict
+import contextvars
 from datetime import datetime
+import weakref
 from app.services import LedgerService
+
+# 任务级活跃 NiceGUI 客户端缓存：仅当当前事件处理器的触发源节点刚被 container.clear() 删除、
+# 导致 Slot.get_stack() 仅剩失效栈帧时用于兜底找回同一 asyncio Task 的真实客户端，严禁跨客户端串台。
+_LAST_CLIENT_CTX: contextvars.ContextVar = contextvars.ContextVar("nivo_last_client_ctx", default=None)
 
 
 def _get_ledgers():
@@ -208,9 +214,9 @@ class _ClientStateProxy:
         object.__setattr__(self, "_default", State())
         object.__setattr__(self, "_clients", OrderedDict())
 
-    def _current(self) -> State:
-        """根据当前 NiceGUI 客户端上下文定位独立的 State 实例（自动回退进程默认态）。"""
-        cid = None
+    def _resolve_live_client(self):
+        """解析当前执行上下文的活跃 NiceGUI Client（若触发源槽位刚被 clear 销毁则回退同任务缓存）。"""
+        stack = []
         try:
             # 必须直接读取 Slot.get_stack()，避免导入期访问 context.client 触发 NiceGUI script_mode
             # 倒序扫描栈帧，防止容器 .clear() 同步清理当前子元素后栈顶 slot 失效
@@ -220,12 +226,40 @@ class _ClientStateProxy:
                 try:
                     client = slot.parent.client
                     cid = getattr(client, "id", None) if client is not None else None
-                    if cid:
-                        break
+                    if cid and not getattr(client, "_deleted", False):
+                        try:
+                            client_ref = weakref.ref(client)
+                        except TypeError:
+                            client_ref = None
+                        _LAST_CLIENT_CTX.set((cid, client_ref))
+                        return cid, client
                 except Exception:
                     continue
         except Exception:
-            cid = None
+            stack = []
+
+        # 仅当调用栈中确实存在已失效的 NiceGUI 槽位（说明正处于被 clear 后的事件回调内）时回退同任务客户端
+        if stack:
+            cached = _LAST_CLIENT_CTX.get()
+            if cached is not None:
+                last_cid, client_ref = cached
+                if client_ref is None:
+                    if last_cid:
+                        return last_cid, None
+                else:
+                    live_client = client_ref()
+                    if last_cid and live_client is not None and not getattr(live_client, "_deleted", False):
+                        return last_cid, live_client
+        return None, None
+
+    def get_active_client(self):
+        """返回当前协程上下文关联的活跃 NiceGUI Client（不存在或已销毁时返回 None）。"""
+        _cid, client = self._resolve_live_client()
+        return client
+
+    def _current(self) -> State:
+        """根据当前 NiceGUI 客户端上下文定位独立的 State 实例（自动回退进程默认态）。"""
+        cid, _client = self._resolve_live_client()
         if not cid:
             return object.__getattribute__(self, "_default")
 

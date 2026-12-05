@@ -3,6 +3,7 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import LedgerService, AccountService, AuthService
+from app.utils.error_messages import friendly_error
 
 
 def _require_wizard_admin():
@@ -262,7 +263,7 @@ def render_setup_wizard():
             show_toast(f"✅ 成功导入 {count} 个科目", "success")
             _go_step(3)
         except Exception as e:
-            show_toast(f"❌ 导入失败：{e}", "error")
+            show_toast(friendly_error(e, "导入标准会计科目"), "error")
 
     def _finish_wizard():
         """校验权限并执行账套创建、科目配置与期初余额落库完成初始化。"""
@@ -287,7 +288,7 @@ def render_setup_wizard():
             show_toast("🎉 欢迎开始使用 Nivo！", "success")
             refresh_main()
         except Exception as e:
-            show_toast(f"❌ 初始化失败：{e}", "error")
+            show_toast(friendly_error(e, "完成账套初始化"), "error")
 
     d = ui.dialog().props("maximized")
     dialog_ref[0] = d

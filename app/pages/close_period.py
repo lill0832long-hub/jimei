@@ -3,6 +3,7 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, format_amount, refresh_main
 from app.services import LedgerService, ReportService, VoucherService
+from app.utils.error_messages import friendly_error
 
 
 def render_close_period():
@@ -38,7 +39,7 @@ def render_close_period():
         checklist.append(("损益数据有效", total_rev > 0 or total_exp > 0,
                           "收入和费用均为0" if total_rev == 0 and total_exp == 0 else "数据有效"))
     except Exception as e:
-        checklist.append(("系统检查", False, f"检查异常: {e}"))
+        checklist.append(("系统检查", False, friendly_error(e, "期末结账前检查")))
 
     is_closed = period.get("closed", False)
     all_passed = all(ok for _, ok, _ in checklist) and not is_closed
@@ -146,7 +147,7 @@ def _do_reverse_close(dialog):
         state._dashboard_cache = None
         refresh_main()
     except Exception as e:
-        show_toast(f"反结转失败：{str(e)}", "error")
+        show_toast(friendly_error(e, "执行反结转"), "error")
 
 
 def do_close_period(d):
@@ -162,7 +163,7 @@ def do_close_period(d):
                 show_toast(f"借贷不平衡，差额 {format_amount(diff)}，请先修正凭证", "error")
                 return
     except Exception as e:
-        show_toast(f"余额校验异常: {e}", "error")
+        show_toast(friendly_error(e, "校验期末余额"), "error")
         return
 
     try:
@@ -175,4 +176,4 @@ def do_close_period(d):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "执行期末结转"), "error")

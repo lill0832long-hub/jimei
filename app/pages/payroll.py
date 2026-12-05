@@ -8,6 +8,7 @@ from app.components.state import state
 from app.components.ui_components import EmptyState, SectionHeader
 from app.components.ui_helpers import refresh_main
 from app.services import LedgerService, PayrollService
+from app.utils.error_messages import friendly_error
 
 
 def _yuan(value):
@@ -83,7 +84,7 @@ def _refresh_summary(ledger_id, start_period, end_period, table):
         table.update()
         ui.notify("工资统计已更新", type="positive")
     except Exception as exc:
-        ui.notify(str(exc), type="negative")
+        ui.notify(friendly_error(exc, "刷新薪资统计"), type="negative")
 
 
 def _show_entry_dialog(ledger_id):
@@ -171,7 +172,7 @@ def _save_record(dialog, ledger_id, employee_id, period, gross, deductions, empl
         dialog.close()
         refresh_main()
     except Exception as exc:
-        ui.notify(str(exc), type="negative")
+        ui.notify(friendly_error(exc, "保存薪资记录"), type="negative")
 
 
 def _save_employee(dialog, ledger_id, employee_no, employee_name, department):
@@ -182,4 +183,4 @@ def _save_employee(dialog, ledger_id, employee_no, employee_name, department):
         dialog.close()
         refresh_main()
     except Exception as exc:
-        ui.notify(str(exc), type="negative")
+        ui.notify(friendly_error(exc, "创建员工档案"), type="negative")

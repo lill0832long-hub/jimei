@@ -2,7 +2,7 @@
 import calendar
 from sqlalchemy import select, and_, text
 from app.models.closing_entry import ClosingEntry
-from app.repository.cash_flow_repository import NOT_CLOSING_SQL_COND
+from app.repository._dialect import not_closing_sql
 from app.models.opening_balance import OpeningBalance
 from app.models.voucher import Voucher, JournalEntry
 from app.models.base import get_db as _default_get_db, get_db, get_read_db
@@ -194,7 +194,10 @@ class PeriodRepository(BaseRepository):
             if existing.fetchone():
                 raise ValueError(f"{year}年{month}月已执行过损益结转")
 
-            # Calculate income/expense net amounts (INNER JOIN vouchers 严格限定当期已过账非结转凭证，精确匹配系统结转号)
+            # Calculate income/expense net amounts (ANSI SQL 范围日期边界，兼容 SQLite 与 PostgreSQL 且命中日期索引)
+            m_start = f"{int(year):04d}-{int(month):02d}-01"
+            m_end = f"{int(year):04d}-{int(month):02d}-31"
+            not_close_cond = not_closing_sql("v", session=session)
             income_expense = await session.execute(
                 text(f"""
                     SELECT a.code, a.name, a.category,
@@ -205,13 +208,12 @@ class PeriodRepository(BaseRepository):
                     INNER JOIN vouchers v ON je.voucher_id = v.id
                     WHERE a.category IN ('收入', '费用') AND a.is_active = 1
                       AND v.ledger_id = :lid AND v.status = 'posted'
-                      AND strftime('%Y', v.date) = :year
-                      AND CAST(strftime('%m', v.date) AS INTEGER) = :month
-                      AND {NOT_CLOSING_SQL_COND}
+                      AND v.date >= :mstart AND v.date <= :mend
+                      AND {not_close_cond}
                     GROUP BY a.code, a.name, a.category
                     ORDER BY a.category DESC, a.code
                 """),
-                {"lid": ledger_id, "year": str(year), "month": month},
+                {"lid": ledger_id, "mstart": m_start, "mend": m_end},
             )
 
             entries = []

@@ -4,6 +4,12 @@ from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from app.models.voucher import Voucher, JournalEntry
 from app.models.account import Account
 from app.models.cash_flow_category import CashFlowCategory
+from app.repository._dialect import (
+    _JZ_CLOSE_GLOB,
+    build_not_closing_voucher_expr,
+    is_closing_vno_sql,
+    not_closing_sql,
+)
 from app.repository.base import BaseRepository
 
 _FINANCING_PREFIXES = ("3001", "3002", "4001", "4002", "2001", "2501", "2502", "2232")
@@ -36,41 +42,17 @@ _CF_ORDER = (
     "financing_outflow",
 )
 
-_JZ_CLOSE_GLOB = "JZ[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]"
-
-IS_CLOSING_VNO_SQL_COND = (
-    "(v.voucher_no IS NOT NULL AND ("
-    "v.voucher_no LIKE '%-CLOSE' "
-    "OR (LENGTH(v.voucher_no) = 14 AND v.voucher_no GLOB "
-    "'JZ[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]')"
-    "))"
-)
-
-NOT_CLOSING_SQL_COND = (
-    "(v.description IS NULL OR v.description NOT LIKE '%结转%') "
-    "AND (v.voucher_no IS NULL OR ("
-    "v.voucher_no NOT LIKE '%-CLOSE' "
-    "AND NOT (LENGTH(v.voucher_no) = 14 AND v.voucher_no GLOB "
-    "'JZ[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]')"
-    "))"
-)
+IS_CLOSING_VNO_SQL_COND = is_closing_vno_sql("v")
+NOT_CLOSING_SQL_COND = not_closing_sql("v")
 
 _NON_OPERATING_FIN_PREFIXES = ("2001", "2501", "2502", "2231", "2232", "3001", "3002", "4001", "4002")
 _WC_RECEIVABLE_PREFIXES = ("1121", "1122", "1123", "1221", "1231")
 _WC_PAYABLE_PREFIXES = ("2201", "2202", "2203", "2205", "2211", "2221", "2241")
 
 
-def not_closing_voucher_expr():
-    """返回统一的损益结转凭证排除 ORM 谓词（精确匹配 %-CLOSE、14 位数字编号 JZYYYYMMDDNNNN 及 %结转%，绝不误杀 JZ- 常规凭证）。"""
-    return and_(
-        or_(Voucher.description.is_(None), ~Voucher.description.like("%结转%")),
-        or_(Voucher.voucher_no.is_(None), ~Voucher.voucher_no.like("%-CLOSE")),
-        or_(
-            Voucher.voucher_no.is_(None),
-            func.length(Voucher.voucher_no) != 14,
-            ~Voucher.voucher_no.op("GLOB")(_JZ_CLOSE_GLOB),
-        ),
-    )
+def not_closing_voucher_expr(dialect: str = None, session=None):
+    """返回统一的损益结转凭证排除 ORM 谓词（按数据库方言自动切换 SQLite GLOB / PostgreSQL ~）。"""
+    return build_not_closing_voucher_expr(Voucher, dialect=dialect, session=session)
 
 
 def _is_non_operating_bs_entry(code: str, dr: float) -> bool:
@@ -528,7 +510,7 @@ class CashFlowRepository(BaseRepository):
                     Voucher.status == "posted",
                     Voucher.date >= min_start,
                     Voucher.date <= max_end,
-                    not_closing_voucher_expr(),
+                    not_closing_voucher_expr(session=session),
                 )
             )
         )
@@ -569,7 +551,7 @@ class CashFlowRepository(BaseRepository):
 
         async with _read_db() as session:
             # 1) 单次范围扫描读取当月已过账非结转分录，同时支撑显式 cash_flow_type 聚合与自动推断
-            not_closing = not_closing_voucher_expr()
+            not_closing = not_closing_voucher_expr(session=session)
             entries_stmt = (
                 select(
                     JournalEntry.voucher_id,
@@ -900,7 +882,7 @@ class CashFlowRepository(BaseRepository):
                     Voucher.status == "posted",
                     Voucher.date >= month_start,
                     Voucher.date <= month_end,
-                    not_closing_voucher_expr(),
+                    not_closing_voucher_expr(session=session),
                 )
             )
         )
@@ -954,7 +936,7 @@ class CashFlowRepository(BaseRepository):
                         Voucher.date >= month_start,
                         Voucher.date <= month_end,
                         Voucher.status == "posted",
-                        not_closing_voucher_expr(),
+                        not_closing_voucher_expr(session=session),
                     )
                 )
                 .order_by(Voucher.date.desc())

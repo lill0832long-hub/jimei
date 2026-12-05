@@ -82,8 +82,8 @@
     border-radius: 4px;
 }
 
-/* ── 表格内 select ── */
-.vctd-sel {
+/* ── 表格内 select（严格限定在 .vctable 内，避免覆盖手机卡片流 .vc-card-sel 边框与背景）── */
+.vctable .vctd-sel {
     width: 100%;
     border: none !important;
     background: transparent !important;
@@ -94,11 +94,11 @@
     outline: none !important;
     cursor: pointer;
 }
-.vctd-sel option {
+.vctable .vctd-sel option {
     background: #FFFFFF;
     color: #121721;
 }
-.vctd-sel:focus {
+.vctable .vctd-sel:focus {
     outline: 1.5px solid var(--c-primary) !important;
     outline-offset: -1.5px;
     background: rgba(200, 16, 46, 0.035) !important;
@@ -256,9 +256,10 @@
     width: 72px !important;
 }
 
-/* ── 日期输入框 ── */
+/* ── 日期输入框（适配 16px 触控字号下完整展示 YYYY / MM / DD 与日历图标）── */
 .vcdate-inp {
-    width: 150px !important;
+    width: 184px !important;
+    max-width: 100%;
 }
 
 /* ── 摘要输入框 ── */
@@ -496,8 +497,8 @@
     .vctd {
         padding: 4px 4px;
     }
-    .vctd-inp,
-    .vctd-sel {
+    .vctable .vctd-inp,
+    .vctable .vctd-sel {
         padding: 6px 6px !important;
         font-size: 16px !important;
         min-height: 40px;
@@ -534,7 +535,8 @@
         width: 76px !important;
     }
     .vcdate-inp {
-        width: 150px !important;
+        width: 184px !important;
+        max-width: 100%;
     }
 
     /* 摘要区堆叠 */
@@ -594,6 +596,342 @@
     }
     .nicegui-row.w-full.items-center.justify-between.mt-3 .gap-3 .q-btn {
         flex: 1 1 auto;
+    }
+}
+
+/* ── 手机原生卡片流录凭证 & 凭证列表卡片样式（零强制权重膨胀）── */
+.vc-editor-root {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+.vc-view-mode-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    background: #F8FAFC;
+    border-bottom: 1px solid #E2E8F0;
+}
+.vc-view-mode-hint {
+    font-size: 12px;
+    color: var(--c-text-secondary);
+    font-weight: 500;
+}
+.vc-view-mode-seg {
+    display: inline-flex;
+    background: #E2E8F0;
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+}
+.vc-mode-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 10px;
+    min-height: 36px;
+    border-radius: 6px;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+.vc-mode-btn.is-active {
+    background: #FFFFFF;
+    color: var(--c-primary);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+}
+.vc-mobile-wrap {
+    display: none;
+    padding: 10px 10px 12px;
+    background: #F4F6FA;
+    box-sizing: border-box;
+}
+.vc-editor-root.vc-force-cards .vc-mobile-wrap {
+    display: block;
+}
+.vc-editor-root.vc-force-cards .vc-table-scroll {
+    display: none;
+}
+.vc-editor-root.vc-force-table .vc-mobile-wrap {
+    display: none;
+}
+.vc-editor-root.vc-force-table .vc-table-scroll {
+    display: block;
+}
+.vc-mobile-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.vc-entry-card {
+    background: #FFFFFF;
+    border: 1px solid #DCE2EB;
+    border-radius: 12px;
+    padding: 12px;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-sizing: border-box;
+}
+.vc-entry-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #EEF2F6;
+}
+.vc-entry-card__seq {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--c-primary);
+    background: var(--c-primary-light);
+    padding: 3px 9px;
+    border-radius: 999px;
+}
+.vc-entry-card__del {
+    border: 1px solid #F5C2CB;
+    background: #FFF5F6;
+    color: #B91C1C;
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 44px;
+    min-width: 68px;
+    padding: 0 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+.vc-entry-card__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.vc-card-lbl {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--c-text-secondary);
+}
+.vc-card-sel,
+.vc-card-inp,
+.vc-card-amt {
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 10px;
+    font-size: 16px;
+    font-family: var(--font-stack);
+    color: #121721;
+    background-color: #F8FAFC;
+    border: 1px solid #CBD5E1;
+    border-radius: 9px;
+    box-sizing: border-box;
+    outline: none;
+    -webkit-appearance: none;
+    appearance: none;
+}
+.vc-card-sel {
+    padding-right: 34px;
+    cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    background-size: 14px 14px;
+}
+.vc-card-sel:focus,
+.vc-card-inp:focus,
+.vc-card-amt:focus {
+    border-color: var(--c-primary);
+    background-color: #FFFFFF;
+    box-shadow: 0 0 0 2px rgba(200, 16, 46, 0.12);
+}
+.vc-entry-card__money-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+}
+.vc-dir-seg {
+    display: inline-flex;
+    flex-shrink: 0;
+    border: 1px solid #CBD5E1;
+    border-radius: 9px;
+    overflow: hidden;
+    background: #F1F5F9;
+}
+.vc-dir-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    font-size: 14px;
+    font-weight: 700;
+    min-width: 56px;
+    min-height: 44px;
+    padding: 0 12px;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+.vc-dir-btn--dr.is-active {
+    background: #C8102E;
+    color: #FFFFFF;
+}
+.vc-dir-btn--cr.is-active {
+    background: #0F766E;
+    color: #FFFFFF;
+}
+.vc-card-amt {
+    flex: 1 1 0%;
+    min-width: 0;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+}
+.vc-mobile-add-btn {
+    width: 100%;
+    margin-top: 10px;
+    min-height: 46px;
+    border: 1.5px dashed var(--c-primary);
+    background: #FFFFFF;
+    color: var(--c-primary);
+    font-size: 15px;
+    font-weight: 700;
+    border-radius: 10px;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+.vc-mobile-balance-bar {
+    position: relative;
+    margin: 0 0 10px 0;
+    padding: 10px 12px;
+    background: #FFFFFF;
+    border: 1px solid #DCE2EB;
+    border-top: 2px solid var(--c-primary);
+    border-radius: 10px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.vc-mbal-nums {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--c-text-secondary);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
+.vc-mbal-dr {
+    color: #C8102E;
+}
+.vc-mbal-cr {
+    color: #0F766E;
+}
+.vc-mbal-status {
+    font-size: 13px;
+    font-weight: 700;
+    text-align: center;
+}
+
+/* ── 手机端凭证列表原生卡片流（≤767px 显示，桌面/平板保留双栏表格）── */
+.journal-mobile-cards {
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    align-self: stretch;
+    padding: 10px;
+    background: #F4F6FA;
+    box-sizing: border-box;
+}
+.vc-list-card {
+    width: 100%;
+    background: #FFFFFF;
+    border: 1px solid #DCE2EB;
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
+    contain: layout style;
+}
+.vc-list-card__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.vc-list-card__vno {
+    font-family: var(--font-mono);
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--c-primary);
+}
+.vc-list-card__date {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--c-text-muted);
+}
+.vc-list-card__desc {
+    font-size: 14px;
+    color: var(--c-text-primary);
+    line-height: 1.4;
+    word-break: break-word;
+}
+.vc-list-card__amounts {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: #F8FAFC;
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+}
+.vc-list-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-top: 4px;
+    border-top: 1px solid #EEF2F6;
+}
+.vc-list-card__actions .q-btn {
+    min-height: 44px;
+    flex: 1 1 auto;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 767px) {
+    .vc-view-mode-bar {
+        display: flex;
+    }
+    .vc-editor-root:not(.vc-force-table) .vc-mobile-wrap {
+        display: block;
+    }
+    .vc-editor-root:not(.vc-force-table) .vc-table-scroll {
+        display: none;
+    }
+    .journal-desktop-table {
+        display: none;
+    }
+    .journal-mobile-cards {
+        display: flex;
     }
 }
 

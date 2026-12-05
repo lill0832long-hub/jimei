@@ -7,6 +7,7 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import AccountService, VoucherService
+from app.utils.error_messages import friendly_error
 
 
 def _dedupe_templates(templates):
@@ -39,8 +40,151 @@ def _compact_acct_option_html(selected_code, acct_disp_map, fallback_name=""):
     return base
 
 
+def _build_mobile_cards_html(entries, acct_disp_map):
+    """生成手机端原生分录卡片流初始 HTML（每卡含科目、摘要、借/贷分段按钮与 >=16px 金额输入）。"""
+    active = []
+    for idx, e in enumerate(entries):
+        has_val = bool(
+            (e.get("acct_code") or "").strip()
+            or (e.get("summary") or "").strip()
+            or float(e.get("debit", 0) or 0) > 0
+            or float(e.get("credit", 0) or 0) > 0
+        )
+        if has_val or idx < 2:
+            active.append((idx, e))
+    if len(active) < 2:
+        for idx, e in enumerate(entries):
+            if all(a_idx != idx for a_idx, _ in active):
+                active.append((idx, e))
+            if len(active) >= 2:
+                break
+
+    cards = []
+    for card_pos, (row_idx, e) in enumerate(active):
+        dr = float(e.get("debit", 0) or 0)
+        cr = float(e.get("credit", 0) or 0)
+        if cr > 0 and dr == 0:
+            direction = "credit"
+            amt_str = f"{cr:.2f}"
+        elif dr > 0:
+            direction = "debit"
+            amt_str = f"{dr:.2f}"
+        else:
+            direction = "debit" if card_pos % 2 == 0 else "credit"
+            amt_str = ""
+        acct_sel = _compact_acct_option_html(e.get("acct_code", ""), acct_disp_map, fallback_name=e.get("acct_name", ""))
+        summ_val = html_mod.escape(e.get("summary", "") or "", quote=True)
+        dr_cls = " is-active" if direction == "debit" else ""
+        cr_cls = " is-active" if direction == "credit" else ""
+        cards.append(
+            f'<div class="vc-entry-card" data-row-idx="{row_idx}" data-dir="{direction}">'
+            f'<div class="vc-entry-card__head">'
+            f'<span class="vc-entry-card__seq">分录 #{card_pos + 1}</span>'
+            f'<button type="button" class="vc-entry-card__del" onclick="window.__nivoVcCards && window.__nivoVcCards.delCard(this)">✕ 删除</button>'
+            f'</div>'
+            f'<div class="vc-entry-card__field">'
+            f'<label class="vc-card-lbl">会计科目</label>'
+            f'<select class="vctd-sel vc-card-sel" data-vc-field="acct">{acct_sel}</select>'
+            f'</div>'
+            f'<div class="vc-entry-card__field">'
+            f'<label class="vc-card-lbl">摘要</label>'
+            f'<input type="text" class="vc-card-inp" data-vc-field="summ" value="{summ_val}" placeholder="输入分录摘要..." />'
+            f'</div>'
+            f'<div class="vc-entry-card__field">'
+            f'<label class="vc-card-lbl">方向与金额</label>'
+            f'<div class="vc-entry-card__money-row">'
+            f'<div class="vc-dir-seg">'
+            f'<button type="button" class="vc-dir-btn vc-dir-btn--dr{dr_cls}" data-dir="debit" onclick="window.__nivoVcCards && window.__nivoVcCards.setDir(this, \'debit\')">借方</button>'
+            f'<button type="button" class="vc-dir-btn vc-dir-btn--cr{cr_cls}" data-dir="credit" onclick="window.__nivoVcCards && window.__nivoVcCards.setDir(this, \'credit\')">贷方</button>'
+            f'</div>'
+            f'<input type="number" inputmode="decimal" step="0.01" min="0" class="vc-card-amt" data-vc-field="amt" value="{html_mod.escape(amt_str, quote=True)}" placeholder="0.00" />'
+            f'</div>'
+            f'</div>'
+            f'</div>'
+        )
+    return "".join(cards)
+
+
+def _build_voucher_editor_html(entries, acct_disp_map):
+    """构建响应式双视图凭证分录编辑器（桌面/平板传统表格 + 手机端原生卡片流与吸底平衡条）。"""
+    rows = ""
+    for i, e in enumerate(entries):
+        acct_sel = _compact_acct_option_html(e.get("acct_code", ""), acct_disp_map, fallback_name=e.get("acct_name", ""))
+        summ_val = html_mod.escape(e.get("summary", "") or "", quote=True)
+        debit_val = html_mod.escape(str(e.get("debit", "") or ""), quote=True)
+        credit_val = html_mod.escape(str(e.get("credit", "") or ""), quote=True)
+        rows += f'''<tr>
+            <td class="vctd vctd-seq">{i + 1}</td>
+            <td class="vctd vctd-summary"><input type="text" class="vctd-inp" name="r{i}_summ" value="{summ_val}" placeholder="摘要" /></td>
+            <td class="vctd vctd-acct"><select class="vctd-sel" name="r{i}_acct">{acct_sel}</select></td>
+            <td class="vctd vctd-debit"><input type="number" class="vctd-inp vctd-num" name="r{i}_dr" value="{debit_val}" placeholder="0.00" step="0.01" min="0" /></td>
+            <td class="vctd vctd-credit"><input type="number" class="vctd-inp vctd-num" name="r{i}_cr" value="{credit_val}" placeholder="0.00" step="0.01" min="0" /></td>
+            <td class="vctd vctd-op"><button type="button" class="vctd-del-btn" onclick="v5delRow(this)">&times;</button></td>
+        </tr>'''
+
+    tDr = sum(float(e.get("debit", 0) or 0) for e in entries)
+    tCr = sum(float(e.get("credit", 0) or 0) for e in entries)
+    diff = abs(tDr - tCr)
+    if tDr == 0 and tCr == 0:
+        bal_txt, bal_cls = "请填写借贷分录", "vc-balance-ok"
+    elif diff < 0.01:
+        bal_txt, bal_cls = "✓ 借贷平衡", "vc-balance-ok"
+    else:
+        bal_txt, bal_cls = f"借贷不平衡（差额 ¥{diff:.2f}）", "vc-balance-bad"
+
+    cards_html = _build_mobile_cards_html(entries, acct_disp_map)
+    return f'''<div class="vc-editor-root">
+<div class="vc-view-mode-bar">
+    <span class="vc-view-mode-hint">分录录入视图</span>
+    <div class="vc-view-mode-seg">
+        <button type="button" class="vc-mode-btn vc-mode-btn--cards is-active" onclick="window.__nivoVcCards && window.__nivoVcCards.setMode(this, 'cards')">📱 卡片录入</button>
+        <button type="button" class="vc-mode-btn vc-mode-btn--table" onclick="window.__nivoVcCards && window.__nivoVcCards.setMode(this, 'table')">📊 表格视图</button>
+    </div>
+</div>
+<div class="vc-mobile-wrap">
+    <div class="vc-mobile-balance-bar">
+        <div class="vc-mbal-nums">
+            <span>借方合计：<strong class="vc-mbal-dr">¥{tDr:.2f}</strong></span>
+            <span>贷方合计：<strong class="vc-mbal-cr">¥{tCr:.2f}</strong></span>
+        </div>
+        <span class="vc-mbal-status {bal_cls}">{bal_txt}</span>
+    </div>
+    <div class="vc-mobile-cards">{cards_html}</div>
+    <button type="button" class="vc-mobile-add-btn" onclick="window.__nivoVcCards && window.__nivoVcCards.addCard(this)">＋ 添加分录</button>
+</div>
+<div class="vc-table-scroll"><table class="vctable" id="vcTable">
+<thead>
+    <tr>
+        <th class="vcth vcth-seq">序号</th>
+        <th class="vcth vcth-summary">摘　　要</th>
+        <th class="vcth vcth-acct">会计科目</th>
+        <th class="vcth vcth-debit">借方金额</th>
+        <th class="vcth vcth-credit">贷方金额</th>
+        <th class="vcth vcth-op"></th>
+    </tr>
+</thead>
+<tbody id="vcBody">{rows}</tbody>
+<tfoot>
+    <tr class="vctfoot-total">
+        <td class="vctd"></td>
+        <td class="vctd"></td>
+        <td class="vctd vctfoot-label">合　计</td>
+        <td class="vctd vctd-num"><span id="vcDrTotal">¥{tDr:.2f}</span></td>
+        <td class="vctd vctd-num"><span id="vcCrTotal">¥{tCr:.2f}</span></td>
+        <td class="vctd"></td>
+    </tr>
+    <tr>
+        <td colspan="6" class="vctfoot-balance">
+            <span id="vcBalance" class="{bal_cls}">{bal_txt}</span>
+        </td>
+    </tr>
+</tfoot>
+</table></div>
+</div>'''
+
+
 def _register_acct_opts_js(acct_opts_base: str):
-    """在客户端单份缓存科目下拉 HTML 并按需水合，水合时保留不在启用科目表中的历史停用科目选项。"""
+    """在客户端单份缓存科目下拉 HTML、按需水合科目选项并注册手机原生分录卡片双向同步引擎（纯 ES5）。"""
     opts_json = json.dumps(acct_opts_base)
     ui.run_javascript(
         f"window.__nivoAcctOptsHtml = {opts_json};"
@@ -70,6 +214,258 @@ def _register_acct_opts_js(acct_opts_base: str):
         "  document.addEventListener('pointerdown', hydrate, true);"
         "  document.addEventListener('mousedown', hydrate, true);"
         "  document.addEventListener('focusin', hydrate, true);"
+        "}"
+        "if (!window.__nivoVcCards) {"
+        "  (function() {"
+        "    function _esc(s) {"
+        "      return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/\"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');"
+        "    }"
+        "    function _activeRoot() {"
+        "      var dlg = document.querySelector('.q-dialog .vc-editor-root');"
+        "      if (dlg && dlg.offsetParent !== null) return dlg;"
+        "      var all = document.querySelectorAll('.vc-editor-root');"
+        "      for (var i = all.length - 1; i >= 0; i--) {"
+        "        if (all[i].offsetParent !== null) return all[i];"
+        "      }"
+        "      return all[0] || null;"
+        "    }"
+        "    function _ensureRow(root, rowIdx) {"
+        "      var tbody = root && root.querySelector('#vcBody');"
+        "      if (!tbody) return null;"
+        "      while (tbody.querySelectorAll('tr').length <= rowIdx) {"
+        "        var idx = tbody.querySelectorAll('tr').length;"
+        "        var tr = document.createElement('tr');"
+        "        tr.innerHTML ="
+        "          '<td class=\"vctd vctd-seq\">' + (idx + 1) + '</td>' +"
+        "          '<td class=\"vctd vctd-summary\"><input type=\"text\" class=\"vctd-inp\" name=\"r' + idx + '_summ\" placeholder=\"摘要\" /></td>' +"
+        "          '<td class=\"vctd vctd-acct\"><select class=\"vctd-sel\" name=\"r' + idx + '_acct\"><option value=\"\">— 选择科目 —</option></select></td>' +"
+        "          '<td class=\"vctd vctd-debit\"><input type=\"number\" class=\"vctd-inp vctd-num\" name=\"r' + idx + '_dr\" placeholder=\"0.00\" step=\"0.01\" min=\"0\" /></td>' +"
+        "          '<td class=\"vctd vctd-credit\"><input type=\"number\" class=\"vctd-inp vctd-num\" name=\"r' + idx + '_cr\" placeholder=\"0.00\" step=\"0.01\" min=\"0\" /></td>' +"
+        "          '<td class=\"vctd vctd-op\"><button type=\"button\" class=\"vctd-del-btn\" onclick=\"v5delRow(this)\">&times;</button></td>';"
+        "        tbody.appendChild(tr);"
+        "      }"
+        "      return tbody.querySelectorAll('tr')[rowIdx] || null;"
+        "    }"
+        "    function _syncBalance(root) {"
+        "      if (!root) return;"
+        "      var table = root.querySelector('#vcTable');"
+        "      if (table && typeof window.v5calcTotals === 'function') window.v5calcTotals(table);"
+        "      var rows = table ? table.querySelectorAll('tbody tr') : [];"
+        "      var tDr = 0, tCr = 0;"
+        "      for (var i = 0; i < rows.length; i++) {"
+        "        var drEl = rows[i].querySelector('[name$=\"_dr\"]');"
+        "        var crEl = rows[i].querySelector('[name$=\"_cr\"]');"
+        "        tDr += parseFloat(drEl ? drEl.value : 0) || 0;"
+        "        tCr += parseFloat(crEl ? crEl.value : 0) || 0;"
+        "      }"
+        "      var mDr = root.querySelector('.vc-mbal-dr');"
+        "      var mCr = root.querySelector('.vc-mbal-cr');"
+        "      var mSt = root.querySelector('.vc-mbal-status');"
+        "      if (mDr) mDr.textContent = '¥' + tDr.toFixed(2);"
+        "      if (mCr) mCr.textContent = '¥' + tCr.toFixed(2);"
+        "      if (mSt) {"
+        "        var diff = Math.abs(tDr - tCr);"
+        "        if (tDr === 0 && tCr === 0) { mSt.textContent = '请填写借贷分录'; mSt.className = 'vc-mbal-status vc-balance-ok'; }"
+        "        else if (diff < 0.01) { mSt.textContent = '✓ 借贷平衡'; mSt.className = 'vc-mbal-status vc-balance-ok'; }"
+        "        else { mSt.textContent = '借贷不平衡（差额 ¥' + diff.toFixed(2) + '）'; mSt.className = 'vc-mbal-status vc-balance-bad'; }"
+        "      }"
+        "    }"
+        "    function _syncCardToRow(card) {"
+        "      var root = card && card.closest ? card.closest('.vc-editor-root') : null;"
+        "      if (!root) return;"
+        "      var rowIdx = parseInt(card.getAttribute('data-row-idx') || '0', 10);"
+        "      var tr = _ensureRow(root, rowIdx);"
+        "      if (!tr) return;"
+        "      var acctSel = card.querySelector('[data-vc-field=\"acct\"]');"
+        "      var summInp = card.querySelector('[data-vc-field=\"summ\"]');"
+        "      var amtInp = card.querySelector('[data-vc-field=\"amt\"]');"
+        "      var dir = card.getAttribute('data-dir') || 'debit';"
+        "      var tAcct = tr.querySelector('[name$=\"_acct\"]');"
+        "      var tSumm = tr.querySelector('[name$=\"_summ\"]');"
+        "      var tDr = tr.querySelector('[name$=\"_dr\"]');"
+        "      var tCr = tr.querySelector('[name$=\"_cr\"]');"
+        "      if (tAcct && acctSel) {"
+        "        var code = acctSel.value || '';"
+        "        tAcct.value = code;"
+        "        if (code && tAcct.value !== code) {"
+        "          var opt = document.createElement('option');"
+        "          opt.value = code;"
+        "          opt.textContent = (acctSel.options[acctSel.selectedIndex] || {}).textContent || code;"
+        "          opt.selected = true;"
+        "          tAcct.appendChild(opt);"
+        "          tAcct.value = code;"
+        "        }"
+        "      }"
+        "      if (tSumm && summInp) tSumm.value = summInp.value || '';"
+        "      var rawAmt = amtInp ? String(amtInp.value || '').trim() : '';"
+        "      if (tDr && tCr) {"
+        "        if (dir === 'credit') { tDr.value = ''; tCr.value = rawAmt; }"
+        "        else { tDr.value = rawAmt; tCr.value = ''; }"
+        "      }"
+        "      _syncBalance(root);"
+        "    }"
+        "    function _buildCardNode(rowIdx, seqNum, acctCode, acctLabel, summ, dir, amtStr) {"
+        "      var div = document.createElement('div');"
+        "      div.className = 'vc-entry-card';"
+        "      div.setAttribute('data-row-idx', String(rowIdx));"
+        "      div.setAttribute('data-dir', dir);"
+        "      var optHtml = '<option value=\"\">— 选择科目 —</option>';"
+        "      if (acctCode) optHtml += '<option value=\"' + _esc(acctCode) + '\" selected>' + _esc(acctLabel || acctCode) + '</option>';"
+        "      div.innerHTML ="
+        "        '<div class=\"vc-entry-card__head\">' +"
+        "        '<span class=\"vc-entry-card__seq\">分录 #' + seqNum + '</span>' +"
+        "        '<button type=\"button\" class=\"vc-entry-card__del\" onclick=\"window.__nivoVcCards && window.__nivoVcCards.delCard(this)\">✕ 删除</button>' +"
+        "        '</div>' +"
+        "        '<div class=\"vc-entry-card__field\"><label class=\"vc-card-lbl\">会计科目</label>' +"
+        "        '<select class=\"vctd-sel vc-card-sel\" data-vc-field=\"acct\">' + optHtml + '</select></div>' +"
+        "        '<div class=\"vc-entry-card__field\"><label class=\"vc-card-lbl\">摘要</label>' +"
+        "        '<input type=\"text\" class=\"vc-card-inp\" data-vc-field=\"summ\" value=\"' + _esc(summ) + '\" placeholder=\"输入分录摘要...\" /></div>' +"
+        "        '<div class=\"vc-entry-card__field\"><label class=\"vc-card-lbl\">方向与金额</label>' +"
+        "        '<div class=\"vc-entry-card__money-row\"><div class=\"vc-dir-seg\">' +"
+        "        '<button type=\"button\" class=\"vc-dir-btn vc-dir-btn--dr' + (dir === 'debit' ? ' is-active' : '') + '\" data-dir=\"debit\" onclick=\"window.__nivoVcCards && window.__nivoVcCards.setDir(this, \\'debit\\')\">借方</button>' +"
+        "        '<button type=\"button\" class=\"vc-dir-btn vc-dir-btn--cr' + (dir === 'credit' ? ' is-active' : '') + '\" data-dir=\"credit\" onclick=\"window.__nivoVcCards && window.__nivoVcCards.setDir(this, \\'credit\\')\">贷方</button>' +"
+        "        '</div><input type=\"number\" inputmode=\"decimal\" step=\"0.01\" min=\"0\" class=\"vc-card-amt\" data-vc-field=\"amt\" value=\"' + _esc(amtStr) + '\" placeholder=\"0.00\" /></div></div>';"
+        "      return div;"
+        "    }"
+        "    function _syncFromTable(root) {"
+        "      root = root || _activeRoot();"
+        "      if (!root) return;"
+        "      var box = root.querySelector('.vc-mobile-cards');"
+        "      var rows = root.querySelectorAll('#vcBody tr');"
+        "      if (!box) return;"
+        "      box.innerHTML = '';"
+        "      var picked = [];"
+        "      for (var i = 0; i < rows.length; i++) {"
+        "        var r = rows[i];"
+        "        var sEl = r.querySelector('[name$=\"_summ\"]');"
+        "        var aEl = r.querySelector('[name$=\"_acct\"]');"
+        "        var dEl = r.querySelector('[name$=\"_dr\"]');"
+        "        var cEl = r.querySelector('[name$=\"_cr\"]');"
+        "        var ac = aEl ? (aEl.value || '') : '';"
+        "        var al = (aEl && aEl.selectedIndex >= 0 && aEl.options[aEl.selectedIndex]) ? aEl.options[aEl.selectedIndex].textContent : ac;"
+        "        var sm = sEl ? (sEl.value || '') : '';"
+        "        var dr = parseFloat(dEl ? dEl.value : 0) || 0;"
+        "        var cr = parseFloat(cEl ? cEl.value : 0) || 0;"
+        "        if (ac || sm || dr > 0 || cr > 0 || i < 2) {"
+        "          var dir = (cr > 0 && dr === 0) ? 'credit' : (dr > 0 ? 'debit' : (picked.length % 2 === 0 ? 'debit' : 'credit'));"
+        "          var amtStr = cr > 0 && dr === 0 ? cr.toFixed(2) : (dr > 0 ? dr.toFixed(2) : '');"
+        "          picked.push({ idx: i, ac: ac, al: al, sm: sm, dir: dir, amt: amtStr });"
+        "        }"
+        "      }"
+        "      for (var j = 0; j < picked.length; j++) {"
+        "        var p = picked[j];"
+        "        box.appendChild(_buildCardNode(p.idx, j + 1, p.ac, p.al, p.sm, p.dir, p.amt));"
+        "      }"
+        "      _syncBalance(root);"
+        "    }"
+        "    window.__nivoVcCards = {"
+        "      setMode: function(btn, mode) {"
+        "        var root = btn && btn.closest ? btn.closest('.vc-editor-root') : _activeRoot();"
+        "        if (!root) return;"
+        "        if (mode === 'table') {"
+        "          root.classList.add('vc-force-table'); root.classList.remove('vc-force-cards');"
+        "        } else {"
+        "          root.classList.add('vc-force-cards'); root.classList.remove('vc-force-table');"
+        "          _syncFromTable(root);"
+        "        }"
+        "        var bCards = root.querySelector('.vc-mode-btn--cards');"
+        "        var bTable = root.querySelector('.vc-mode-btn--table');"
+        "        if (bCards) bCards.classList.toggle('is-active', mode !== 'table');"
+        "        if (bTable) bTable.classList.toggle('is-active', mode === 'table');"
+        "      },"
+        "      setDir: function(btn, dir) {"
+        "        var card = btn && btn.closest ? btn.closest('.vc-entry-card') : null;"
+        "        if (!card) return;"
+        "        card.setAttribute('data-dir', dir);"
+        "        var drBtn = card.querySelector('.vc-dir-btn--dr');"
+        "        var crBtn = card.querySelector('.vc-dir-btn--cr');"
+        "        if (drBtn) drBtn.classList.toggle('is-active', dir === 'debit');"
+        "        if (crBtn) crBtn.classList.toggle('is-active', dir === 'credit');"
+        "        _syncCardToRow(card);"
+        "      },"
+        "      addCard: function(btn) {"
+        "        var root = btn && btn.closest ? btn.closest('.vc-editor-root') : _activeRoot();"
+        "        if (!root) return;"
+        "        var box = root.querySelector('.vc-mobile-cards');"
+        "        if (!box) return;"
+        "        var cards = box.querySelectorAll('.vc-entry-card');"
+        "        var maxIdx = -1;"
+        "        for (var i = 0; i < cards.length; i++) {"
+        "          var ri = parseInt(cards[i].getAttribute('data-row-idx') || '0', 10);"
+        "          if (ri > maxIdx) maxIdx = ri;"
+        "        }"
+        "        var nextIdx = maxIdx + 1;"
+        "        _ensureRow(root, nextIdx);"
+        "        var mDr = parseFloat(String((root.querySelector('.vc-mbal-dr') || {}).textContent || '').replace(/[^0-9.-]/g,'')) || 0;"
+        "        var mCr = parseFloat(String((root.querySelector('.vc-mbal-cr') || {}).textContent || '').replace(/[^0-9.-]/g,'')) || 0;"
+        "        var sugDir = (mDr > mCr) ? 'credit' : ((mCr > mDr) ? 'debit' : (cards.length % 2 === 0 ? 'debit' : 'credit'));"
+        "        var node = _buildCardNode(nextIdx, cards.length + 1, '', '', '', sugDir, '');"
+        "        box.appendChild(node);"
+        "        _syncBalance(root);"
+        "      },"
+        "      delCard: function(btn) {"
+        "        var card = btn && btn.closest ? btn.closest('.vc-entry-card') : null;"
+        "        var root = card && card.closest ? card.closest('.vc-editor-root') : null;"
+        "        if (!card || !root) return;"
+        "        var box = root.querySelector('.vc-mobile-cards');"
+        "        var cards = box ? box.querySelectorAll('.vc-entry-card') : [];"
+        "        var rowIdx = parseInt(card.getAttribute('data-row-idx') || '0', 10);"
+        "        var rows = root.querySelectorAll('#vcBody tr');"
+        "        var tr = rows[rowIdx];"
+        "        if (cards.length <= 2) {"
+        "          var sel = card.querySelector('[data-vc-field=\"acct\"]');"
+        "          var inp = card.querySelector('[data-vc-field=\"summ\"]');"
+        "          var amt = card.querySelector('[data-vc-field=\"amt\"]');"
+        "          if (sel) sel.value = ''; if (inp) inp.value = ''; if (amt) amt.value = '';"
+        "          _syncCardToRow(card);"
+        "          return;"
+        "        }"
+        "        if (tr) {"
+        "          ['[name$=\"_acct\"]','[name$=\"_summ\"]','[name$=\"_dr\"]','[name$=\"_cr\"]'].forEach(function(q){ var el = tr.querySelector(q); if (el) el.value = ''; });"
+        "        }"
+        "        card.remove();"
+        "        var left = box.querySelectorAll('.vc-entry-card');"
+        "        for (var i = 0; i < left.length; i++) {"
+        "          var seq = left[i].querySelector('.vc-entry-card__seq');"
+        "          if (seq) seq.textContent = '分录 #' + (i + 1);"
+        "        }"
+        "        _syncBalance(root);"
+        "      },"
+        "      syncFromTable: _syncFromTable,"
+        "      collectEntries: function() {"
+        "        var root = _activeRoot();"
+        "        var table = root ? root.querySelector('#vcTable') : document.querySelector('#vcTable');"
+        "        if (!table) return JSON.stringify([]);"
+        "        var rows = table.querySelectorAll('tbody tr');"
+        "        var out = [];"
+        "        for (var i = 0; i < rows.length; i++) {"
+        "          var r = rows[i];"
+        "          var sEl = r.querySelector('[name$=\"_summ\"]');"
+        "          var aEl = r.querySelector('[name$=\"_acct\"]');"
+        "          var dEl = r.querySelector('[name$=\"_dr\"]');"
+        "          var cEl = r.querySelector('[name$=\"_cr\"]');"
+        "          out.push({ summary: sEl ? sEl.value : '', acct_code: aEl ? aEl.value : '', debit: parseFloat(dEl ? dEl.value : 0) || 0, credit: parseFloat(cEl ? cEl.value : 0) || 0 });"
+        "        }"
+        "        return JSON.stringify(out);"
+        "      }"
+        "    };"
+        "    document.addEventListener('input', function(e) {"
+        "      var card = e.target && e.target.closest ? e.target.closest('.vc-entry-card') : null;"
+        "      if (card) _syncCardToRow(card);"
+        "    });"
+        "    document.addEventListener('change', function(e) {"
+        "      var card = e.target && e.target.closest ? e.target.closest('.vc-entry-card') : null;"
+        "      if (card) _syncCardToRow(card);"
+        "    });"
+        "    if (typeof window.v5rebuildTable === 'function' && !window.v5rebuildTable.__nivoCardWrapped) {"
+        "      var _origRebuild = window.v5rebuildTable;"
+        "      window.v5rebuildTable = function(acctOpts, entries) {"
+        "        _origRebuild(acctOpts, entries);"
+        "        window.__nivoVcCards.syncFromTable();"
+        "      };"
+        "      window.v5rebuildTable.__nivoCardWrapped = true;"
+        "    }"
+        "  })();"
         "}"
     )
 
@@ -135,10 +531,6 @@ def _render_voucher_form_dialog(detail=None):
         for c, disp in acct_opts_list
     )
 
-    def _acct_options_html(selected_code="", fallback_name=""):
-        """构建单行科目下拉初始选项，兼容不在启用列表中的历史停用科目。"""
-        return _compact_acct_option_html(selected_code, _acct_disp_map, fallback_name=fallback_name)
-
     # 凭证数据
     from datetime import date as _date
     vtype_opts = {"记": "记", "收": "收", "付": "付"}
@@ -154,58 +546,9 @@ def _render_voucher_form_dialog(detail=None):
     vn = detail.get("voucher_no", "") if is_edit else _generate_voucher_no(state.selected_ledger_id)
     attach_count = detail.get("attach_count", 0) if is_edit else 0
 
-    # 构建分录表格行
-    def _build_rows_html(entries):
-        """将分录列表渲染为传统记账凭证弹窗中的表格行 HTML。"""
-        rows = ""
-        for i, e in enumerate(entries):
-            acct_sel = _acct_options_html(e.get("acct_code", ""), e.get("acct_name", ""))
-            summ_val = html_mod.escape(e.get("summary", ""), quote=True)
-            debit_val = html_mod.escape(str(e.get("debit", "")), quote=True)
-            credit_val = html_mod.escape(str(e.get("credit", "")), quote=True)
-            rows += f'''<tr>
-                <td class="vctd vctd-seq">{i + 1}</td>
-                <td class="vctd vctd-summary"><input type="text" class="vctd-inp" name="r{i}_summ" value="{summ_val}" placeholder="摘要" /></td>
-                <td class="vctd vctd-acct"><select class="vctd-sel" name="r{i}_acct">{acct_sel}</select></td>
-                <td class="vctd vctd-debit"><input type="number" class="vctd-inp vctd-num" name="r{i}_dr" value="{debit_val}" placeholder="0.00" step="0.01" min="0" /></td>
-                <td class="vctd vctd-credit"><input type="number" class="vctd-inp vctd-num" name="r{i}_cr" value="{credit_val}" placeholder="0.00" step="0.01" min="0" /></td>
-                <td class="vctd vctd-op"><button type="button" class="vctd-del-btn" onclick="v5delRow(this)">&times;</button></td>
-            </tr>'''
-        return rows
-
     def _build_table_html(entries):
-        """构建包含借贷合计校验栏的记账凭证分录表格 HTML。"""
-        rows = _build_rows_html(entries)
-        tDr = sum(float(e.get("debit", 0) or 0) for e in entries)
-        tCr = sum(float(e.get("credit", 0) or 0) for e in entries)
-        return f'''<div class="vc-table-scroll"><table class="vctable" id="vcTable">
-<thead>
-    <tr>
-        <th class="vcth vcth-seq">序号</th>
-        <th class="vcth vcth-summary">摘　　要</th>
-        <th class="vcth vcth-acct">会计科目</th>
-        <th class="vcth vcth-debit">借方金额</th>
-        <th class="vcth vcth-credit">贷方金额</th>
-        <th class="vcth vcth-op"></th>
-    </tr>
-</thead>
-<tbody id="vcBody">{rows}</tbody>
-<tfoot>
-    <tr class="vctfoot-total">
-        <td class="vctd"></td>
-        <td class="vctd"></td>
-        <td class="vctd vctfoot-label">合　计</td>
-        <td class="vctd vctd-num"><span id="vcDrTotal">¥{tDr:.2f}</span></td>
-        <td class="vctd vctd-num"><span id="vcCrTotal">¥{tCr:.2f}</span></td>
-        <td class="vctd"></td>
-    </tr>
-    <tr>
-        <td colspan="6" class="vctfoot-balance">
-            <span id="vcBalance" class="vc-balance-ok">借贷平衡</span>
-        </td>
-    </tr>
-</tfoot>
-</table></div>'''
+        """构建包含借贷合计校验栏与手机原生卡片流的记账凭证分录编辑器 HTML。"""
+        return _build_voucher_editor_html(entries, _acct_disp_map)
 
     # ── 渲染对话框 ──
     with d, ui.card().classes("vcdialog"):
@@ -288,7 +631,7 @@ def _render_voucher_form_dialog(detail=None):
                             )
                             show_toast(f"已应用模板：{tpl['name']}", "success")
                         except Exception as e:
-                            show_toast(f"应用模板失败: {e}", "error")
+                            show_toast(friendly_error(e, "应用凭证模板"), "error")
 
                     ui.button("应用", on_click=_on_tpl_apply) \
                         .props("dense color=warning").classes("px-3 text-xs")
@@ -314,8 +657,8 @@ def _render_voucher_form_dialog(detail=None):
                 ui.label("记账人：").classes("vc-sign-label")
                 ui.label("出纳人：").classes("vc-sign-label")
             with ui.row().classes("gap-2"):
-                ui.button("🖨️ 打印", on_click=lambda: ui.run_javascript("window.print();")) \
-                    .props("dense").classes("vc-action-btn-sm")
+                ui.button("打印", icon="print", on_click=lambda: ui.run_javascript("window.print();")) \
+                    .props("dense no-caps").classes("vc-action-btn-sm")
                 ui.button("取消", on_click=d.close).props("flat").classes("vc-action-btn-sm")
 
         # ── 保存按钮（底部独立区域）──
@@ -330,7 +673,11 @@ def _render_voucher_form_dialog(detail=None):
                     try:
                         await _do_edit_v3(d, detail.get("voucher_no", ""), date_input.value, desc_input.value, _acct_map)
                     finally:
-                        edit_save_btn.props(remove="loading")
+                        if not getattr(edit_save_btn, "is_deleted", False):
+                            try:
+                                edit_save_btn.props(remove="loading")
+                            except Exception:
+                                pass
                 edit_save_btn.on_click(_on_edit_click)
             else:
                 new_save_btn = ui.button("💾 保存凭证", color="primary", on_click=None).props("unelevated")
@@ -340,7 +687,11 @@ def _render_voucher_form_dialog(detail=None):
                     try:
                         await _do_save_v3(d, date_input=date_input, desc_input=desc_input, save_draft=save_draft, acct_map=_acct_map)
                     finally:
-                        new_save_btn.props(remove="loading")
+                        if not getattr(new_save_btn, "is_deleted", False):
+                            try:
+                                new_save_btn.props(remove="loading")
+                            except Exception:
+                                pass
                 new_save_btn.on_click(_on_save_click)
 
     d.open()
@@ -352,14 +703,16 @@ class _FormValidationError(ValueError):
 
 async def _collect_entries(acct_map):
     """从 JS 收集分录数据并执行完整双式记账校验"""
-    raw = await ui.run_javascript("return v5collectEntries();")
+    raw = await ui.run_javascript(
+        "return (window.__nivoVcCards ? window.__nivoVcCards.collectEntries() : v5collectEntries());"
+    )
     if raw is None or raw == "undefined" or raw == "null":
         show_toast("凭证表格尚未加载完成，请稍后重试", "warning")
         raise _FormValidationError("表格未加载")
     try:
         entries_raw = json.loads(raw) if isinstance(raw, str) else json.loads(str(raw))
     except Exception as e:
-        show_toast(f"数据收集失败: {e}", "error")
+        show_toast(friendly_error(e, "读取凭证分录"), "error")
         raise _FormValidationError(str(e)) from e
 
     entries = []
@@ -445,7 +798,7 @@ async def _do_save_v3(d, date_input, desc_input, save_draft, acct_map):
     except _FormValidationError:
         return
     except Exception as e:
-        show_toast(f"❌ 保存失败: {e}", "error")
+        show_toast(friendly_error(e, "保存凭证"), "error")
 
 
 async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map):
@@ -472,4 +825,4 @@ async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map):
     except _FormValidationError:
         return
     except Exception as e:
-        show_toast(f"❌ 修改失败: {e}", "error")
+        show_toast(friendly_error(e, "修改凭证"), "error")

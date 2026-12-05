@@ -4,6 +4,7 @@ from app.components.ui_components import format_money_html
 from app.components.state import state
 from app.utils.period import generate_periods, period_labels
 from app.services import LedgerService, ReportService
+from app.utils.error_messages import friendly_error
 
 
 # ── 图表排版：适配「瑞士私行 · 冷白 × 银灰 × 正红」主题 ──
@@ -417,7 +418,7 @@ def render_charts():
         profit_data = chart_series["profit"]
         cash_flow_data = chart_series["cash_flow"]
     except Exception as exc:
-        chart_error = str(exc)
+        chart_error = friendly_error(exc, "加载经营趋势数据")
         revenue_data = expense_data = profit_data = []
         cash_flow_data = []
 
@@ -433,7 +434,7 @@ def render_charts():
             liability_data.append(round(float(bs.get("total_liab") or 0), 2))
             equity_data.append(round(float(bs.get("total_equity") or 0), 2))
         except Exception as exc:
-            balance_error = str(exc)
+            balance_error = friendly_error(exc, "加载资产余额趋势")
             asset_data.append(None)
             liability_data.append(None)
             equity_data.append(None)
@@ -466,7 +467,7 @@ def render_charts():
             structure_error = None
         except Exception as exc:
             income_structure = None
-            structure_error = str(exc)
+            structure_error = friendly_error(exc, "加载收支结构数据")
         with ui.element("div").classes("chart-grid-2"):
             _render_pie_chart(
                 "收入构成", "account_balance", lid, year, month, "revenue", "#ef4444",
@@ -791,7 +792,7 @@ def _render_pie_chart(
                 else:
                     _render_empty_chart(f"暂无{title}数据", "请先录入记账凭证")
             except Exception as e:
-                _render_empty_chart("加载失败", str(e))
+                _render_empty_chart("加载失败", friendly_error(e, "图表加载"))
 
 
 def _render_structure_message(text, hint=""):
@@ -863,7 +864,7 @@ def _render_asset_structure(lid, year, month):
                     }],
                 }).classes("w-full h-56")
     except Exception as exc:
-        _render_structure_message("科目余额分布加载失败", str(exc))
+        _render_structure_message("科目余额分布加载失败", friendly_error(exc, "科目余额分布加载"))
 
 
 # ──────────────────────────────────────

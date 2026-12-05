@@ -1,7 +1,11 @@
-"""UI辅助函数 — Sidebar v2 重做版"""
+"""UI辅助函数 — Sidebar v3 与壳层交互辅助模块"""
+import logging
 from nicegui import ui
 from app.components.state import state
 from app.services import LedgerService, VoucherService, AccountService
+from app.utils.error_messages import friendly_error
+
+_logger = logging.getLogger(__name__)
 
 
 def get_ledgers():
@@ -129,7 +133,9 @@ def get_table_header_classes():
     return "table-header-cell"
 
 def show_toast(message, msg_type="info", duration=4000, icon=None, close_button=False):
-    """在页面顶部弹出统一配色的轻量级操作提示通知。"""
+    """在页面顶部弹出统一配色的轻量级操作提示通知（自动将直接传入的异常对象翻译为友好中文提示，并兼容触发源已销毁后的通知推送）。"""
+    if isinstance(message, BaseException):
+        message = friendly_error(message, "操作", logger_obj=_logger)
     colors = {
         "success": ("positive", "✓"),
         "error": ("negative", "✗"),
@@ -141,7 +147,26 @@ def show_toast(message, msg_type="info", duration=4000, icon=None, close_button=
     kwargs = dict(color=default_color, position="top", timeout=duration)
     if close_button:
         kwargs["close_button"] = close_button if isinstance(close_button, str) else "close"
-    ui.notify(f"{display_icon} {message}", **kwargs)
+    text = f"{display_icon} {message}"
+    try:
+        ui.notify(text, **kwargs)
+    except RuntimeError:
+        # 触发点击的按钮已在 navigate()/clear() 中被删除时，回退至当前客户端活跃主容器推送通知
+        fallback_el = getattr(state, "_tab_contents", None) or getattr(state, "_tab_bar_container", None)
+        if fallback_el is not None:
+            try:
+                with fallback_el:
+                    ui.notify(text, **kwargs)
+                return
+            except Exception:
+                pass
+        live_client = state.get_active_client()
+        if live_client is not None:
+            try:
+                with live_client:
+                    ui.notify(text, **kwargs)
+            except Exception:
+                pass
 
 def show_field_error(input_elem, message):
     """为指定输入框标记校验错误状态并附带错误悬浮提示。"""
@@ -152,21 +177,25 @@ def show_field_error(input_elem, message):
         pass
 
 def show_page_error(container, title="出错了", message="请稍后重试", retry_fn=None):
-    """在主内容容器中渲染带可选重试按钮的页面级错误占位视图。"""
+    """在主内容容器中渲染带可选重试按钮的页面级错误占位视图（异常对象自动人话化脱敏）。"""
+    if isinstance(message, BaseException):
+        message = friendly_error(message, title or "页面加载", logger_obj=_logger)
     container.clear()
     with container:
         with ui.column().classes("items-center justify-center py-12 gap-3"):
             ui.label("⚠").classes("text-4xl")
             ui.label(title).classes("text-lg font-semibold").style("color:var(--c-text-primary)")
-            ui.label(message).classes("text-sm").style("color:var(--c-text-secondary)")
+            ui.label(str(message)).classes("text-sm").style("color:var(--c-text-secondary)")
             if retry_fn:
                 ui.button("重试", color="primary", on_click=retry_fn).props("dense")
 
 def show_modal_error(title="错误", message=""):
-    """弹出模态错误提示对话框，展示错误标题与详细说明。"""
+    """弹出模态错误提示对话框，展示错误标题与脱敏后的友好中文说明。"""
+    if isinstance(message, BaseException):
+        message = friendly_error(message, title or "操作", logger_obj=_logger)
     with ui.dialog() as dialog, ui.card():
         ui.label(title).classes("text-lg font-semibold mb-2")
-        ui.label(message).classes("text-sm").style("color:var(--c-text-secondary)")
+        ui.label(str(message)).classes("text-sm").style("color:var(--c-text-secondary)")
         ui.button("确定", color="primary", on_click=dialog.close).classes("mt-3 w-full")
     dialog.open()
 
@@ -227,7 +256,16 @@ def _sync_shell_after_nav(page: str, close_drawer: bool = True, resize_charts: b
         js_parts.append("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer({fromNav:true})")
     if resize_charts:
         js_parts.append("window.nivoResponsive&&window.nivoResponsive.scheduleChartResize(120)")
-    ui.run_javascript(";".join(js_parts))
+    js_code = ";".join(js_parts)
+    try:
+        ui.run_javascript(js_code)
+    except RuntimeError:
+        live_client = state.get_active_client()
+        if live_client is not None:
+            try:
+                live_client.run_javascript(js_code)
+            except Exception:
+                pass
 
 
 def navigate(page):
@@ -330,8 +368,12 @@ def do_inline_search(search_input):
         return
     kw = kw.strip()
 
-    vouchers = search_vouchers(kw)
-    accounts = search_accounts_by_kw(kw)
+    try:
+        vouchers = search_vouchers(kw)
+        accounts = search_accounts_by_kw(kw)
+    except Exception as e:
+        show_toast(friendly_error(e, "快捷搜索", logger_obj=_logger), "error")
+        return
     _close_prev_search_dialog()
 
     with ui.dialog() as dialog, ui.card().style("width: 600px; max-width: 95vw;"):
@@ -416,9 +458,15 @@ def open_global_search():
                 return
             kw = kw.strip()
 
+            try:
+                vouchers = search_vouchers(kw)
+                accounts = search_accounts_by_kw(kw)
+            except Exception as e:
+                show_toast(friendly_error(e, "全局搜索", logger_obj=_logger), "error")
+                return
+
             with results_container:
                 # 检索凭证
-                vouchers = search_vouchers(kw)
                 if vouchers:
                     ui.label("凭证 (%d)" % len(vouchers)).classes("text-xs font-bold text-grey-5 mb-1")
                     for v in vouchers[:10]:
@@ -446,7 +494,6 @@ def open_global_search():
                             ui.label("¥{:,.2f}".format(vtotal)).classes("text-sm font-mono").style("color: var(--c-text-primary)")
 
                 # 检索科目
-                accounts = search_accounts_by_kw(kw)
                 if accounts:
                     ui.label("科目 (%d)" % len(accounts)).classes("text-xs font-bold mb-1 mt-2").style("color: var(--c-text-muted)")
                     for a in accounts[:10]:
@@ -573,49 +620,50 @@ def _rebuild_tab_bar():
                     ).props("flat dense round size=xs").classes("tab-close-btn").style("min-width:22px;min-height:22px;")
                 new_cached.append((tab["key"], tab_el, is_active))
         state._tab_bar_elements = new_cached
-    except Exception as _err:
+    except Exception:
         state._tab_bar_elements = None
-        print(f"[_rebuild_tab_bar] error: {_err}")
+        _logger.exception("顶部标签栏渲染失败")
 
 
 def _rebuild_tab_content():
-    """重渲染当前 tab 的内容区（统一走 render_guarded_page，严禁绕过权限与账套隔离守卫）"""
-    if state.tab_contents is None:
+    """重渲染当前 tab 的内容区（先快照容器再 clear，杜绝触发源槽位失效致白屏；异常经 friendly_error 脱敏）。"""
+    container = state.tab_contents
+    if container is None:
         return
     try:
-        _ = state.tab_contents.client
+        _ = container.client
     except RuntimeError:
         state.tab_contents = None
         return
-    state.tab_contents.clear()
-    with state.tab_contents:
+    container.clear()
+    with container:
         try:
             render_guarded_page()
         except Exception as e:
-            state.tab_contents.clear()
-            with state.tab_contents:
-                show_page_error(
-                    state.tab_contents,
-                    title="页面加载失败",
-                    message=f"{type(e).__name__}: {e}",
-                    retry_fn=_rebuild_tab_content,
-                )
+            msg = friendly_error(e, "页面加载", logger_obj=_logger)
+            show_page_error(
+                container,
+                title="页面加载失败",
+                message=msg,
+                retry_fn=_rebuild_tab_content,
+            )
 
 
 def switch_tab(idx):
-    """切换到指定索引的 tab"""
+    """切换到指定索引的 tab（先发送壳层同步 JS 再重建内容区，避免点击源槽位被销毁）。"""
     if idx < 0 or idx >= len(state.tabs):
         return
     if idx == state.active_tab_idx:
         return
+    target_page = state.tabs[idx]["key"]
     state.active_tab_idx = idx
-    state.current_page = state.tabs[idx]["key"]
+    state.current_page = target_page
+    _sync_shell_after_nav(target_page, close_drawer=False)
     _rebuild_tabs()
-    _sync_shell_after_nav(state.current_page, close_drawer=False)
 
 
 def close_tab(idx):
-    """关闭指定索引的 tab"""
+    """关闭指定索引的 tab（先发送壳层同步 JS 再重建标签栏与内容区，避免关闭按钮槽位被销毁）。"""
     tabs = state.tabs
     if idx < 0 or idx >= len(tabs):
         return
@@ -631,8 +679,9 @@ def close_tab(idx):
             state.current_page = tabs[new_idx]["key"]
         elif idx < state.active_tab_idx:
             state.active_tab_idx -= 1
+    target_page = state.current_page
+    _sync_shell_after_nav(target_page, close_drawer=False)
     _rebuild_tabs()
-    _sync_shell_after_nav(state.current_page, close_drawer=False)
 
 
 # ===== Header & Mobile Shell =====
@@ -847,7 +896,11 @@ def _open_notification_center():
             prev_dlg.delete()
         except Exception:
             pass
-    data = _PortalSvc.get_accountant_notifications(int(_cur_lid))
+    try:
+        data = _PortalSvc.get_accountant_notifications(int(_cur_lid))
+    except Exception as e:
+        show_toast(friendly_error(e, "加载待办提醒", logger_obj=_logger), "error")
+        return
     counts = data.get("counts") or {}
     items = data.get("items") or []
 

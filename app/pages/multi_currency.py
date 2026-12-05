@@ -4,6 +4,7 @@ from app.components.ui_components import SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import LedgerService, CurrencyService
+from app.utils.error_messages import friendly_error
 
 
 def _get_base_currency(ledger_id: int) -> str:
@@ -125,7 +126,7 @@ def _do_add_currency(d, code, name, symbol):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "新增币种"), "error")
 
 
 def _show_add_rate_dialog(ledger_id: int):
@@ -159,4 +160,4 @@ def _do_add_rate(d, from_ccy, to_ccy, rate):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "保存汇率"), "error")

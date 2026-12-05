@@ -4,7 +4,8 @@ from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from app.models.voucher import Voucher, JournalEntry
 from app.models.account import Account
 from app.models.opening_balance import OpeningBalance
-from app.repository.cash_flow_repository import NOT_CLOSING_SQL_COND, not_closing_voucher_expr
+from app.repository._dialect import not_closing_sql
+from app.repository.cash_flow_repository import not_closing_voucher_expr
 
 
 def _read_db():
@@ -62,6 +63,7 @@ class DashboardRepository:
                 return sum(val for k, (_, val) in latest.items() if k != root_code)
 
             # 2) 单条条件聚合 SQL 一次扫出全部 6 项累计/当月发生额（命中 idx_voucher_ledger_date，统一结转排除口径）
+            not_closing_cond = not_closing_sql("v", session=session)
             agg = (
                 await session.execute(
                     text(
@@ -81,12 +83,12 @@ class DashboardRepository:
                                 ELSE 0 END), 0) AS bank_ytd,
                             COALESCE(SUM(CASE
                                 WHEN v.date >= :mstart AND a.category = '收入' AND a.is_active = 1
-                                     AND {NOT_CLOSING_SQL_COND}
+                                     AND {not_closing_cond}
                                 THEN COALESCE(je.credit, 0) - COALESCE(je.debit, 0)
                                 ELSE 0 END), 0) AS month_revenue,
                             COALESCE(SUM(CASE
                                 WHEN v.date >= :mstart AND a.category = '费用' AND a.is_active = 1
-                                     AND {NOT_CLOSING_SQL_COND}
+                                     AND {not_closing_cond}
                                 THEN COALESCE(je.debit, 0) - COALESCE(je.credit, 0)
                                 ELSE 0 END), 0) AS month_expense,
                             COALESCE(SUM(CASE
@@ -170,7 +172,7 @@ class DashboardRepository:
                         Voucher.ledger_id == ledger_id,
                         Voucher.status == "posted",
                         Account.category.in_(["收入", "费用"]),
-                        not_closing_voucher_expr(),
+                        not_closing_voucher_expr(session=session),
                     )
                 )
                 .group_by(func.substr(Voucher.date, 1, 4), func.substr(Voucher.date, 6, 2))
@@ -218,7 +220,7 @@ class DashboardRepository:
                         Voucher.status == "posted",
                         Voucher.date >= month_start,
                         Voucher.date <= month_end,
-                        not_closing_voucher_expr(),
+                        not_closing_voucher_expr(session=session),
                     )
                 )
                 .group_by(Account.sub_category)

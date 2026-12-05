@@ -51,6 +51,7 @@
     var _pendingNavSeqBeforeDrawer = 0;
     var _resizeTimer = null;
     var _orientSettleTimer = null;
+    var _inputScrollTimer = null;
 
     // 兼容 WebKit 文本节点事件目标，安全向上查找匹配选择器的最近祖先元素
     function _closest(target, selector) {
@@ -65,6 +66,35 @@
         if (!el || !el.tagName) return false;
         var tag = el.tagName.toUpperCase();
         return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+    }
+
+    // 检测当前页面是否挂载手机吸底操作条并同步 body 底部净空标记
+    function _syncMobileStickyBarFlag() {
+        if (!document.body) return;
+        var hasBar = Boolean(document.querySelector('.mobile-sticky-action-bar, .vc-mobile-sticky-bar'));
+        document.body.classList.toggle('has-mobile-sticky-bar', hasBar);
+    }
+
+    // 移动端表单/卡片金额输入框聚焦时平滑滚入可视居中区，防止软键盘与吸底操作条遮挡
+    function _scrollFocusedInputIntoView(targetEl) {
+        if (!_isDrawerMode() || !targetEl || !targetEl.tagName) return;
+        var tag = targetEl.tagName.toUpperCase();
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
+        if (!_closest(targetEl, '.main-content-area, .q-dialog')) return;
+        if (_inputScrollTimer) clearTimeout(_inputScrollTimer);
+        _inputScrollTimer = setTimeout(function() {
+            _inputScrollTimer = null;
+            if (document.activeElement !== targetEl || typeof targetEl.getBoundingClientRect !== 'function') return;
+            var rect = targetEl.getBoundingClientRect();
+            var vvH = (window.visualViewport && window.visualViewport.height) || window.innerHeight || 0;
+            if (vvH > 0 && (rect.bottom > vvH - 76 || rect.top < 64)) {
+                try {
+                    targetEl.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });
+                } catch (e1) {
+                    try { targetEl.scrollIntoView(false); } catch (e2) {}
+                }
+            }
+        }, 260);
     }
 
     // 同步 iOS Safari visualViewport 软键盘弹出状态，防止底部导航栏悬浮遮挡输入框
@@ -1104,6 +1134,7 @@
             _syncBottomNavActive(pageKey);
             _syncSidebarCapsule(true);
             _scrollActiveTabIntoView();
+            setTimeout(_syncMobileStickyBarFlag, 80);
         },
         // 重新计算并对齐滑动选中胶囊位置
         syncCapsule: function(animate) {
@@ -1266,7 +1297,8 @@
         isDrawerMode: _isDrawerMode,
         resizeAllCharts: _resizeAllCharts,
         scheduleChartResize: _scheduleChartResize,
-        syncLayout: _syncResponsiveLayout
+        syncLayout: _syncResponsiveLayout,
+        syncStickyBar: _syncMobileStickyBarFlag
     };
 
     // ── 凭证录入表格全局交互引擎（置于全局 script.js，杜绝 SPA 切页后 v5collectEntries 未定义） ──
@@ -1577,6 +1609,7 @@
                 _initSidebar(false);
                 _syncResponsiveLayout(false);
                 _syncVisualViewport();
+                _syncMobileStickyBarFlag();
             });
             window.addEventListener('orientationchange', function() {
                 _syncResponsiveLayout(true);
@@ -1588,6 +1621,7 @@
                     _lastViewportWidth = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
                     _syncResponsiveLayout(true);
                     _syncVisualViewport();
+                    _syncMobileStickyBarFlag();
                 }, 180);
             });
             window.addEventListener('resize', function() {
@@ -1603,12 +1637,16 @@
                 _resizeTimer = setTimeout(function() {
                     _resizeTimer = null;
                     _syncResponsiveLayout(false);
+                    _syncMobileStickyBarFlag();
                 }, 95);
             });
             if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
                 window.visualViewport.addEventListener('resize', _syncVisualViewport);
             }
-            document.addEventListener('focusin', _syncVisualViewport);
+            document.addEventListener('focusin', function(e) {
+                _syncVisualViewport();
+                _scrollFocusedInputIntoView(e && e.target);
+            });
             document.addEventListener('focusout', function() {
                 setTimeout(_syncVisualViewport, 60);
             });

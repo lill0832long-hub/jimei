@@ -1,7 +1,26 @@
+import os
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import refresh_main, drill_down_to_voucher, render_kpi_cards
+from app.components.ui_helpers import refresh_main, drill_down_to_voucher, render_kpi_cards, show_toast
 from app.services import LedgerService, AccountService
+from app.services.print_service import export_a4_ledger_pdf
+from app.utils.error_messages import friendly_error
+
+
+def _download_general_ledger_a4(ledger_id: int, year: int, month: int, account_code=None):
+    """生成 A4 三栏式总分类账装订打印 PDF 并触发浏览器下载。"""
+    try:
+        fpath = export_a4_ledger_pdf(
+            ledger_id, year, month, account_code=account_code or None, mode="general"
+        )
+        fname = os.path.basename(fpath)
+        try:
+            ui.download(fpath, filename=fname, media_type="application/pdf")
+        except RuntimeError:
+            pass
+        show_toast(f"✅ A4 总账装订 PDF 已生成 → {fname}", "success")
+    except Exception as exc:
+        show_toast(friendly_error(exc, "生成 A4 总账装订 PDF"), "error")
 
 
 def render_general_ledger():
@@ -47,6 +66,14 @@ def render_general_ledger():
                     on_change=lambda e: _on_gl_acct_change(e.value),
                 ).props("outlined dense").classes("w-64 max-w-full")
                 ui.button("🔍 查询", color="primary", on_click=lambda: (setattr(state, "_gl_selected_code", gl_acct_sel.value or ""), refresh_main())).props("dense no-caps").classes("text-xs")
+                ui.button(
+                    "A4 账簿装订打印",
+                    icon="print",
+                    color="blue",
+                    on_click=lambda: _download_general_ledger_a4(
+                        lid, state.selected_year, state.selected_month, gl_acct_sel.value or None
+                    ),
+                ).props("dense outline no-caps").classes("text-xs")
 
     # 获取总分类账数据
     selected_code = getattr(state, "_gl_selected_code", "") or None

@@ -25,6 +25,7 @@ from app.services import (
     PortalService,
     RegistrationService,
 )
+from app.utils.error_messages import friendly_error
 
 _ROLE_META = {
     "customer": ("客户", "teal"),
@@ -378,7 +379,7 @@ def _show_counterparty_dialog(ledger_id: int, cp: dict = None):
                 dialog.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "保存往来单位"), "error")
 
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
@@ -405,7 +406,7 @@ def _confirm_delete_counterparty(ledger_id: int, cp: dict):
                 dialog.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "停用往来单位"), "error")
         with ui.card_section().classes("row justify-end gap-2"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
             ui.button("确认停用", color="negative", on_click=_do_del).props("no-caps")
@@ -613,7 +614,7 @@ def _render_bills_tab(ledger_id: int):
                         show_toast(f"单据 {bobj['bill_no']} 已设为{'门户可见' if new_v else '仅内部可见（门户隐藏）'}", "success")
                         refresh_main()
                     except Exception as exc:
-                        show_toast(str(exc), "error")
+                        show_toast(friendly_error(exc, "切换单据门户可见性"), "error")
                 tbl.on("toggle_vis", _on_toggle_vis)
 
         def _on_change(_e=None):
@@ -780,7 +781,7 @@ def _show_create_bill_dialog(ledger_id: int, default_type: str = "receivable"):
                 dialog.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "创建应收应付单据"), "error")
 
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
@@ -825,7 +826,7 @@ def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
                 dialog.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "确认单据"), "error")
 
         with ui.card_section().classes("row justify-end gap-2"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
@@ -902,7 +903,7 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
                 dialog.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "核销单据"), "error")
 
         with ui.card_section().classes("row justify-end gap-2"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
@@ -990,7 +991,7 @@ def _confirm_void_bill(ledger_id: int, bill: dict):
                 dialog.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "作废单据"), "error")
         with ui.card_section().classes("row justify-end gap-2"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
             ui.button("确认作废", color="negative", on_click=_do_void).props("no-caps")
@@ -1028,7 +1029,7 @@ def _render_aging_tab(ledger_id: int):
                 as_of_date=(as_of_inp.value or date.today().isoformat()).strip(),
             )
         except Exception as exc:
-            show_toast(str(exc), "error")
+            show_toast(friendly_error(exc, "加载账龄分析"), "error")
             return
 
         sm = rep.get("summary") or {}
@@ -1182,7 +1183,7 @@ def _render_statement_tab(ledger_id: int):
             )
             last_stmt["data"] = stmt
         except Exception as exc:
-            show_toast(str(exc), "error")
+            show_toast(friendly_error(exc, "加载往来对账单"), "error")
             return
 
         with stmt_body:
@@ -1556,7 +1557,7 @@ def _render_portal_collab_tab(ledger_id: int):
                 show_toast(f"账号 {acc['username']} 状态已更新", "success")
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "更新门户账号状态"), "error")
         tbl.on("toggle", _on_toggle)
         tbl.on("reset_pwd", lambda e: _show_reset_portal_pwd_dialog(ledger_id, acc_map.get(int(_event_arg(e)))))
 
@@ -1628,7 +1629,7 @@ def _render_portal_collab_tab(ledger_id: int):
                 show_toast("邀请码已撤销", "success")
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "撤销门户邀请码"), "error")
         tbl.on("copy_inv", _on_copy_inv)
         tbl.on("rev_inv", _on_rev_inv)
 
@@ -1744,7 +1745,7 @@ def _show_create_invite_dialog(ledger_id: int):
                 dlg.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "生成门户邀请码"), "error")
 
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -1794,7 +1795,7 @@ def _show_review_reg_dialog(ledger_id: int, req: dict, action: str):
                 dlg.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "审核客户开通申请"), "error")
 
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -1839,7 +1840,7 @@ def _show_create_portal_account_dialog(ledger_id: int):
                 dlg.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "开通客户门户账号"), "error")
 
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -1881,7 +1882,7 @@ def _show_review_doc_dialog(ledger_id: int, doc: dict, action: str):
                 dlg.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "审核客户票据"), "error")
 
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -1962,7 +1963,7 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                                     _render()
                                     refresh_main()
                                 except Exception as exc:
-                                    show_toast(str(exc), "error")
+                                    show_toast(friendly_error(exc, "发送工单回复"), "error")
                             rep_inp.on("keydown.enter", _send)
                             ui.button("发送回复", color="primary", icon="send", on_click=_send).props("dense no-caps")
 
@@ -1991,7 +1992,7 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                                 _render()
                                 refresh_main()
                             except Exception as exc:
-                                show_toast(str(exc), "error")
+                                show_toast(friendly_error(exc, "上传工单附件"), "error")
 
                         ui.upload(
                             label="📎 附回单 / 凭证截图 / PDF 给客户（≤10MB）",
@@ -2023,7 +2024,7 @@ def _show_reset_portal_pwd_dialog(ledger_id: int, acc: dict):
                 show_toast(f"账号「{acc['username']}」密码已重置", "success")
                 dlg.close()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "重置门户密码"), "error")
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dlg.close).props("flat no-caps")
             ui.button("确认重置", color="primary", on_click=_do_reset).props("no-caps")
@@ -2082,7 +2083,7 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                         dlg.close()
                         refresh_main()
                     except Exception as exc:
-                        show_toast(str(exc), "error")
+                        show_toast(friendly_error(exc, "客户票据转凭证"), "error")
 
                 with ui.row().classes("w-full justify-end gap-2 mt-2"):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -2118,7 +2119,7 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                         dlg.close()
                         refresh_main()
                     except Exception as exc:
-                        show_toast(str(exc), "error")
+                        show_toast(friendly_error(exc, "客户票据转发票"), "error")
 
                 with ui.row().classes("w-full justify-end gap-2 mt-2"):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -2154,7 +2155,7 @@ def _show_dunning_dialog(ledger_id: int, aging_row: dict):
                 dlg.close()
                 refresh_main()
             except Exception as exc:
-                show_toast(str(exc), "error")
+                show_toast(friendly_error(exc, "发送逾期催款提醒"), "error")
         with ui.card_section().classes("row justify-end gap-2 pt-0"):
             ui.button("取消", on_click=dlg.close).props("flat no-caps")
             ui.button("立即发送催收提醒", color="negative", icon="campaign", on_click=_do_dun).props("no-caps")

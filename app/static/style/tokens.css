@@ -114,6 +114,10 @@
     --drawer-width:          280px;
     --bottom-nav-h:          58px;
     --touch-target-min:      44px;
+    --mobile-bottom-offset:  calc(var(--bottom-nav-h) + env(safe-area-inset-bottom, 0px));
+    --mobile-card-radius:    14px;
+    --mobile-card-gap:       10px;
+    --mobile-sticky-bar-h:   64px;
 
     /* ── 渐变色（漆面正红 / 拉丝铂银 / 冷白建筑光雾） ── */
     --gradient-primary:  linear-gradient(135deg, #D21232 0%, #A90B24 100%);

@@ -2,6 +2,7 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, navigate, refresh_main
 from app.services import LedgerService, VoucherService, AccountService
+from app.utils.error_messages import friendly_error
 
 def render_voucher_template():
     """凭证模板管理 — 列表+新增/编辑/删除/启用禁用/从模板生成凭证"""
@@ -171,7 +172,7 @@ def render_voucher_template():
             d.close()
             refresh_main()
         except Exception as e:
-            show_toast(f"❌ {e}", "error")
+            show_toast(friendly_error(e, "保存凭证模板"), "error")
 
     def _do_edit(tpl_id):
         """查找指定凭证模板并打开编辑对话框。"""
@@ -193,7 +194,7 @@ def render_voucher_template():
             show_toast(f"模板已{'启用' if new_active else '禁用'}", "success")
             refresh_main()
         except Exception as e:
-            show_toast(f"❌ {e}", "error")
+            show_toast(friendly_error(e, "更新模板状态"), "error")
 
     def _do_delete(tpl_id):
         """弹出删除指定凭证模板的二次确认对话框。"""
@@ -216,7 +217,7 @@ def render_voucher_template():
             d.close()
             refresh_main()
         except Exception as e:
-            show_toast(f"❌ {e}", "error")
+            show_toast(friendly_error(e, "删除凭证模板"), "error")
 
     def _do_generate(tpl_id):
         """按指定凭证模板预填分录并跳转至录凭证表单页面。"""

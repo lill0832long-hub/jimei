@@ -4,6 +4,7 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import LedgerService, AccountService
 from app.repository.ai_repository import AiRepository
+from app.utils.error_messages import friendly_error
 
 # 辅助核算类型
 _AUX_TYPES = ["客户", "供应商", "产品线", "地区", "部门", "项目"]
@@ -34,7 +35,7 @@ def _do_add_dimension(aux_type):
                     dlg.close()
                     refresh_main()
                 except Exception as e:
-                    show_toast(f"❌ 添加失败: {e}", "error")
+                    show_toast(friendly_error(e, "新增辅助核算"), "error")
             ui.button("保存", color="green", on_click=_save)
     dlg.open()
 
@@ -60,7 +61,7 @@ def _do_edit_dimension(aux):
                     dlg.close()
                     refresh_main()
                 except Exception as e:
-                    show_toast(f"❌ 更新失败: {e}", "error")
+                    show_toast(friendly_error(e, "更新辅助核算"), "error")
             ui.button("保存", color="blue", on_click=_save)
     dlg.open()
 
@@ -80,7 +81,7 @@ def _do_delete_dimension(aux):
                     dlg.close()
                     refresh_main()
                 except Exception as e:
-                    show_toast(f"❌ 删除失败: {e}", "error")
+                    show_toast(friendly_error(e, "删除辅助核算"), "error")
             ui.button("删除", color="red", on_click=_confirm)
     dlg.open()
 
@@ -129,7 +130,7 @@ def _do_query_multi_dim(cust_sel, prod_sel, region_sel, result_table):
         result_table.update()
         show_toast(f"查询完成，共 {len(rows)} 条", "success")
     except Exception as e:
-        show_toast(f"查询失败: {e}", "error")
+        show_toast(friendly_error(e, "查询辅助核算"), "error")
 
 
 def render_auxiliary():

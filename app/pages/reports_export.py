@@ -9,6 +9,7 @@ from app.components.state import state
 from app.components.ui_helpers import refresh_main, show_toast
 from app.services import ReportService
 from app.utils.pdf import build_pdf
+from app.utils.error_messages import friendly_error
 
 _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _PDF_MIME = "application/pdf"
@@ -161,7 +162,7 @@ def _export_balance_sheet(filepath=None):
         show_toast(f"✅ 资产负债表已导出 → {fname}", "success")
         return fpath
     except Exception as e:
-        show_toast(f"❌ Excel导出失败: {e}", "error")
+        show_toast(friendly_error(e, "导出资产负债表 Excel"), "error")
         return None
 
 
@@ -208,7 +209,7 @@ def _export_balance_sheet_pdf(filepath=None):
         show_toast(f"✅ 资产负债表PDF已导出 → {fname}", "success")
         return fpath
     except Exception as e:
-        show_toast(f"❌ PDF导出失败: {e}", "error")
+        show_toast(friendly_error(e, "导出资产负债表 PDF"), "error")
         return None
 
 
@@ -299,5 +300,5 @@ def _export_income_statement(filepath=None):
         show_toast(f"✅ 利润表已导出 → {fname}", "success")
         return fpath
     except Exception as e:
-        show_toast(f"❌ Excel导出失败: {e}", "error")
+        show_toast(friendly_error(e, "导出利润表 Excel"), "error")
         return None

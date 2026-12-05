@@ -6,6 +6,7 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast
 from app.services import LedgerService, ReportService, VoucherService
 from pathlib import Path
+from app.utils.error_messages import friendly_error
 
 # ── LLM 服务（延迟加载） ──
 _llm = None
@@ -68,7 +69,7 @@ def _execute_tool(tool_name, arguments):
             return result
         return {"error": f"未知工具: {tool_name}"}
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": friendly_error(e, "财务数据查询")}
 
 
 # ── 对话历史持久化 ──
@@ -325,7 +326,7 @@ async def _ai_reply(user_msg, history, chat_box, llm):
             else:
                 reply = result["content"]
     except Exception as e:
-        reply = f"⚠️ 出错: {str(e)[:200]}"
+        reply = f"⚠️ {friendly_error(e, 'AI 财务助手回复')}"
 
     # 移除思考指示器，显示回复
     thinking.delete()
@@ -369,7 +370,7 @@ async def _compress_history(history, chat_box, llm):
         else:
             summary = f"（离线模式）已压缩 {len(old_msgs)} 条历史消息"
     except Exception as e:
-        summary = f"摘要生成出错: {str(e)[:100]}"
+        summary = friendly_error(e, "生成对话摘要")
     # 替换历史：摘要 + 最近5条
     history.clear()
     history.append({"role": "system", "content": f"📋 对话摘要：{summary}"})

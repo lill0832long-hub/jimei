@@ -1,11 +1,29 @@
 """凭证详情"""
+import os
 from nicegui import ui
 from app.components.state import state
+from app.components.ui_helpers import show_toast
 from app.services import VoucherService
+from app.services.print_service import export_a4_vouchers_pdf
+from app.utils.error_messages import friendly_error
 from app.pages.journal_actions import (
     do_submit_review, do_approve_voucher, do_post_voucher, do_direct_post_voucher,
     show_reverse_dialog, show_reject_dialog, do_delete_voucher,
 )
+
+
+def _print_detail_voucher_a4(voucher_no: str):
+    """生成当前凭证的 A4 规范双联套打 PDF 并触发浏览器下载。"""
+    try:
+        fpath = export_a4_vouchers_pdf(state.selected_ledger_id, voucher_nos=[voucher_no])
+        fname = os.path.basename(fpath)
+        try:
+            ui.download(fpath, filename=fname, media_type="application/pdf")
+        except RuntimeError:
+            pass
+        show_toast(f"✅ A4 凭证套打已生成 → {fname}", "success")
+    except Exception as exc:
+        show_toast(friendly_error(exc, "生成 A4 凭证套打"), "error")
 
 
 def render_voucher_detail(voucher_no):
@@ -115,9 +133,10 @@ def render_voucher_detail(voucher_no):
             else:
                 ui.label("暂无操作记录").classes("text-xs").style("color:var(--c-text-muted)")
 
-        # ── 操作按钮（按状态显示）──
+        # ── 操作按钮（按状态显示，全状态支持 A4 规范套打）──
         with ui.card_section().classes("py-1.5 px-3"):
             with ui.row().classes("justify-end gap-2 flex-wrap vc-detail-actions"):
+                ui.button("A4 套打", icon="print", color="blue", on_click=lambda: _print_detail_voucher_a4(voucher_no)).props("dense outline no-caps")
                 if status in ("draft", "rejected"):
                     if role in ("admin", "accountant"):
                         ui.button("编辑", icon="edit", on_click=lambda: _show_edit_dialog(detail)).props("flat dense")

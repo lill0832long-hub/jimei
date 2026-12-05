@@ -4,6 +4,7 @@ from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import ReportService
+from app.utils.error_messages import friendly_error
 
 
 def render_cash_flow():
@@ -166,4 +167,4 @@ def _do_init_categories(ledger_id):
         show_toast("✅ 现金流分类初始化成功", "success")
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "初始化现金流分类"), "error")

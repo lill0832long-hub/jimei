@@ -26,9 +26,13 @@ data/
 app/backups/
 tmp_test.json
 
-# ── 依赖 ──
+# ── 依赖与离线 OCR 模型权重（绝不提交大体积模型入库） ──
 node_modules/
 .pip-packages/
+.ocr-models/
+*.onnx
+*.pdmodel
+*.pdiparams
 package.json
 package-lock.json
 .pytest_cache/

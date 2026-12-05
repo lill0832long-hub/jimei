@@ -5,6 +5,7 @@ from app.components.state import state
 from app.components.ui_helpers import format_amount, show_toast, navigate, render_kpi_cards
 from app.services import LedgerService, ReportService
 from app.pages.reports_export import _export_balance_sheet, _export_balance_sheet_pdf
+from app.utils.error_messages import friendly_error
 
 _YEAR_OPTS = {str(y): str(y) for y in range(2020, 2031)}
 _MONTH_OPTS = {str(m): f"{m}月" for m in range(1, 13)}
@@ -58,7 +59,7 @@ def render_balance_sheet():
             else:
                 _export_balance_sheet_pdf()
         except Exception as e:
-            show_toast(f"导出失败: {e}", "error")
+            show_toast(friendly_error(e, "导出资产负债表"), "error")
 
     def _refresh_report():
         """清空报表容器并按当前期间与同比设置重新渲染资产负债表。"""
@@ -70,7 +71,7 @@ def render_balance_sheet():
                 with ui.card().classes("report-card"):
                     with ui.column().classes("report-empty"):
                         ui.label("⚠️").classes("report-empty__icon")
-                        ui.label(f"加载失败: {e}").classes("report-empty__text").style("color:var(--c-danger)")
+                        ui.label(friendly_error(e, "加载资产负债表")).classes("report-empty__text").style("color:var(--c-danger)")
 
     def _on_period_change():
         """切换资产负债表会计期间并刷新报表展示。"""

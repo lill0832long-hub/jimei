@@ -10,8 +10,9 @@ from app.components.ui_helpers import show_toast, navigate
 from app.services import AccountService, LedgerService, VoucherService
 from app.pages.journal_form_v2 import (
     _FormValidationError, _generate_voucher_no, _collect_entries,
-    _dedupe_templates, _compact_acct_option_html, _register_acct_opts_js,
+    _dedupe_templates, _build_voucher_editor_html, _register_acct_opts_js,
 )
+from app.utils.error_messages import friendly_error
 
 
 def render_journal_form(detail=None):
@@ -108,10 +109,6 @@ def render_journal_form(detail=None):
         for c, disp in acct_opts_list
     )
 
-    def _acct_options_html(selected_code="", fallback_name=""):
-        """构建单行科目下拉初始选项，兼容不在启用列表中的历史停用科目。"""
-        return _compact_acct_option_html(selected_code, _acct_disp_map, fallback_name=fallback_name)
-
     vtype_opts = {"记": "记", "收": "收", "付": "付"}
     default_vtype = detail.get("voucher_type", "记") if is_edit else "记"
     _today = _date.today()
@@ -128,57 +125,9 @@ def render_journal_form(detail=None):
     )
     attach_count = detail.get("attach_count", 0) if is_edit else 0
 
-    def _build_rows_html(entries):
-        """将分录数据列表渲染为可编辑凭证表格的 HTML 行片段。"""
-        rows = ""
-        for i, e in enumerate(entries):
-            acct_sel = _acct_options_html(e.get("acct_code", ""), e.get("acct_name", ""))
-            summ_val = html_mod.escape(e.get("summary", ""), quote=True)
-            debit_val = html_mod.escape(str(e.get("debit", "")), quote=True)
-            credit_val = html_mod.escape(str(e.get("credit", "")), quote=True)
-            rows += f'''<tr>
-                <td class="vctd vctd-seq">{i + 1}</td>
-                <td class="vctd vctd-summary"><input type="text" class="vctd-inp" name="r{i}_summ" value="{summ_val}" placeholder="摘要" /></td>
-                <td class="vctd vctd-acct"><select class="vctd-sel" name="r{i}_acct">{acct_sel}</select></td>
-                <td class="vctd vctd-debit"><input type="number" class="vctd-inp vctd-num" name="r{i}_dr" value="{debit_val}" placeholder="0.00" step="0.01" min="0" /></td>
-                <td class="vctd vctd-credit"><input type="number" class="vctd-inp vctd-num" name="r{i}_cr" value="{credit_val}" placeholder="0.00" step="0.01" min="0" /></td>
-                <td class="vctd vctd-op"><button type="button" class="vctd-del-btn" onclick="v5delRow(this)">&times;</button></td>
-            </tr>'''
-        return rows
-
     def _build_table_html(entries):
-        """组装包含表头、分录行与借贷合计栏的完整凭证表格 HTML。"""
-        rows = _build_rows_html(entries)
-        tDr = sum(float(e.get("debit", 0) or 0) for e in entries)
-        tCr = sum(float(e.get("credit", 0) or 0) for e in entries)
-        return f'''<div class="vc-table-scroll"><table class="vctable" id="vcTable">
-<thead>
-    <tr>
-        <th class="vcth vcth-seq">序号</th>
-        <th class="vcth vcth-summary">摘　　要</th>
-        <th class="vcth vcth-acct">会计科目</th>
-        <th class="vcth vcth-debit">借方金额</th>
-        <th class="vcth vcth-credit">贷方金额</th>
-        <th class="vcth vcth-op"></th>
-    </tr>
-</thead>
-<tbody id="vcBody">{rows}</tbody>
-<tfoot>
-    <tr class="vctfoot-total">
-        <td class="vctd"></td>
-        <td class="vctd"></td>
-        <td class="vctd vctfoot-label">合　计</td>
-        <td class="vctd vctd-num"><span id="vcDrTotal">¥{tDr:.2f}</span></td>
-        <td class="vctd vctd-num"><span id="vcCrTotal">¥{tCr:.2f}</span></td>
-        <td class="vctd"></td>
-    </tr>
-    <tr>
-        <td colspan="6" class="vctfoot-balance">
-            <span id="vcBalance" class="vc-balance-ok">借贷平衡</span>
-        </td>
-    </tr>
-</tfoot>
-</table></div>'''
+        """组装包含桌面分录表格与手机原生卡片流视图的完整凭证编辑器 HTML。"""
+        return _build_voucher_editor_html(entries, _acct_disp_map)
 
     # ── 凭证头部 ──
     with ui.card().classes("w-full"):
@@ -246,7 +195,7 @@ def render_journal_form(detail=None):
                         )
                         show_toast(f"已应用模板：{tpl['name']}", "success")
                     except Exception as e:
-                        show_toast(f"应用模板失败: {e}", "error")
+                        show_toast(friendly_error(e, "应用凭证模板"), "error")
 
                 ui.button("应用", on_click=_on_tpl_apply).props("dense color=warning").classes("px-3 text-xs")
 
@@ -271,20 +220,19 @@ def render_journal_form(detail=None):
                 ui.label("记账人：").classes("vc-sign-label")
                 ui.label("出纳人：").classes("vc-sign-label")
 
-    # ── 底部操作栏（独立区域，始终可见）──
+    # ── 底部操作栏（独立区域，始终可见，手机端双大按钮一键保存草稿/直接过账）──
     with ui.row().classes("w-full items-center justify-between mt-3 vc-bottom-actions"):
         ui.button("返回列表", icon="arrow_left", on_click=lambda: navigate("journal_list")) \
-            .props("flat").style("font-size:14px")
+            .props("flat no-caps").style("font-size:14px")
         with ui.row().classes("gap-3 items-center flex-wrap"):
-            ui.button("🖨️ 打印", on_click=lambda: ui.run_javascript("window.print();")) \
-                .props("dense").style("font-size:14px")
-            if not is_edit:
-                save_draft = ui.checkbox("存为草稿", value=False).classes("text-sm")
+            ui.button("打印", icon="print", on_click=lambda: ui.run_javascript("window.print();")) \
+                .props("dense outline no-caps").style("font-size:14px")
             if is_edit:
-                edit_save_btn = ui.button("💾 保存修改", color="primary", on_click=None).props("unelevated")
+                edit_save_btn = ui.button("保存修改", icon="save", color="primary", on_click=None).props("unelevated no-caps")
                 async def _on_edit_click():
                     """异步收集前端分录并提交保存编辑中的记账凭证。"""
                     edit_save_btn.props("loading")
+                    navigated = False
                     try:
                         voucher_no = detail.get("voucher_no", "")
                         date_str = (date_input.value or "").strip()
@@ -302,20 +250,29 @@ def render_journal_form(detail=None):
                             ledger_id=lid,
                         )
                         state._dashboard_cache = None
+                        edit_save_btn.props(remove="loading")
                         show_toast(f"✅ 凭证 {voucher_no} 修改成功！", "success")
+                        navigated = True
                         navigate("journal_list")
                     except _FormValidationError:
                         return
                     except Exception as e:
-                        show_toast(f"❌ 修改失败: {e}", "error")
+                        show_toast(friendly_error(e, "修改凭证"), "error")
                     finally:
-                        edit_save_btn.props(remove="loading")
+                        if not navigated and not getattr(edit_save_btn, "is_deleted", False):
+                            try:
+                                edit_save_btn.props(remove="loading")
+                            except Exception:
+                                pass
                 edit_save_btn.on_click(_on_edit_click)
             else:
-                new_save_btn = ui.button("💾 保存凭证", color="primary", on_click=None).props("unelevated")
-                async def _on_save_click():
-                    """异步收集前端分录并提交新建记账凭证（草稿或直接过账）。"""
-                    new_save_btn.props("loading")
+                draft_save_btn = ui.button("保存草稿", icon="save", color="secondary", on_click=None).props("outline no-caps")
+                post_save_btn = ui.button("直接过账", icon="flash_on", color="primary", on_click=None).props("unelevated no-caps")
+
+                async def _submit_new_voucher(target_status: str, active_btn):
+                    """收集前端分录并以指定状态（草稿或直接过账）提交新建记账凭证。"""
+                    active_btn.props("loading")
+                    navigated = False
                     try:
                         date_str = (date_input.value or "").strip()
                         desc = (desc_input.value or "").strip()
@@ -323,23 +280,31 @@ def render_journal_form(detail=None):
                             show_toast("请填写凭证日期", "warning")
                             return
                         entries, total_dr, total_cr = await _collect_entries(_acct_map)
-                        status = "draft" if save_draft.value else "posted"
                         created = VoucherService.create(
                             lid, date_str, desc,
                             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
                                      for e in entries],
-                            status=status,
+                            status=target_status,
                             user_id=state.current_user.get("id") if state.current_user else None,
                         )
                         vn_label = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
                         state._dashboard_cache = None
-                        show_toast(f"✅ 凭证 {vn_label} 保存成功！", "success")
+                        status_txt = "已保存草稿" if target_status == "draft" else "已直接过账"
+                        active_btn.props(remove="loading")
+                        show_toast(f"✅ 凭证 {vn_label} {status_txt}！", "success")
+                        navigated = True
                         navigate("journal_list")
                     except _FormValidationError:
                         return
                     except Exception as e:
-                        show_toast(f"❌ 保存失败: {e}", "error")
+                        show_toast(friendly_error(e, "保存凭证"), "error")
                     finally:
-                        new_save_btn.props(remove="loading")
-                new_save_btn.on_click(_on_save_click)
+                        if not navigated and not getattr(active_btn, "is_deleted", False):
+                            try:
+                                active_btn.props(remove="loading")
+                            except Exception:
+                                pass
+
+                draft_save_btn.on_click(lambda: _submit_new_voucher("draft", draft_save_btn))
+                post_save_btn.on_click(lambda: _submit_new_voucher("posted", post_save_btn))

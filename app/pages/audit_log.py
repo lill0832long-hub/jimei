@@ -4,6 +4,7 @@ from app.components.ui_components import SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast
 from app.services import AuthService
+from app.utils.error_messages import friendly_error
 
 
 def _resolve_audit_ledger_id(requested_lid=None):
@@ -124,7 +125,7 @@ def _do_query(ledger_id, module, action, start_date, end_date):
             end_date=e_date or None,
         )
     except Exception as e:
-        show_toast(f"查询失败: {e}", "error")
+        show_toast(friendly_error(e, "查询审计日志"), "error")
         return []
 
 

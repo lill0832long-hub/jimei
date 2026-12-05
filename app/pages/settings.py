@@ -9,6 +9,7 @@ from app.services.auth_service import AuthService
 
 # 品牌与版本信息（单一来源：app/version.py）
 from app.version import BRAND_NAME, VERSION, VERSION_NAME
+from app.utils.error_messages import friendly_error
 
 
 def _parse_ledger_settings(ledger_dict):
@@ -158,7 +159,7 @@ def render_settings():
                                     return
                                 do_set_opening_balance(lid, code_val, _year, _month, float(ob_balance.value or 0))
                             except (ValueError, TypeError) as e:
-                                show_toast(f"输入无效: {e}", "error")
+                                show_toast(friendly_error(e, "保存期初余额"), "error")
 
                         ui.button("💾 保存期初余额", color="green", on_click=_save_opening).props("dense").classes("w-full")
 
@@ -225,7 +226,7 @@ def render_settings():
                         show_toast("✅ 公司信息已保存到当前账套", "success")
                         refresh_main()
                     except Exception as e:
-                        show_toast(f"❌ 保存失败: {e}", "error")
+                        show_toast(friendly_error(e, "保存公司与账套设置"), "error")
                     finally:
                         save_co_btn.props(remove="loading")
 
@@ -362,7 +363,7 @@ def _do_add_user(d, username, password, role, ledger_id):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "创建用户账号"), "error")
 
 
 def show_new_ledger_dialog():
@@ -400,7 +401,7 @@ def do_create_ledger(d, name, company):
         d.close()
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ 创建失败: {e}", "error")
+        show_toast(friendly_error(e, "创建账套"), "error")
 
 
 def do_set_opening_balance(lid, code, year, month, balance):
@@ -433,7 +434,7 @@ def do_add_account(code, name, category):
         show_toast(f"✅ 科目 {code} {name} 添加成功", "success")
         refresh_main()
     except Exception as e:
-        show_toast(f"❌ {e}", "error")
+        show_toast(friendly_error(e, "新增会计科目"), "error")
 
 
 def render_about():

@@ -3,6 +3,7 @@ from app.components.ui_components import EmptyState
 from app.components.state import state
 from app.components.ui_helpers import show_toast, format_amount, refresh_main
 from app.services import LedgerService, AccountService
+from app.utils.error_messages import friendly_error
 
 def render_bank_reconciliation():
     """银行对账 — 银行账号选择+CSV导入+自动匹配+手动匹配+余额调节表+未达账项"""
@@ -57,7 +58,7 @@ def render_bank_reconciliation():
                 else:
                     show_toast("CSV 文件为空或格式不正确", "warning")
             except Exception as ex:
-                show_toast(f"导入失败: {ex}", "error")
+                show_toast(friendly_error(ex, "导入银行对账单"), "error")
         return _on_upload
 
     def _do_auto_match(bank_id):
@@ -67,7 +68,7 @@ def render_bank_reconciliation():
             show_toast(f"✅ 自动匹配完成，匹配 {matched} 笔", "success")
             refresh_main()
         except Exception as e:
-            show_toast(f"❌ {e}", "error")
+            show_toast(friendly_error(e, "自动对账匹配"), "error")
 
     def _do_match(stmt_id, bank_id):
         """手动确认匹配指定的银行对账单流水记录。"""
@@ -76,7 +77,7 @@ def render_bank_reconciliation():
             show_toast("✅ 已匹配", "success")
             refresh_main()
         except Exception as e:
-            show_toast(f"❌ {e}", "error")
+            show_toast(friendly_error(e, "手动匹配银行流水"), "error")
 
     def _do_unmatch(stmt_id):
         """取消指定银行对账单流水记录的已匹配状态。"""
@@ -85,7 +86,7 @@ def render_bank_reconciliation():
             show_toast("✅ 已取消匹配", "success")
             refresh_main()
         except Exception as e:
-            show_toast(f"❌ {e}", "error")
+            show_toast(friendly_error(e, "取消流水匹配"), "error")
 
     def _show_add_bank_dialog():
         """弹出新增银行账户配置对话框。"""
@@ -129,7 +130,7 @@ def render_bank_reconciliation():
                             d.close()
                             refresh_main()
                         except Exception as ex:
-                            show_toast(f"❌ 添加失败: {ex}", "error")
+                            show_toast(friendly_error(ex, "新增银行账户"), "error")
 
                     ui.button("保存", color="primary", on_click=_save_bank)
         d.open()

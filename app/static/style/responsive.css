@@ -46,6 +46,47 @@ body.ios-keyboard-open .bottom-nav {
     pointer-events: none;
 }
 
+/* 手机端原生卡片流与吸底操作条基础设施（0 backdrop-filter，配合业务卡片页与 #bottomNav 零冲突） */
+.mobile-card-flow {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mobile-card-gap);
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+.mobile-flow-card {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 12px;
+    border-radius: var(--mobile-card-radius);
+    background: #FFFFFF;
+    border: 1px solid var(--c-border);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    contain: layout style;
+}
+.mobile-sticky-action-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 950;
+    width: 100%;
+    min-height: var(--mobile-sticky-bar-h);
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border-radius: var(--mobile-card-radius) var(--mobile-card-radius) 0 0;
+    background: #FFFFFF;
+    border: 1px solid var(--c-border);
+    box-shadow: 0 -4px 14px rgba(15, 23, 42, 0.07);
+    contain: layout style;
+}
+.mobile-sticky-action-bar .q-btn,
+.mobile-flow-card .q-btn {
+    min-height: var(--touch-target-min);
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+}
+
 /* 手机端固定底部核心快捷导航栏（去除 backdrop-filter 减轻低端 GPU 合成负担） */
 .bottom-nav {
     display: none;
@@ -303,9 +344,12 @@ body.ios-keyboard-open .bottom-nav {
     body .header-bar,
     body .mobile-context-bar,
     body .tab-bar-row,
-    body .q-card,
     body .kpi-card {
         contain: layout style;
+    }
+    /* 外层普通 q-card 仅保留 style 隔离，避免 layout 隔离截断内部 position:sticky/fixed 吸底条与层级 */
+    body .q-card {
+        contain: style;
     }
     body .q-card {
         box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06) !important;
@@ -602,6 +646,26 @@ body.ios-keyboard-open .bottom-nav {
     body .main-row .main-content-area {
         padding: 8px 10px 84px 10px;
         padding-bottom: calc(var(--bottom-nav-h) + 28px + env(safe-area-inset-bottom));
+    }
+    /* 当页面存在手机吸底平衡/提交操作条时追加底部滚出净空，严防末卡被吸底条与 #bottomNav 双重遮挡 */
+    body.has-mobile-sticky-bar .main-row .main-content-area {
+        padding-bottom: calc(var(--bottom-nav-h) + var(--mobile-sticky-bar-h) + 32px + env(safe-area-inset-bottom));
+    }
+    body .mobile-sticky-action-bar.is-fixed-bottom {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: var(--mobile-bottom-offset);
+        z-index: 1150;
+        border-radius: 0;
+        border-left: none;
+        border-right: none;
+        padding-left: calc(12px + env(safe-area-inset-left));
+        padding-right: calc(12px + env(safe-area-inset-right));
+    }
+    body.ios-keyboard-open .mobile-sticky-action-bar.is-fixed-bottom {
+        bottom: 0;
+        padding-bottom: calc(10px + env(safe-area-inset-bottom));
     }
     body .bottom-nav {
         display: flex;
