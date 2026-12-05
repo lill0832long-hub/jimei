@@ -92,7 +92,7 @@ def render_fixed_assets():
             amount = FixedAssetService.calculate_depreciation(asset.id, state.selected_year, state.selected_month)
             if amount > 0:
                 state._dashboard_cache = None
-                show_toast(f"✅ {state.selected_year}年{state.selected_month}月 折旧计提成功：¥{amount/100:,.2f}", "success")
+                show_toast(f"{state.selected_year}年{state.selected_month}月 折旧计提成功：¥{amount/100:,.2f}", "success")
                 refresh_main()
             else:
                 show_toast("该资产本期无需计提折旧", "info")
@@ -148,7 +148,7 @@ def render_fixed_assets():
             if result:
                 gl = result.get("gain_loss", 0) / 100
                 msg = f"处置完成，{'收益' if gl >= 0 else '损失'}：¥{abs(gl):,.2f}"
-                show_toast(f"✅ {msg}", "success")
+                show_toast(msg, "success")
                 dlg.close()
                 refresh_main()
                 return True
@@ -173,10 +173,13 @@ def render_fixed_assets():
                 dept = ui.input("使用部门", placeholder="如：技术部").props("outlined dense").classes("w-full")
                 location = ui.input("存放地点", placeholder="如：A栋3楼").props("outlined dense").classes("w-full")
                 method = ui.select(
-                    options=[{"label": "直线法", "value": "straight_line"},
-                             {"label": "双倍余额递减法", "value": "double_declining"},
-                             {"label": "年数总和法", "value": "sum_of_years"}],
-                    value="straight_line", label="折旧方法"
+                    options={
+                        "straight_line": "直线法",
+                        "double_declining": "双倍余额递减法",
+                        "sum_of_years": "年数总和法",
+                    },
+                    value="straight_line",
+                    label="折旧方法",
                 ).props("outlined dense").classes("w-full")
             with ui.row().classes("justify-end gap-2 mt-4"):
                 ui.button("取消", on_click=dlg.close).props("flat no-caps")
@@ -229,7 +232,7 @@ def render_fixed_assets():
                 residual_rate=rr, department=(dept or "").strip(), location=(loc or "").strip(),
                 depreciation_method=method,
             )
-            show_toast(f"✅ 资产 {code} 添加成功", "success")
+            show_toast(f"资产 {code} 添加成功", "success")
             dlg.close()
             refresh_main()
             return True

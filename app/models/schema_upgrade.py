@@ -22,6 +22,10 @@ _COLUMN_MIGRATIONS = {
     "vouchers": [
         ("created_by", "INTEGER"),
     ],
+    "voucher_templates": [
+        ("category", "TEXT DEFAULT 'general'"),
+        ("is_system", "INTEGER DEFAULT 0"),
+    ],
     "documents": [
         ("counterparty_id", "INTEGER"),
         ("doc_category", "TEXT DEFAULT 'other'"),

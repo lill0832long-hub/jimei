@@ -433,7 +433,8 @@ class AiCopilotService:
         if tool_name == "query_balance_sheet":
             bs = ReportService.get_balance_sheet(lid, yr, mn) or {}
             ta = float(bs.get("total_assets") or 0.0)
-            tl = float(bs.get("total_liabilities") or 0.0)
+            tl_raw = bs.get("total_liab") if bs.get("total_liab") is not None else bs.get("total_liabilities")
+            tl = float(tl_raw or 0.0)
             te = float(bs.get("total_equity") or 0.0)
             bal_ok = abs(ta - (tl + te)) <= 0.05
             dr = (tl / ta * 100.0) if ta > 0 else 0.0
@@ -548,16 +549,37 @@ class AiCopilotService:
         # ── 工具 6：应收/应付账龄分析 ──
         if tool_name == "query_arap_aging":
             btype = str(args.get("bill_type") or "both")
+            as_of_arg = str(args.get("as_of_date") or "").strip() or None
             targets = ["receivable", "payable"] if btype == "both" else [btype]
             aging_data: dict[str, Any] = {}
             md_lines = [f"### {period} 往来应收/应付账龄分析", ""]
             metrics: list[dict] = []
             for bt in targets:
-                rep = ArApService.get_aging_report(lid, bill_type=bt) or {}
-                total_yuan = float(rep.get("total_unpaid_fen", rep.get("total_fen", 0)) or 0.0) / 100.0
-                overdue_yuan = float(rep.get("overdue_fen", 0) or 0.0) / 100.0
+                rep = ArApService.get_aging_report(lid, bill_type=bt, as_of_date=as_of_arg) or {}
+                summary = rep.get("summary") or {}
+                rows = rep.get("rows") or []
+                total_fen = (
+                    summary.get("total_remaining_fen")
+                    if summary.get("total_remaining_fen") is not None
+                    else rep.get("total_unpaid_fen", rep.get("total_fen", 0))
+                )
+                overdue_fen = (
+                    summary.get("overdue_fen")
+                    if summary.get("overdue_fen") is not None
+                    else rep.get("overdue_fen", 0)
+                )
+                total_yuan = float(total_fen or 0.0) / 100.0
+                overdue_yuan = float(overdue_fen or 0.0) / 100.0
+                buckets = rep.get("buckets") or {
+                    "not_due": round(sum(float(r.get("not_due_fen") or 0) for r in rows) / 100.0, 2),
+                    "d1_30": round(sum(float(r.get("d1_30_fen") or 0) for r in rows) / 100.0, 2),
+                    "d31_60": round(sum(float(r.get("d31_60_fen") or 0) for r in rows) / 100.0, 2),
+                    "d61_90": round(sum(float(r.get("d61_90_fen") or 0) for r in rows) / 100.0, 2),
+                    "d91_180": round(sum(float(r.get("d91_180_fen") or 0) for r in rows) / 100.0, 2),
+                    "d180_plus": round(sum(float(r.get("d180_plus_fen") or 0) for r in rows) / 100.0, 2),
+                }
                 lbl = "应收账款" if bt == "receivable" else "应付账款"
-                aging_data[bt] = {"total": round(total_yuan, 2), "overdue": round(overdue_yuan, 2), "buckets": rep.get("buckets") or {}}
+                aging_data[bt] = {"total": round(total_yuan, 2), "overdue": round(overdue_yuan, 2), "buckets": buckets}
                 metrics.append({"label": f"{lbl}未结", "value": _fmt_cny(total_yuan), "tone": "warn" if overdue_yuan > 0 else "default"})
                 md_lines.append(f"- **{lbl}未结总额**：{_fmt_cny(total_yuan)}（其中已逾期 **{_fmt_cny(overdue_yuan)}**）")
             cards.append({

@@ -103,7 +103,8 @@ def analyze_period(
     # ── 基础核心财务指标计算 ──
     if isinstance(bs, dict) and bs.get("total_assets") is not None:
         total_assets = float(bs.get("total_assets") or 0.0)
-        total_liab = float(bs.get("total_liabilities") or 0.0)
+        tl_raw = bs.get("total_liab") if bs.get("total_liab") is not None else bs.get("total_liabilities")
+        total_liab = float(tl_raw or 0.0)
         total_equity = float(bs.get("total_equity") or 0.0)
     else:
         total_assets = sum(float(b.get("closing_balance", 0) or 0) for b in balances if b.get("category") == "资产")

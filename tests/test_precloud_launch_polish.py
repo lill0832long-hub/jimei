@@ -637,6 +637,101 @@ class PrecloudLaunchPolishTests(IsolatedBurnInTestCase):
         self.assertIn("NIVO_ICP_RECORD", env_ex)
         self.assertIn("NIVO_PSB_RECORD", env_ex)
 
+    # ── 烧机深挖回归：FBI-BE-01 ~ FBI-BE-04 ──
+
+    def test_07_fbi_voucher_template_schema_and_ai_copilot_reconciliation(self):
+        """回归验证 FBI-BE-01..04：全新库凭证模板列完备、AI资产负债表/应收账龄与12项风险体检总负债分厘级勾稽无误报。"""
+        from app.services import ArApService, CounterpartyService, ReportService
+        from app.services.ai_copilot_service import copilot_service
+        from app.services import analysis_service
+
+        # 1) FBI-BE-01：全新隔离库创建自定义凭证模板不因缺少 category/is_system 崩溃
+        tpl = VoucherService.create_template(
+            self.lid1,
+            "烧机回归模板",
+            description="月度网络费",
+            entries=[
+                {"account_code": "5602", "account_name": "管理费用", "debit": 1000.0, "credit": 0.0, "summary": "网络费"},
+                {"account_code": "1002", "account_name": "银行存款", "debit": 0.0, "credit": 1000.0, "summary": "付款"},
+            ],
+        )
+        self.assertIsNotNone(tpl)
+        self.assertEqual(tpl["name"], "烧机回归模板")
+
+        # 2) 建立带负债与逾期应收的平衡账务（1002=100,000 / 3001=100,000 + 应付 20,000 + 逾期应收 60,000）
+        AccountService.batch_import_opening_balances(
+            self.lid1,
+            2026,
+            6,
+            [
+                {"account_code": "1002", "balance": 100000.0},
+                {"account_code": "3001", "balance": 100000.0},
+            ],
+            actor=self.fm_user,
+        )
+        cust = CounterpartyService.create(self.lid1, code="C-FBI", name="回归客户", role_type="customer")
+        supp = CounterpartyService.create(self.lid1, code="S-FBI", name="回归供应商", role_type="supplier")
+        ar = ArApService.create_bill(
+            self.lid1, bill_type="receivable", counterparty_id=cust["id"],
+            bill_date="2026-06-01", due_date="2026-06-05", total_amount_fen=6000000,
+            subject_code="5001", ar_ap_subject_code="1122", summary="测试应收",
+        )
+        ArApService.confirm_bill(self.lid1, ar["id"], auto_voucher=True, direct_post=True, user_id=self.fm_user["id"])
+        ap = ArApService.create_bill(
+            self.lid1, bill_type="payable", counterparty_id=supp["id"],
+            bill_date="2026-06-02", due_date="2026-06-28", total_amount_fen=2000000,
+            subject_code="5602", ar_ap_subject_code="2202", summary="测试应付",
+        )
+        ArApService.confirm_bill(self.lid1, ap["id"], auto_voucher=True, direct_post=True, user_id=self.fm_user["id"])
+
+        bs = ReportService.get_balance_sheet(self.lid1, 2026, 6)
+        self.assertAlmostEqual(float(bs["total_liab"]), 20000.0, places=2)
+
+        # 3) FBI-BE-02：AI Copilot query_balance_sheet 与正式资产负债表负债合计 0.00 偏差且恒等式平衡
+        ai_bs, _, _ = copilot_service.execute_tool("query_balance_sheet", {"year": 2026, "month": 6}, ledger_id=self.lid1, year=2026, month=6)
+        self.assertAlmostEqual(float(ai_bs["total_liabilities"]), float(bs["total_liab"]), places=2)
+        self.assertTrue(ai_bs["balanced"])
+        self.assertGreater(float(ai_bs["debt_ratio"]), 0.0)
+
+        # 4) FBI-BE-03：AI Copilot query_arap_aging 精准读取 summary.total_remaining_fen 与 overdue_fen
+        ai_ar, _, _ = copilot_service.execute_tool(
+            "query_arap_aging", {"bill_type": "both", "as_of_date": "2026-06-30"}, ledger_id=self.lid1, year=2026, month=6
+        )
+        self.assertAlmostEqual(float(ai_ar["aging"]["receivable"]["total"]), 60000.0, places=2)
+        self.assertAlmostEqual(float(ai_ar["aging"]["receivable"]["overdue"]), 60000.0, places=2)
+        self.assertAlmostEqual(float(ai_ar["aging"]["payable"]["total"]), 20000.0, places=2)
+
+        # 5) FBI-BE-04：analysis_service 12项体检精准读取 total_liab 且平衡账套绝不误报 TRIAL_BALANCE_IMBALANCE
+        risk = analysis_service.analyze_period(self.lid1, 2026, 6)
+        self.assertAlmostEqual(float(risk["kpi"]["total_liab"]), float(bs["total_liab"]), places=2)
+        anomaly_codes = [a["code"] for a in (risk.get("anomalies") or [])]
+        self.assertNotIn("TRIAL_BALANCE_IMBALANCE", anomaly_codes)
+
+        # 6) FBI-TAB-01：ORM 写入的审计日志及模板记录自动填充本地标准时间戳 YYYY-MM-DD HH:MM:SS 且命中日期筛选
+        from datetime import date as _date
+
+        today_s = _date.today().isoformat()
+        AuthService.log_audit(
+            self.lid1,
+            action="fbi_tab_01_timestamp_check",
+            module="auth",
+            detail="验证 ORM 默认时间戳非空",
+            user_id=self.fm_user["id"],
+            operator_name=self.fm_user["username"],
+        )
+        filtered_logs = AuthService.get_audit_logs(
+            self.lid1,
+            limit=10,
+            action="fbi_tab_01_timestamp_check",
+            start_date=today_s,
+            end_date=today_s,
+        )
+        self.assertEqual(len(filtered_logs), 1, filtered_logs)
+        ts_val = str(filtered_logs[0].get("created_at") or "")
+        self.assertRegex(ts_val, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertRegex(str(tpl.get("created_at") or ""), r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        self.assertRegex(str(tpl.get("updated_at") or ""), r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+
 
 if __name__ == "__main__":
     unittest.main()
