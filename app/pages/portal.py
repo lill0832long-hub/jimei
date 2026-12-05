@@ -12,10 +12,11 @@
 4. 专属会计在线工单对话与附件收发
 """
 import asyncio
+from collections import OrderedDict
 import os
 from datetime import date
 
-from nicegui import ui
+from nicegui import context, ui
 
 from app.services import (
     CounterpartyService,
@@ -28,6 +29,25 @@ from app.utils.error_messages import friendly_error
 
 _PORTAL_OCR_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".pdf")
 _PORTAL_OCR_MAX_BYTES = 10 * 1024 * 1024
+_PORTAL_CSS_CLIENTS: "OrderedDict[str, bool]" = OrderedDict()
+_MAX_PORTAL_CSS_CLIENTS = 256
+
+
+def _inject_portal_css_once():
+    """按客户端 ID 幂等且有界地注入客户门户局部样式，避免预览模式重复往主工作台塞入 style 标签。"""
+    cid = None
+    try:
+        cid = context.client.id
+    except Exception:
+        cid = None
+    if cid:
+        if cid in _PORTAL_CSS_CLIENTS:
+            _PORTAL_CSS_CLIENTS.move_to_end(cid)
+            return
+        _PORTAL_CSS_CLIENTS[cid] = True
+        while len(_PORTAL_CSS_CLIENTS) > _MAX_PORTAL_CSS_CLIENTS:
+            _PORTAL_CSS_CLIENTS.popitem(last=False)
+    ui.add_head_html(_PORTAL_CSS)
 
 
 def _extract_portal_ocr_summary(fname: str, raw: bytes, doc_category: str, ledger_id: int) -> dict:
@@ -165,7 +185,16 @@ _PORTAL_CSS = """
     .portal-topbar .q-btn { min-height: 44px; min-width: 44px; padding-left: 12px; padding-right: 12px; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   }
   @media (max-width: 767px), (hover: none) and (pointer: coarse), (pointer: coarse) {
-    input, textarea, select, .q-field__native, .q-field__input { font-size: 16px !important; }
+    .portal-shell input,
+    .portal-shell textarea,
+    .portal-shell select,
+    .portal-shell .q-field__native,
+    .portal-shell .q-field__input,
+    .portal-preview-scope input,
+    .portal-preview-scope textarea,
+    .portal-preview-scope select,
+    .portal-preview-scope .q-field__native,
+    .portal-preview-scope .q-field__input { font-size: 16px !important; }
   }
   @media (max-width: 767px) {
     .portal-shell { padding: 10px 10px calc(92px + env(safe-area-inset-bottom, 0px)); }
@@ -214,8 +243,8 @@ def _toast(msg: str, kind: str = "info"):
 
 
 def render_client_workspace(puser: dict, embedded_preview: bool = False):
-    """统一的 Nivo V2.1 客户自助工作台（合并至单一入口 /，按 client_portal 角色自动进入，支持内嵌预览）。"""
-    ui.add_head_html(_PORTAL_CSS)
+    """统一的 Nivo V2.1 客户自助工作台（合并至单一入口 /，按 client_portal 角色自动进入，内嵌预览强制只读保护）。"""
+    _inject_portal_css_once()
     if not embedded_preview:
         ui.colors(primary="#C8102E", secondary="#475569", accent="#C8102E", positive="#0F766E", negative="#C8102E")
         ui.add_head_html(
@@ -255,20 +284,32 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
                 old_p = ui.input("当前原密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
                 new_p = ui.input("新密码（至少 6 位）*", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
                 cfm_p = ui.input("确认新密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("w-full")
+            chg_busy = {"active": False}
             def _do_chg():
-                """校验两次新密码一致后提交客户门户密码修改。"""
+                """校验两次新密码一致后以防连点保护提交客户门户密码修改。"""
+                if chg_busy["active"]:
+                    return
                 if (new_p.value or "") != (cfm_p.value or ""):
                     _toast("两次输入的新密码不一致", "warning")
                     return
+                chg_busy["active"] = True
+                chg_btn.disable()
+                ok = False
                 try:
                     PortalService.change_own_password(int(puser["id"]), old_p.value or "", new_p.value or "")
                     _toast("登录密码已修改成功！", "success")
                     dlg.close()
+                    ok = True
                 except Exception as exc:
                     _toast(friendly_error(exc, "修改密码"), "error")
+                finally:
+                    if not ok:
+                        chg_busy["active"] = False
+                        if not getattr(chg_btn, "is_deleted", False):
+                            chg_btn.enable()
             with ui.card_section().classes("row justify-end gap-2 pt-0"):
                 ui.button("取消", on_click=dlg.close).props("flat no-caps")
-                ui.button("确认修改", color="primary", on_click=_do_chg).props("no-caps")
+                chg_btn = ui.button("确认修改", color="primary", on_click=_do_chg).props("no-caps")
         dlg.open()
 
     # ── 顶部栏（内嵌预览时隐藏退出按钮，避免干扰会计端会话） ──
@@ -286,8 +327,15 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
                     ui.button("退出", icon="logout", on_click=_do_logout).props("flat dense no-caps size=sm color=negative")
 
     # ── 主内容区 ──
-    shell_cls = "w-full px-1 py-1" if embedded_preview else "portal-shell"
+    shell_cls = "w-full px-1 py-1 portal-preview-scope" if embedded_preview else "portal-shell"
     with ui.element("main").classes(shell_cls):
+        if embedded_preview:
+            with ui.row().classes("w-full items-center gap-2 px-3 py-2 mb-3 rounded-lg").style(
+                "background:#FFFBEB;border:1px solid #FDE68A;color:#92400E;"
+            ):
+                ui.icon("visibility", size="18px", color="amber-9")
+                ui.label("只读视角预览模式：当前仅模拟客户界面展示，上传票据、电子签认、异议提交与工单回复均已禁写保护。").classes("text-xs font-medium")
+
         tab_items = [
             ("home", "首页简报", "dashboard"),
             ("docs", "票据上传", "cloud_upload"),
@@ -315,11 +363,11 @@ def render_client_workspace(puser: dict, embedded_preview: bool = False):
                 if t == "home":
                     _render_home_tab(ledger_id, cp_id, puser, _switch_tab)
                 elif t == "docs":
-                    _render_docs_tab(ledger_id, cp_id, puser)
+                    _render_docs_tab(ledger_id, cp_id, puser, read_only=embedded_preview)
                 elif t == "reconcile":
-                    _render_reconcile_tab(ledger_id, cp_id, puser)
+                    _render_reconcile_tab(ledger_id, cp_id, puser, read_only=embedded_preview)
                 elif t == "tickets":
-                    _render_tickets_tab(ledger_id, cp_id, puser)
+                    _render_tickets_tab(ledger_id, cp_id, puser, read_only=embedded_preview)
 
         _render_active()
 
@@ -366,7 +414,9 @@ def _render_home_tab(ledger_id: int, cp_id, puser: dict, switch_tab):
                         ui.label(sub_txt).classes("text-xs").style("color:var(--p-muted)")
                     if data["mode"] == "enterprise":
                         with ui.row().classes("items-center gap-1.5"):
-                            yr_sel = ui.select(list(range(2023, 2031)), value=period_state["year"]).props("outlined dense").classes("w-28")
+                            _min_yr = min(2020, int(period_state["year"]))
+                            _max_yr = max(2031, today.year + 3, int(period_state["year"]) + 1)
+                            yr_sel = ui.select(list(range(_min_yr, _max_yr)), value=period_state["year"]).props("outlined dense").classes("w-28")
                             mn_sel = ui.select(list(range(1, 13)), value=period_state["month"]).props("outlined dense").classes("w-24")
                             def _on_period(_e=None):
                                 """切换客户门户首页查询期间并重新加载汇总数据。"""
@@ -419,8 +469,9 @@ def _render_home_tab(ledger_id: int, cp_id, puser: dict, switch_tab):
 #  Tab 2: 票据上传与审核进度
 # ═══════════════════════════════════════
 
-def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
-    """渲染客户门户票据上传与审核进度查询页签。"""
+def _render_docs_tab(ledger_id: int, cp_id, puser: dict, *, read_only: bool = False):
+    """渲染客户门户票据上传与审核进度查询页签（内嵌预览时严格只读禁写）。"""
+    upload_busy = {"active": False}
     with ui.element("div").classes("portal-card p-4 w-full"):
         ui.label("上传财务票据（发票 / 银行回单 / 合同 · 图片与 PDF 自动离线识别）").classes("text-sm font-bold mb-2")
         with ui.row().classes("w-full gap-2 flex-wrap mb-2"):
@@ -467,6 +518,12 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
 
         async def _on_upload(event):
             """异步接收客户上传的财务票据，非阻塞触发离线 OCR 摘要预提取后提交审核队列。"""
+            if read_only:
+                _toast("预览模式仅支持浏览，不支持上传提交", "info")
+                return
+            if upload_busy["active"]:
+                return
+            upload_busy["active"] = True
             try:
                 fobj = getattr(event, "file", None)
                 if fobj is not None:
@@ -475,6 +532,8 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
                 else:
                     fname = getattr(event, "name", "upload.pdf")
                     raw = event.content.read()
+                if getattr(list_box, "is_deleted", False):
+                    return
 
                 doc_cat = cat_sel.value or "invoice"
                 user_note = (note_inp.value or "").strip()
@@ -495,6 +554,9 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
                     finally:
                         if not getattr(ocr_status_row, "is_deleted", False):
                             ocr_status_row.set_visibility(False)
+
+                if getattr(list_box, "is_deleted", False):
+                    return
 
                 final_note = user_note
                 if ocr_meta.get("ok") and ocr_meta.get("summary"):
@@ -524,13 +586,21 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
             except Exception as exc:
                 if not getattr(ocr_status_row, "is_deleted", False):
                     ocr_status_row.set_visibility(False)
-                _toast(friendly_error(exc, "上传财务票据"), "error")
+                if not getattr(list_box, "is_deleted", False):
+                    _toast(friendly_error(exc, "上传财务票据"), "error")
+            finally:
+                upload_busy["active"] = False
 
-        ui.upload(
-            label="点击拍照或拖拽上传（支持 JPG/PNG/WEBP/PDF/Excel，≤10MB，发票/回单自动离线识别）",
-            auto_upload=True,
-            on_upload=_on_upload,
-        ).props("accept=.jpg,.jpeg,.png,.webp,.bmp,.pdf,.xlsx,.xls,.csv flat bordered no-thumbnails").classes("w-full ocr-compact-uploader")
+        if read_only:
+            ui.label("预览模式下票据上传入口已禁用，避免误向生产账套写入测试文件。").classes("text-xs px-3 py-2 rounded").style(
+                "background:#F8FAFC;border:1px dashed var(--p-border);color:var(--p-muted);"
+            )
+        else:
+            ui.upload(
+                label="点击拍照或拖拽上传（支持 JPG/PNG/WEBP/PDF/Excel，≤10MB，发票/回单自动离线识别）",
+                auto_upload=True,
+                on_upload=_on_upload,
+            ).props("accept=.jpg,.jpeg,.png,.webp,.bmp,.pdf,.xlsx,.xls,.csv flat bordered no-thumbnails").classes("w-full ocr-compact-uploader")
 
         ui.separator().classes("my-3")
         ui.label("我的传票进度").classes("text-sm font-bold")
@@ -542,8 +612,8 @@ def _render_docs_tab(ledger_id: int, cp_id, puser: dict):
 #  Tab 3: 在线对账单查看与一键签认
 # ═══════════════════════════════════════
 
-def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
-    """渲染客户门户在线对账单查询与电子签章确认页签。"""
+def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict, *, read_only: bool = False):
+    """渲染客户门户在线对账单查询与电子签章确认页签（内嵌预览时禁写）。"""
     target_cp_id = cp_id
     cps = []
     if target_cp_id is None:
@@ -584,9 +654,13 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
     stmt_area = ui.column().classes("w-full gap-3")
 
     def _open_sign_dialog(status_mode: str, stmt_data: dict):
-        """弹出客户对账单确认无误或提出异议的签署对话框。"""
+        """弹出客户对账单确认无误或提出异议的签署对话框（含只读预览拦截与防连点锁）。"""
+        if read_only:
+            _toast("预览模式仅支持浏览，不支持签认或提交异议", "info")
+            return
         is_confirm = status_mode == "confirmed"
         dlg = ui.dialog()
+        sign_busy = {"active": False}
         with dlg, ui.card().classes("w-[440px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             with ui.card_section():
                 ui.label("确认对账单无误" if is_confirm else "提交对账异议").classes("text-base font-bold")
@@ -599,7 +673,12 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
                     placeholder="请说明哪一笔金额或收付款存在差异..." if not is_confirm else "例如：核对一致，确认无误",
                 ).props("outlined dense rows=3").classes("w-full")
             def _do_sign():
-                """提交客户对账单电子确认或异议反馈结果。"""
+                """提交客户对账单电子确认或异议反馈结果（防连点保护）。"""
+                if sign_busy["active"]:
+                    return
+                sign_busy["active"] = True
+                sign_btn.disable()
+                ok = False
                 try:
                     PortalService.confirm_statement(
                         ledger_id=ledger_id,
@@ -615,11 +694,17 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
                     _toast("已完成电子签认！" if is_confirm else "已提交对账异议并自动通知专属会计", "success")
                     dlg.close()
                     _load_stmt()
+                    ok = True
                 except Exception as exc:
                     _toast(friendly_error(exc, "提交对账签认"), "error")
+                finally:
+                    if not ok:
+                        sign_busy["active"] = False
+                        if not getattr(sign_btn, "is_deleted", False):
+                            sign_btn.enable()
             with ui.card_section().classes("row justify-end gap-2 pt-0"):
                 ui.button("取消", on_click=dlg.close).props("flat no-caps")
-                ui.button(
+                sign_btn = ui.button(
                     "确认签认" if is_confirm else "提交异议",
                     color="positive" if is_confirm else "negative",
                     on_click=_do_sign,
@@ -660,8 +745,11 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
                 with ui.row().classes("w-full items-center justify-between flex-wrap gap-2 mb-3"):
                     ui.label(f"{stmt['counterparty']['name']} · 往来明细").classes("text-sm font-bold")
                     with ui.row().classes("gap-2"):
-                        ui.button("确认对账无误", icon="verified", color="positive", on_click=lambda: _open_sign_dialog("confirmed", stmt)).props("dense unelevated no-caps")
-                        ui.button("提交异议", icon="report_problem", color="negative", on_click=lambda: _open_sign_dialog("disputed", stmt)).props("dense outline no-caps")
+                        ok_btn = ui.button("确认对账无误", icon="verified", color="positive", on_click=lambda: _open_sign_dialog("confirmed", stmt)).props("dense unelevated no-caps")
+                        dis_btn = ui.button("提交异议", icon="report_problem", color="negative", on_click=lambda: _open_sign_dialog("disputed", stmt)).props("dense outline no-caps")
+                        if read_only:
+                            ok_btn.disable()
+                            dis_btn.disable()
 
                 lines = stmt.get("lines") or []
                 if not lines:
@@ -715,19 +803,25 @@ def _render_reconcile_tab(ledger_id: int, cp_id, puser: dict):
 #  Tab 4: 专属会计工单与对话
 # ═══════════════════════════════════════
 
-def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
-    """渲染客户门户专属会计在线沟通工单页签。"""
+def _render_tickets_tab(ledger_id: int, cp_id, puser: dict, *, read_only: bool = False):
+    """渲染客户门户专属会计在线沟通工单页签（内嵌预览时严格只读禁写）。"""
     selected_state = {"ticket_id": None}
 
     with ui.row().classes("w-full items-center justify-between mb-1"):
         ui.label("专属会计在线沟通工单").classes("text-sm font-bold")
-        ui.button("+ 发起新咨询", color="primary", on_click=lambda: _open_new_ticket()).props("dense unelevated no-caps")
+        new_tk_btn = ui.button("发起新咨询", icon="add", color="primary", on_click=lambda: _open_new_ticket()).props("dense unelevated no-caps")
+        if read_only:
+            new_tk_btn.disable()
 
     list_and_chat = ui.column().classes("w-full gap-3")
 
     def _open_new_ticket():
-        """弹出新建客户咨询或异议沟通工单对话框。"""
+        """弹出新建客户咨询或异议沟通工单对话框（含只读预览拦截与防连点锁）。"""
+        if read_only:
+            _toast("预览模式仅支持浏览，不支持发起新工单", "info")
+            return
         dlg = ui.dialog()
+        tk_busy = {"active": False}
         with dlg, ui.card().classes("w-[480px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
             with ui.card_section():
                 ui.label("发起咨询工单").classes("text-base font-bold")
@@ -739,7 +833,12 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                 body_inp = ui.textarea("详细描述 *", placeholder="请描述您的问题，专属会计将尽快回复...").props("outlined dense rows=4").classes("w-full")
 
             def _submit():
-                """提交新建客户协同工单并刷新工单列表。"""
+                """提交新建客户协同工单并刷新工单列表（防连点保护）。"""
+                if tk_busy["active"]:
+                    return
+                tk_busy["active"] = True
+                submit_btn.disable()
+                ok = False
                 try:
                     tk = PortalService.create_ticket(
                         ledger_id=ledger_id,
@@ -756,12 +855,18 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                     _toast(f"工单 {tk['ticket_no']} 已创建", "success")
                     dlg.close()
                     _render_body()
+                    ok = True
                 except Exception as exc:
                     _toast(friendly_error(exc, "提交咨询工单"), "error")
+                finally:
+                    if not ok:
+                        tk_busy["active"] = False
+                        if not getattr(submit_btn, "is_deleted", False):
+                            submit_btn.enable()
 
             with ui.card_section().classes("row justify-end gap-2 pt-0"):
                 ui.button("取消", on_click=dlg.close).props("flat no-caps")
-                ui.button("提交工单", color="primary", on_click=_submit).props("no-caps")
+                submit_btn = ui.button("提交工单", color="primary", on_click=_submit).props("no-caps")
         dlg.open()
 
     def _render_body():
@@ -809,12 +914,20 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                 ui.label(f"分类：{_TICKET_CAT_LABELS.get(detail['category'], detail['category'])} ｜ 创建时间：{detail.get('created_at') or '—'}").classes("text-[11px]").style("color:var(--p-muted)")
                             with ui.row().classes("items-center gap-2"):
                                 ui.badge(st_lbl, color=st_col)
-                                if detail["status"] not in ("resolved", "closed"):
+                                if detail["status"] not in ("resolved", "closed") and not read_only:
+                                    res_busy = {"active": False}
                                     def _mark_resolved(tid=detail["id"]):
-                                        """将当前选中工单标记为已解决并刷新对话界面。"""
-                                        PortalService.update_ticket_status(ledger_id, tid, "resolved", counterparty_id=cp_id)
-                                        _toast("工单已标记为已解决", "success")
-                                        _render_body()
+                                        """将当前选中工单标记为已解决并刷新对话界面（防连点保护）。"""
+                                        if res_busy["active"]:
+                                            return
+                                        res_busy["active"] = True
+                                        try:
+                                            PortalService.update_ticket_status(ledger_id, tid, "resolved", counterparty_id=cp_id)
+                                            _toast("工单已标记为已解决", "success")
+                                            _render_body()
+                                        except Exception as exc:
+                                            res_busy["active"] = False
+                                            _toast(friendly_error(exc, "更新工单状态"), "error")
                                     ui.button("标记已解决", on_click=_mark_resolved).props("flat dense no-caps size=sm color=positive")
 
                         with ui.column().classes("w-full gap-2.5 mb-3"):
@@ -833,15 +946,19 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                             new_tab=True,
                                         ).classes("text-xs text-primary font-medium mt-1 inline-block")
 
-                        if detail["status"] != "closed":
+                        if detail["status"] != "closed" and not read_only:
+                            reply_busy = {"active": False}
                             with ui.column().classes("w-full gap-2"):
                                 with ui.row().classes("w-full items-end gap-2 flex-wrap"):
                                     reply_inp = ui.input(placeholder="输入补充说明或回复...").props("outlined dense").classes("flex-1 min-w-[180px]")
                                     def _send_reply(tid=detail["id"]):
-                                        """在当前工单对话中发送客户文字回复消息。"""
+                                        """在当前工单对话中发送客户文字回复消息（含防连点保护）。"""
+                                        if reply_busy["active"]:
+                                            return
                                         txt = (reply_inp.value or "").strip()
                                         if not txt:
                                             return
+                                        reply_busy["active"] = True
                                         try:
                                             PortalService.post_message(
                                                 ledger_id=ledger_id,
@@ -854,12 +971,16 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                             )
                                             _render_body()
                                         except Exception as exc:
+                                            reply_busy["active"] = False
                                             _toast(friendly_error(exc, "发送工单回复"), "error")
                                     reply_inp.on("keydown.enter", _send_reply)
                                     ui.button("发送", color="primary", icon="send", on_click=_send_reply).props("dense unelevated no-caps")
 
                                 async def _upload_msg_file(event, tid=detail["id"]):
-                                    """异步上传客户工单沟通附件并追加到当前对话流。"""
+                                    """异步上传客户工单沟通附件并追加到当前对话流（含防连点与销毁守卫）。"""
+                                    if reply_busy["active"]:
+                                        return
+                                    reply_busy["active"] = True
                                     try:
                                         fobj = getattr(event, "file", None)
                                         if fobj is not None:
@@ -868,6 +989,8 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                         else:
                                             fname = getattr(event, "name", "attachment.pdf")
                                             raw = event.content.read()
+                                        if getattr(list_and_chat, "is_deleted", False):
+                                            return
                                         PortalService.post_message_with_attachment(
                                             ledger_id=ledger_id,
                                             ticket_id=tid,
@@ -879,13 +1002,18 @@ def _render_tickets_tab(ledger_id: int, cp_id, puser: dict):
                                             file_name=fname,
                                             file_bytes=raw,
                                         )
+                                        if getattr(list_and_chat, "is_deleted", False):
+                                            return
                                         _toast(f"附件「{fname}」已发送", "success")
                                         _render_body()
                                     except Exception as exc:
-                                        _toast(friendly_error(exc, "上传工单附件"), "error")
+                                        if not getattr(list_and_chat, "is_deleted", False):
+                                            _toast(friendly_error(exc, "上传工单附件"), "error")
+                                    finally:
+                                        reply_busy["active"] = False
 
                                 ui.upload(
-                                    label="📎 直接发送图片 / PDF / 表格附件（≤10MB）",
+                                    label="直接发送图片 / PDF / 表格附件（≤10MB）",
                                     auto_upload=True,
                                     on_upload=_upload_msg_file,
                                 ).props("accept=.jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv flat bordered dense").classes("w-full")

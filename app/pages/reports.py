@@ -1,17 +1,13 @@
 """报表 — 科目余额表"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import render_kpi_cards
-from app.services import LedgerService, ReportService
+from app.components.ui_helpers import render_kpi_cards, resolve_active_ledger_id
+from app.services import ReportService
 
 
 def render_accounts():
     """科目余额表 — 期间选择 + ui.table 严格列对齐，金额等宽，借贷分色"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
 

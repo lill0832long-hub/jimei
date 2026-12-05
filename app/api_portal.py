@@ -11,7 +11,9 @@ from pydantic import BaseModel, Field
 
 from app.security import (
     ACCESS_TOKEN_TTL,
+    LEGACY_COOKIE_NAME,
     PORTAL_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
     create_access_token,
     create_refresh_token,
     enforce_ledger_access,
@@ -257,6 +259,8 @@ async def portal_logout(request: Request):
     revoked = await asyncio.to_thread(_revoke_all)
     resp = JSONResponse({"success": True, "message": "已退出客户门户", "revoked_tokens": revoked})
     resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
     return resp
 
 

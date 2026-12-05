@@ -2,7 +2,8 @@
 from datetime import datetime
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
+from app.components import ui_helpers as _ui_helpers
+from app.components.ui_helpers import show_toast, refresh_main, navigate
 from app.services import LedgerService, AccountService, AuthService
 from app.utils.error_messages import friendly_error
 
@@ -21,12 +22,13 @@ def _require_wizard_admin():
 
 
 def render_setup_wizard():
-    """首次使用引导向导 — 全屏对话框，5步完成账套初始化（仅平台全局管理员可用）"""
+    """首次使用引导向导 — 全屏对话框，5步完成账套初始化（仅平台全局管理员可用，支持安全退出与动态进度条）。"""
     if _require_wizard_admin() is None:
         with ui.card().classes("w-full"):
             with ui.card_section().classes("py-6 px-4"):
                 ui.label("⛔ 无权访问账套初始化向导").classes("text-base font-bold text-negative")
                 ui.label("账套创建与公共会计科目导入仅限平台全局管理员操作。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+                ui.button("返回仪表盘", icon="arrow_back", color="primary", on_click=lambda: navigate("dashboard")).props("flat dense no-caps").classes("mt-3")
         return
 
     wizard_state = {
@@ -37,13 +39,48 @@ def render_setup_wizard():
         "enable_month": datetime.now().month,
         "opening_balances": {},
         "imported_accounts": [],
+        "finished": False,
+        "exiting": False,
     }
+    busy_state = {"importing": False, "finishing": False}
 
     dialog_ref = [None]
+    stepper_ref = [None]
     content_ref = [None]
 
+    def _render_stepper():
+        """按当前步骤索引动态重绘向导顶部 5 步进度条。"""
+        if stepper_ref[0] is None:
+            return
+        stepper_ref[0].clear()
+        step_labels = ["欢迎", "创建账套", "导入科目", "期初余额", "完成"]
+        with stepper_ref[0]:
+            for i, label in enumerate(step_labels):
+                is_active = i == wizard_state["step"]
+                is_done = i < wizard_state["step"]
+                with ui.row().classes("items-center gap-1"):
+                    with ui.element("div").style(
+                        f"width:28px; height:28px; border-radius:50%; "
+                        f"background:{'var(--c-primary)' if is_active else ('var(--c-success)' if is_done else 'var(--c-border)')}; "
+                        f"color:{'#fff' if (is_active or is_done) else 'var(--c-text-muted)'}; "
+                        f"display:flex; align-items:center; justify-content:center; "
+                        f"font-size:13px; font-weight:600;"
+                    ):
+                        if is_done:
+                            ui.label("✓").classes("text-xs")
+                        else:
+                            ui.label(str(i))
+                    ui.label(label).classes("text-sm font-medium").style(
+                        f"color:{'var(--c-primary)' if is_active else ('var(--c-success)' if is_done else 'var(--c-text-muted)')};"
+                    )
+                if i < len(step_labels) - 1:
+                    ui.element("div").style(
+                        f"width:32px; height:2px; background:{'var(--c-success)' if is_done else 'var(--c-border)'};"
+                    )
+
     def _refresh_wizard():
-        """清空并重新渲染初始化向导当前步骤内容区。"""
+        """清空并重新渲染初始化向导步骤进度条与当前步骤内容区。"""
+        _render_stepper()
         if content_ref[0] is None:
             return
         content_ref[0].clear()
@@ -246,31 +283,55 @@ def render_setup_wizard():
         _refresh_wizard()
 
     def _import_accounts(accounts):
-        """校验全局管理员权限并批量导入标准行业会计科目模板。"""
+        """校验全局管理员权限并以防连点复用锁批量导入标准行业会计科目模板。"""
+        if busy_state["importing"]:
+            return
         if _require_wizard_admin() is None:
             show_toast("⛔ 仅全局管理员可执行账套初始化与公共科目导入", "error")
             return
+        busy_state["importing"] = True
         try:
-            ledger_id = LedgerService.create(
-                name=wizard_state["ledger_name"],
-                company=wizard_state["ledger_name"],
-                currency="CNY",
-                fiscal_start=f"{wizard_state['enable_year']}-01-01",
-                fiscal_end=f"{wizard_state['enable_year']}-12-31",
-            )
-            wizard_state["ledger_id"] = ledger_id
+            ledger_id = wizard_state.get("ledger_id")
+            if not ledger_id:
+                ledger_id = LedgerService.create(
+                    name=wizard_state["ledger_name"],
+                    company=wizard_state["ledger_name"],
+                    currency="CNY",
+                    fiscal_start=f"{wizard_state['enable_year']}-01-01",
+                    fiscal_end=f"{wizard_state['enable_year']}-12-31",
+                )
+                wizard_state["ledger_id"] = ledger_id
             count = AccountService.import_from_template(ledger_id, wizard_state["system_type"])
             wizard_state["imported_accounts"] = accounts
             show_toast(f"✅ 成功导入 {count} 个科目", "success")
             _go_step(3)
         except Exception as e:
             show_toast(friendly_error(e, "导入标准会计科目"), "error")
+        finally:
+            busy_state["importing"] = False
+
+    def _exit_wizard_to_dashboard():
+        """安全退出账套初始化向导并导航回仪表盘，杜绝关闭或按 ESC 后白屏。"""
+        if wizard_state["exiting"]:
+            return
+        wizard_state["exiting"] = True
+        state.show_onboarding = False
+        if dialog_ref[0] is not None and not getattr(dialog_ref[0], "is_deleted", False):
+            try:
+                dialog_ref[0].close()
+            except Exception:
+                pass
+        if state.current_page == "setup_wizard":
+            ui.timer(0.05, lambda: navigate("dashboard"), once=True)
 
     def _finish_wizard():
-        """校验权限并执行账套创建、科目配置与期初余额落库完成初始化。"""
+        """校验权限并执行期初余额落库、刷新顶栏账套选择器并安全导航回仪表盘。"""
+        if busy_state["finishing"]:
+            return
         if _require_wizard_admin() is None:
             show_toast("⛔ 仅全局管理员可完成账套初始化", "error")
             return
+        busy_state["finishing"] = True
         try:
             lid = wizard_state.get("ledger_id")
             if lid and wizard_state["opening_balances"]:
@@ -281,44 +342,46 @@ def render_setup_wizard():
                         signed_ob = (bal["debit"] - bal["credit"]) if cat in ("资产", "费用") else (bal["credit"] - bal["debit"])
                         LedgerService.set_opening_balance(lid, code, wizard_state["enable_year"], wizard_state["enable_month"], signed_ob)
 
-            state.selected_ledger_id = wizard_state.get("ledger_id")
-            state.current_page = "dashboard"
+            wizard_state["finished"] = True
+            wizard_state["exiting"] = True
+            if lid:
+                state.selected_ledger_id = lid
             state.show_onboarding = False
-            if dialog_ref[0]:
+            if dialog_ref[0] is not None and not getattr(dialog_ref[0], "is_deleted", False):
                 dialog_ref[0].close()
+            refresher = getattr(_ui_helpers, "refresh_ledger_selector", None)
+            if callable(refresher):
+                refresher(select_ledger_id=lid)
             show_toast("🎉 欢迎开始使用 Nivo！", "success")
-            refresh_main()
+            ui.timer(0.05, lambda: navigate("dashboard"), once=True)
         except Exception as e:
+            busy_state["finishing"] = False
             show_toast(friendly_error(e, "完成账套初始化"), "error")
+
+    # 底层兜底卡片：防止任意异常或关闭弹窗后主区呈现纯白屏
+    with ui.card().classes("w-full max-w-xl mx-auto mt-6"):
+        with ui.card_section().classes("py-6 px-6 text-center"):
+            ui.icon("account_balance", color="primary", size="42px")
+            ui.label("新账套初始化向导").classes("text-lg font-bold mt-2")
+            ui.label("可随时退出向导返回仪表盘，或重新打开全屏初始化向导。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+            with ui.row().classes("justify-center gap-3 mt-4"):
+                ui.button("重新打开向导", icon="open_in_full", color="primary", on_click=lambda: (wizard_state.__setitem__("exiting", False), d.open())).props("unelevated no-caps")
+                ui.button("返回仪表盘", icon="arrow_back", color="secondary", on_click=lambda: navigate("dashboard")).props("outline no-caps")
 
     d = ui.dialog().props("maximized")
     dialog_ref[0] = d
+    d.on("hide", lambda _e: None if wizard_state["finished"] else _exit_wizard_to_dashboard())
 
     with d, ui.card().classes("w-full h-full flex flex-col"):
-        with ui.row().classes("items-center justify-center gap-2 py-4 border-b border-grey-2"):
-            step_labels = ["欢迎", "创建账套", "导入科目", "期初余额", "完成"]
-            for i, label in enumerate(step_labels):
-                is_active = i == wizard_state["step"]
-                is_done = i < wizard_state["step"]
-                with ui.row().classes("items-center gap-1"):
-                    with ui.element("div").style(
-                        f"width:28px; height:28px; border-radius:50%; "
-                        f"background:{'var(--c-primary)' if is_active else ('var(--c-success)' if is_done else 'var(--c-border)')}; "
-                        f"color:{'#fff' if (is_active or is_done) else 'var(--c-text-muted)'}; "
-                        f"display:flex; align-items:center; justify-content:center; "
-                        f"font-size:13px; font-weight:600;"
-                    ):
-                        if is_done:
-                            ui.label("✓").classes("text-xs")
-                        else:
-                            ui.label(str(i))
-                    ui.label(label).classes("text-sm font-medium").style(
-                        f"color:{'var(--c-primary)' if is_active else ('var(--c-success)' if is_done else 'var(--c-text-muted)')};"
-                    )
-                if i < len(step_labels) - 1:
-                    ui.element("div").style(
-                        f"width:32px; height:2px; background:{'var(--c-success)' if is_done else 'var(--c-border)'};"
-                    )
+        with ui.row().classes("w-full items-center justify-between gap-2 px-4 py-3 border-b border-grey-2 flex-wrap"):
+            stepper_row = ui.row().classes("items-center justify-center gap-2 flex-wrap flex-1")
+            stepper_ref[0] = stepper_row
+            ui.button(
+                "退出向导",
+                icon="close",
+                color="grey-8",
+                on_click=_exit_wizard_to_dashboard,
+            ).props("flat dense no-caps")
 
         content_wrapper = ui.column().classes("flex-1 overflow-auto")
         content_ref[0] = content_wrapper

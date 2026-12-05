@@ -8,7 +8,7 @@ from nicegui import ui
 from app.components.ui_components import EmptyState, SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import refresh_main, show_toast
-from app.services import AccountService, CounterpartyService, InvoiceService, LedgerService
+from app.services import AccountService, CounterpartyService, InvoiceService
 from app.services.einvoice_parser import (
     batch_import_and_generate_vouchers,
     create_voucher_from_receipt,
@@ -212,11 +212,8 @@ _RISK_META = {
 
 def render_invoices():
     """发票管理主页面。"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    ledger_id = state.selected_ledger_id
+    from app.components.ui_helpers import resolve_active_ledger_id
+    ledger_id = resolve_active_ledger_id()
     if not ledger_id:
         return
 
@@ -465,21 +462,35 @@ def _show_generate_voucher_dialog(ledger_id: int, invoice_id: int):
                 deductible.set_visibility(False)
             ui.label("系统将按进销项方向自动拆分不含税金额、进项/销项税额和价税合计，并生成草稿凭证。") \
                 .classes("text-xs text-grey-6")
+        gen_busy = {"active": False}
         with ui.card_section().classes("row justify-end gap-2"):
-            ui.button("取消", on_click=dialog.close).props("flat")
-            ui.button(
-                "生成草稿凭证",
-                color="primary",
-                on_click=lambda: _do_generate_voucher(
-                    dialog,
-                    ledger_id,
-                    int(invoice_id),
-                    primary.value,
-                    settlement.value,
-                    account_names,
-                    bool(deductible.value),
-                ),
-            )
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+            gen_btn = ui.button("生成草稿凭证", color="primary").props("no-caps")
+
+            def _on_gen():
+                """以防连点锁执行单张发票生成草稿凭证。"""
+                if gen_busy["active"]:
+                    return
+                gen_busy["active"] = True
+                gen_btn.disable()
+                ok = False
+                try:
+                    ok = _do_generate_voucher(
+                        dialog,
+                        ledger_id,
+                        int(invoice_id),
+                        primary.value,
+                        settlement.value,
+                        account_names,
+                        bool(deductible.value),
+                    )
+                finally:
+                    if not ok:
+                        gen_busy["active"] = False
+                        if not getattr(gen_btn, "is_deleted", False):
+                            gen_btn.enable()
+
+            gen_btn.on_click(_on_gen)
     dialog.open()
 
 
@@ -492,7 +503,7 @@ def _do_generate_voucher(
     account_names,
     deductible_tax,
 ):
-    """按所选科目参数由发票生成记账凭证并刷新页面。"""
+    """按所选科目参数由发票生成记账凭证并刷新页面，返回是否成功。"""
     try:
         result = InvoiceService.generate_voucher(
             ledger_id,
@@ -507,8 +518,10 @@ def _do_generate_voucher(
         show_toast(f"草稿凭证 {result['voucher_no']} 已生成并关联", "success")
         dialog.close()
         refresh_main()
+        return True
     except Exception as exc:
         show_toast(friendly_error(exc, "发票生成凭证"), "error")
+        return False
 
 
 def _show_add_invoice_dialog(ledger_id: int):
@@ -576,29 +589,43 @@ def _show_add_invoice_dialog(ledger_id: int):
                 tax_amount = ui.number(label="税额", value=0, min=0, format="%.2f", on_change=_sync_total).props("outlined dense").classes("flex-1 min-w-[130px]")
                 total = ui.number(label="价税合计（自动计算）", value=0, min=0, format="%.2f").props("outlined dense").classes("flex-1 min-w-[140px]")
             remark = ui.input("备注", placeholder="选填").props("outlined dense").classes("w-full")
+        add_busy = {"active": False}
         with ui.card_section().classes("row justify-end gap-2"):
-            ui.button("取消", on_click=dialog.close).props("flat")
-            ui.button(
-                "保存",
-                color="primary",
-                on_click=lambda: _do_add_invoice(
-                    dialog,
-                    ledger_id,
-                    invoice_type.value,
-                    invoice_code.value,
-                    invoice_no.value,
-                    invoice_date.value,
-                    seller.value,
-                    seller_tax_no.value,
-                    buyer.value,
-                    buyer_tax_no.value,
-                    amount.value,
-                    tax_amount.value,
-                    total.value,
-                    remark.value,
-                    cp_select.value,
-                ),
-            )
+            ui.button("取消", on_click=dialog.close).props("flat no-caps")
+            save_inv_btn = ui.button("保存", color="primary").props("no-caps")
+
+            def _on_save_inv():
+                """以防连点锁提交手工录入发票。"""
+                if add_busy["active"]:
+                    return
+                add_busy["active"] = True
+                save_inv_btn.disable()
+                ok = False
+                try:
+                    ok = _do_add_invoice(
+                        dialog,
+                        ledger_id,
+                        invoice_type.value,
+                        invoice_code.value,
+                        invoice_no.value,
+                        invoice_date.value,
+                        seller.value,
+                        seller_tax_no.value,
+                        buyer.value,
+                        buyer_tax_no.value,
+                        amount.value,
+                        tax_amount.value,
+                        total.value,
+                        remark.value,
+                        cp_select.value,
+                    )
+                finally:
+                    if not ok:
+                        add_busy["active"] = False
+                        if not getattr(save_inv_btn, "is_deleted", False):
+                            save_inv_btn.enable()
+
+            save_inv_btn.on_click(_on_save_inv)
     dialog.open()
 
 
@@ -619,23 +646,23 @@ def _do_add_invoice(
     remark,
     counterparty_id=None,
 ):
-    """校验发票表单字段并保存新增发票记录。"""
+    """校验发票表单字段并保存新增发票记录，返回是否成功。"""
     clean_no = (invoice_no or "").strip()
     if not clean_no:
         show_toast("请填写发票号码", "warning")
-        return
+        return False
     amt_val = float(amount if amount is not None else 0)
     tax_val = float(tax if tax is not None else 0)
     tot_val = float(total if total is not None else round(amt_val + tax_val, 2))
     if amt_val <= 0:
         show_toast("不含税金额必须大于 0", "warning")
-        return
+        return False
     if tax_val < 0:
         show_toast("税额不能为负数", "warning")
-        return
+        return False
     if abs(tot_val - (amt_val + tax_val)) > 0.02:
         show_toast(f"价税合计（¥{tot_val:,.2f}）与 不含税金额+税额（¥{amt_val + tax_val:,.2f}）不一致", "warning")
-        return
+        return False
     try:
         InvoiceService.create(
             ledger_id,
@@ -656,8 +683,10 @@ def _do_add_invoice(
         show_toast(f"发票 {clean_no} 录入成功", "success")
         dialog.close()
         refresh_main()
+        return True
     except Exception as exc:
         show_toast(friendly_error(exc, "录入发票"), "error")
+        return False
 
 
 def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
@@ -677,6 +706,8 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
     seq_counter = {"n": 0}
     mode_state = {"mode": initial_mode if initial_mode in ("auto", "invoice", "receipt") else "auto"}
     in_flight = {"count": 0}
+    dirty_state = {"changed": False}
+    snap_gen = getattr(state, "nav_generation", 0)
 
     dialog = ui.dialog()
     with dialog, ui.card().classes("w-[880px] max-w-[96vw] ocr-dialog-card").style(
@@ -998,8 +1029,15 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                             ).props("outlined dense").classes("flex-1 min-w-[180px]")
 
                         with ui.row().classes("w-full justify-end gap-2 flex-wrap pt-1"):
+                            rec_busy = {"active": False}
                             def _create_single_receipt(auto_post: bool, row=it):
-                                """将单张已核对的银行回单或报销小票直接生成平衡记账凭证。"""
+                                """将单张已核对的银行回单或报销小票直接生成平衡记账凭证（防连点且延迟刷新主列表）。"""
+                                if rec_busy["active"] or row.get("_created_voucher_no"):
+                                    return
+                                if state.selected_ledger_id != ledger_id:
+                                    show_toast("账套已切换，已取消回单生凭证", "warning")
+                                    return
+                                rec_busy["active"] = True
                                 try:
                                     op_uid = (state.current_user or {}).get("id")
                                     res = create_voucher_from_receipt(
@@ -1011,14 +1049,15 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                                     state._dashboard_cache = None
                                     row["_created_voucher_no"] = res.get("voucher_no") or ""
                                     row["_selected"] = False
+                                    dirty_state["changed"] = True
                                     status_txt = "已过账" if auto_post else "草稿"
                                     show_toast(
                                         f"已为「{row.get('filename') or '回单'}」生成{status_txt}凭证 {res.get('voucher_no')}",
                                         "success",
                                     )
                                     _refresh_preview()
-                                    refresh_main()
                                 except Exception as exc:
+                                    rec_busy["active"] = False
                                     show_toast(friendly_error(exc, "回单生成凭证"), "error")
 
                             ui.button(
@@ -1108,7 +1147,11 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                         ledger_id=ledger_id,
                         doc_mode=mode_state["mode"],
                     )
-                    if getattr(dialog, "is_deleted", False):
+                    if (
+                        getattr(dialog, "is_deleted", False)
+                        or state.selected_ledger_id != ledger_id
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
                         return
 
                     seq_counter["n"] += 1
@@ -1164,18 +1207,30 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
 
             _refresh_preview()
 
+        batch_busy = {"active": False}
+        dialog.on("hide", lambda _e: (dirty_state.__setitem__("changed", False), refresh_main()) if dirty_state["changed"] else None)
+
         with ui.card_section().classes("ocr-dialog-footer shrink-0 row justify-end gap-2 flex-wrap").style(
             "flex:0 0 auto;padding:10px 16px;border-top:1px solid var(--c-border);background:#FFFFFF;"
         ):
             ui.button("关闭", on_click=dialog.close).props("flat no-caps")
 
             def _run_batch(auto_post: bool):
-                """对已勾选的所有数电票与回单/小票执行一键批量入账并生成平衡会计凭证。"""
+                """对已勾选的所有数电票与回单/小票执行带防连点锁的一键批量入账并生成平衡会计凭证。"""
+                if batch_busy["active"]:
+                    return
+                if state.selected_ledger_id != ledger_id:
+                    show_toast("账套已切换，已取消批量生凭证", "warning")
+                    return
                 chosen_inv = [dict(it) for it in parsed_items if it.get("_selected") and it.get("_kind") != "receipt"]
                 chosen_rec = [it for it in parsed_items if it.get("_selected") and it.get("_kind") == "receipt"]
                 if not chosen_inv and not chosen_rec:
                     show_toast("请先上传并勾选至少一张发票或回单/小票", "warning")
                     return
+                batch_busy["active"] = True
+                btn_batch_draft.disable()
+                btn_batch_post.disable()
+                closed_ok = False
                 try:
                     op_uid = (state.current_user or {}).get("id")
                     created_inv = 0
@@ -1226,6 +1281,8 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                     if skipped_dup:
                         msg += f"，跳过重复 {skipped_dup} 张"
                     if all_errs:
+                        if created_inv or created_vch:
+                            dirty_state["changed"] = True
                         msg += f"，{len(all_errs)} 份需人工核对"
                         with result_box:
                             for er_txt in all_errs:
@@ -1234,14 +1291,21 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                                     ui.label(er_txt).classes("text-xs text-negative")
                         show_toast(msg, "warning")
                         _refresh_preview()
-                        refresh_main()
                     else:
+                        dirty_state["changed"] = False
                         show_toast(msg, "success")
                         dialog.close()
                         refresh_main()
+                        closed_ok = True
                 except Exception as exc:
                     show_toast(friendly_error(exc, "批量生成凭证"), "error")
+                finally:
+                    if not closed_ok:
+                        batch_busy["active"] = False
+                        for b in (btn_batch_draft, btn_batch_post):
+                            if not getattr(b, "is_deleted", False):
+                                b.enable()
 
-            ui.button("一键批量生成草稿凭证", icon="flash_on", color="secondary", on_click=lambda: _run_batch(False)).props("outline no-caps")
-            ui.button("一键批量生成并过账", icon="check_circle", color="primary", on_click=lambda: _run_batch(True)).props("unelevated no-caps")
+            btn_batch_draft = ui.button("一键批量生成草稿凭证", icon="flash_on", color="secondary", on_click=lambda: _run_batch(False)).props("outline no-caps")
+            btn_batch_post = ui.button("一键批量生成并过账", icon="check_circle", color="primary", on_click=lambda: _run_batch(True)).props("unelevated no-caps")
     dialog.open()

@@ -2,18 +2,14 @@
 import html as _html
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import refresh_main, format_amount, navigate, render_kpi_cards
-from app.services import LedgerService, ReportService
+from app.components.ui_helpers import refresh_main, format_amount, navigate, render_kpi_cards, resolve_active_ledger_id
+from app.services import ReportService
 from app.pages.reports_export import _export_income_statement
 
 
 def render_income_statement():
     """利润表 — 项目 | 本年累计 | 本月金额 | 同比变化"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         with ui.card().classes("report-card"):
             with ui.column().classes("report-empty"):
@@ -29,10 +25,14 @@ def render_income_statement():
         ui.label("📈 利润表").classes("report-header__title")
         with ui.row().classes("report-header__actions"):
             def _on_inc_period():
-                """切换利润表会计期间并刷新报表视图。"""
+                """切换利润表会计期间并同步顶栏与手机端期间选择器。"""
+                from app.components import ui_helpers as _ui_helpers
                 state.selected_year = int(inc_year_sel.value)
                 state.selected_month = int(inc_month_sel.value)
                 state._dashboard_cache = None
+                sync_fn = getattr(_ui_helpers, "sync_shell_selectors", None)
+                if callable(sync_fn):
+                    sync_fn()
                 refresh_main()
 
             inc_year_sel = ui.select(

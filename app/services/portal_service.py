@@ -1,8 +1,10 @@
 """二期外部客户自助门户服务层 — 传票审核、经营与纳税简报、在线对账签认、工单协同"""
 from datetime import date
+import threading
 from typing import Optional
 
 from app.repository import portal_repository as _portal_repo_mod
+from app.repository.invoice_repository import InvoiceRepository
 from app.repository.portal_repository import PortalRepository
 from app.services._cache import (
     begin_cache_read,
@@ -10,7 +12,7 @@ from app.services._cache import (
     run_async_write,
     set_ledger_cached,
 )
-from app.services._utils import run_async
+from app.services._utils import run_async, to_dict
 from app.services.account_service import AccountService
 from app.services.arap_service import ArApService
 from app.services.auth_service import AuthService
@@ -20,7 +22,23 @@ from app.services.storage_service import StorageService
 from app.services.voucher_service import VoucherService
 
 _portal_repo = PortalRepository()
+_invoice_repo = InvoiceRepository()
 _PORTAL_MODS = (_portal_repo_mod,)
+_DOC_CONVERT_META_LOCK = threading.Lock()
+_DOC_CONVERT_LOCKS: dict[tuple[int, int], threading.Lock] = {}
+
+
+def _get_doc_convert_lock(ledger_id: int, doc_id: int) -> threading.Lock:
+    """按 `(ledger_id, doc_id)` 获取客户票据转换互斥锁，防止连点重复生凭证或重复登记发票。"""
+    key = (int(ledger_id), int(doc_id))
+    with _DOC_CONVERT_META_LOCK:
+        if len(_DOC_CONVERT_LOCKS) > 512:
+            _DOC_CONVERT_LOCKS.clear()
+        lock = _DOC_CONVERT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DOC_CONVERT_LOCKS[key] = lock
+        return lock
 
 
 class PortalService:
@@ -514,10 +532,7 @@ class PortalService:
         direct_post: bool = False,
         reviewer_id: Optional[int] = None,
     ) -> dict:
-        """由会计将客户上传票据一键转换为记账凭证并自动标记票据已入账。"""
-        doc = PortalService.get_document(ledger_id, doc_id)
-        if not doc:
-            raise FileNotFoundError("客户票据不存在")
+        """由会计将客户上传票据一键转换为记账凭证并自动标记票据已入账（防连点与已入账重转）。"""
         amt = round(float(amount_yuan or 0), 2)
         if amt <= 0:
             raise ValueError("记账金额必须大于 0")
@@ -528,33 +543,39 @@ class PortalService:
         if dr_code == cr_code:
             raise ValueError("借方科目与贷方科目不能相同")
 
-        accounts = AccountService.get_all(ledger_id) or []
-        acc_map = {str(a["code"]): a.get("name") or str(a["code"]) for a in accounts if a.get("code")}
-        desc = (summary or f"客户传票入账：{doc['file_name']}").strip()
+        with _get_doc_convert_lock(ledger_id, doc_id):
+            doc = PortalService.get_document(ledger_id, doc_id)
+            if not doc:
+                raise FileNotFoundError("客户票据不存在")
+            if doc.get("review_status") == "booked" or str(doc.get("linked_voucher_no") or "").strip():
+                raise ValueError(f"该客户票据已入账（关联 {doc.get('linked_voucher_no') or '凭证'}），请勿重复转换")
 
-        created = VoucherService.create(
-            ledger_id,
-            voucher_date,
-            desc,
-            [
-                {"account_code": dr_code, "account_name": acc_map.get(dr_code, dr_code), "debit": amt, "credit": 0.0, "summary": desc},
-                {"account_code": cr_code, "account_name": acc_map.get(cr_code, cr_code), "debit": 0.0, "credit": amt, "summary": desc},
-            ],
-            status="draft",
-        )
-        vno = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
-        if direct_post:
-            VoucherService.approve_and_post(ledger_id, vno)
+            accounts = AccountService.get_all(ledger_id) or []
+            acc_map = {str(a["code"]): a.get("name") or str(a["code"]) for a in accounts if a.get("code")}
+            desc = (summary or f"客户传票入账：{doc['file_name']}").strip()
 
-        updated_doc = PortalService.review_document(
-            ledger_id=ledger_id,
-            doc_id=doc_id,
-            action="booked",
-            reviewer_id=reviewer_id,
-            review_note=f"已一键生成{'过账' if direct_post else '草稿'}凭证 {vno}",
-            linked_voucher_no=vno,
-        )
-        return {"voucher_no": vno, "posted": bool(direct_post), "document": updated_doc}
+            created = VoucherService.create(
+                ledger_id,
+                voucher_date,
+                desc,
+                [
+                    {"account_code": dr_code, "account_name": acc_map.get(dr_code, dr_code), "debit": amt, "credit": 0.0, "summary": desc},
+                    {"account_code": cr_code, "account_name": acc_map.get(cr_code, cr_code), "debit": 0.0, "credit": amt, "summary": desc},
+                ],
+                status="posted" if direct_post else "draft",
+                user_id=reviewer_id,
+            )
+            vno = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
+
+            updated_doc = PortalService.review_document(
+                ledger_id=ledger_id,
+                doc_id=doc_id,
+                action="booked",
+                reviewer_id=reviewer_id,
+                review_note=f"已一键生成{'过账' if direct_post else '草稿'}凭证 {vno}",
+                linked_voucher_no=vno,
+            )
+            return {"voucher_no": vno, "posted": bool(direct_post), "document": updated_doc}
 
     @staticmethod
     def convert_document_to_invoice(
@@ -568,10 +589,7 @@ class PortalService:
         auto_voucher: bool = True,
         reviewer_id: Optional[int] = None,
     ) -> dict:
-        """由会计将客户上传票据一键登记为发票档案并自动回写审核状态。"""
-        doc = PortalService.get_document(ledger_id, doc_id)
-        if not doc:
-            raise FileNotFoundError("客户票据不存在")
+        """由会计将客户上传票据一键登记为发票档案并原子生凭证回写审核状态（杜绝重转与孤儿发票）。"""
         itype = str(invoice_type or "input").strip().lower()
         if itype not in ("input", "output"):
             raise ValueError("发票类型须为 input（进项）或 output（销项）")
@@ -583,55 +601,78 @@ class PortalService:
         if amt <= 0 or tax < 0:
             raise ValueError("不含税金额须大于 0 且税额不能为负")
 
-        cp = CounterpartyService.get(ledger_id, int(doc["counterparty_id"])) if doc.get("counterparty_id") else None
-        cp_title = (cp.get("invoice_title") or cp.get("name") or "") if cp else (doc.get("counterparty_name") or "")
-        cp_tax = (cp.get("tax_no") or "") if cp else ""
+        with _get_doc_convert_lock(ledger_id, doc_id):
+            doc = PortalService.get_document(ledger_id, doc_id)
+            if not doc:
+                raise FileNotFoundError("客户票据不存在")
+            if doc.get("review_status") == "booked" or str(doc.get("linked_voucher_no") or "").strip():
+                raise ValueError(f"该客户票据已入账（关联 {doc.get('linked_voucher_no') or '记录'}），请勿重复转换")
 
-        inv = InvoiceService.create(
-            ledger_id,
-            invoice_type=itype,
-            invoice_no=ino,
-            invoice_date=invoice_date,
-            seller_name=cp_title if itype == "input" else "",
-            seller_tax_no=cp_tax if itype == "input" else "",
-            buyer_name=cp_title if itype == "output" else "",
-            buyer_tax_no=cp_tax if itype == "output" else "",
-            total_amount=amt,
-            tax_amount=tax,
-            total_with_tax=round(amt + tax, 2),
-            remark=f"来自客户传票：{doc['file_name']}",
-            counterparty_id=int(doc["counterparty_id"]) if doc.get("counterparty_id") else None,
-        )
+            cp = CounterpartyService.get(ledger_id, int(doc["counterparty_id"])) if doc.get("counterparty_id") else None
+            cp_title = (cp.get("invoice_title") or cp.get("name") or "") if cp else (doc.get("counterparty_name") or "")
+            cp_tax = (cp.get("tax_no") or "") if cp else ""
+            inv_payload = {
+                "invoice_type": itype,
+                "invoice_no": ino,
+                "invoice_date": invoice_date,
+                "seller_name": cp_title if itype == "input" else "",
+                "seller_tax_no": cp_tax if itype == "input" else "",
+                "buyer_name": cp_title if itype == "output" else "",
+                "buyer_tax_no": cp_tax if itype == "output" else "",
+                "total_amount": amt,
+                "tax_amount": tax,
+                "total_with_tax": round(amt + tax, 2),
+                "remark": f"来自客户传票：{doc['file_name']}",
+                "counterparty_id": int(doc["counterparty_id"]) if doc.get("counterparty_id") else None,
+            }
 
-        vno = ""
-        if auto_voucher:
-            primary_code, settlement_code = ("6602", "2202") if itype == "input" else ("6001", "1122")
-            accounts = AccountService.get_all(ledger_id) or []
-            acc_map = {str(a["code"]): a.get("name") or str(a["code"]) for a in accounts if a.get("code")}
-            if itype == "input" and "5602" in acc_map and "6602" not in acc_map:
-                primary_code = "5602"
-            if itype == "output" and "5001" in acc_map and "6001" not in acc_map:
-                primary_code = "5001"
-            vres = InvoiceService.generate_voucher(
-                ledger_id,
-                int(inv["id"]),
-                primary_account_code=primary_code,
-                primary_account_name=acc_map.get(primary_code, primary_code),
-                settlement_account_code=settlement_code,
-                settlement_account_name=acc_map.get(settlement_code, settlement_code),
-                deductible_tax=(itype == "input"),
+            vno = ""
+            if auto_voucher:
+                primary_code, settlement_code = ("6602", "2202") if itype == "input" else ("6001", "1122")
+                accounts = AccountService.get_all(ledger_id) or []
+                acc_map = {str(a["code"]): a.get("name") or str(a["code"]) for a in accounts if a.get("code")}
+                if itype == "input" and "5602" in acc_map and "6602" not in acc_map:
+                    primary_code = "5602"
+                if itype == "output" and "5001" in acc_map and "6001" not in acc_map:
+                    primary_code = "5001"
+                entries = InvoiceService.build_voucher_entries(
+                    inv_payload,
+                    primary_account_code=primary_code,
+                    primary_account_name=acc_map.get(primary_code, primary_code),
+                    settlement_account_code=settlement_code,
+                    settlement_account_name=acc_map.get(settlement_code, settlement_code),
+                    deductible_tax=(itype == "input"),
+                )
+                type_lbl = "进项" if itype == "input" else "销项"
+                desc = f"{type_lbl}发票 {ino}" + (f" - {cp_title}" if cp_title else "")
+                # 单事务原子落库发票与凭证，彻底杜绝已结账期失败遗留孤儿发票
+                pair = run_async_write(
+                    _invoice_repo.create_invoice_and_voucher_atomic(
+                        ledger_id=ledger_id,
+                        invoice_payload=inv_payload,
+                        voucher_date=invoice_date,
+                        description=desc,
+                        entries=entries,
+                        voucher_status="draft",
+                        user_id=reviewer_id,
+                    ),
+                    ledger_id=ledger_id,
+                )
+                vno = pair.get("voucher_no") or ""
+                inv_obj = run_async(_invoice_repo.get_by_id(int(pair["invoice_id"])))
+                inv = to_dict(inv_obj) if inv_obj is not None else {**inv_payload, "id": pair["invoice_id"], "ledger_id": ledger_id, "status": "verified"}
+            else:
+                inv = InvoiceService.create(ledger_id, **inv_payload)
+
+            updated_doc = PortalService.review_document(
+                ledger_id=ledger_id,
+                doc_id=doc_id,
+                action="booked",
+                reviewer_id=reviewer_id,
+                review_note=f"已转入发票台账 {ino}" + (f" 并生成草稿凭证 {vno}" if vno else ""),
+                linked_voucher_no=vno or f"INV:{ino}",
             )
-            vno = vres.get("voucher_no") or ""
-
-        updated_doc = PortalService.review_document(
-            ledger_id=ledger_id,
-            doc_id=doc_id,
-            action="booked",
-            reviewer_id=reviewer_id,
-            review_note=f"已转入发票台账 {ino}" + (f" 并生成草稿凭证 {vno}" if vno else ""),
-            linked_voucher_no=vno or f"INV:{ino}",
-        )
-        return {"invoice": inv, "voucher_no": vno, "document": updated_doc}
+            return {"invoice": inv, "voucher_no": vno, "document": updated_doc}
 
     # ── 实时通知聚合中心 & 逾期催收提醒 ──
 

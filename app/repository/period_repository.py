@@ -4,7 +4,7 @@ from sqlalchemy import select, and_, text
 from app.models.closing_entry import ClosingEntry
 from app.repository._dialect import not_closing_sql
 from app.models.opening_balance import OpeningBalance
-from app.models.base import get_db as _default_get_db, get_db, get_read_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db, get_write_db
 from .base import BaseRepository
 
 
@@ -175,14 +175,20 @@ class PeriodRepository(BaseRepository):
 
     async def close_period(self, ledger_id: int, year: int, month: int,
                            user_id: int = None, operator_name: str = None) -> str:
-        """
-        Period-end profit/loss transfer: transfer all income/expense balances to '本年利润'.
-        Creates a closing voucher. Returns voucher_no, or None if nothing to transfer.
-        """
-        async with get_db() as session:
-            # Check if already closed (via closing_entries OR posted closing voucher)
+        """在串行写事务内执行期末损益结转至「本年利润」，防并发重复结账并拦截当期未过账草稿凭证。"""
+        async with get_write_db() as session:
+            # 1) 联合校验 closing_entries 与已过账结转凭证，杜绝并发/重复结账
             period_str = f"{year:04d}-{month:02d}"
             close_vno = f"PZ-{year:04d}{month:02d}-CLOSE"
+            ce_existing = await session.execute(
+                text(
+                    "SELECT id FROM closing_entries WHERE ledger_id = :lid AND period = :period AND status = 'completed' LIMIT 1"
+                ),
+                {"lid": ledger_id, "period": period_str},
+            )
+            if ce_existing.fetchone():
+                raise ValueError(f"{year}年{month}月已执行过损益结转")
+
             existing = await session.execute(
                 text(
                     "SELECT id FROM vouchers WHERE ledger_id = :lid AND status = 'posted' "
@@ -193,9 +199,22 @@ class PeriodRepository(BaseRepository):
             if existing.fetchone():
                 raise ValueError(f"{year}年{month}月已执行过损益结转")
 
-            # Calculate income/expense net amounts (ANSI SQL 范围日期边界，兼容 SQLite 与 PostgreSQL 且命中日期索引)
+            # 2) 拦截当期仍处于草稿/待审核/已审核/已驳回状态的未过账凭证，防止草稿永久锁死在已结账期
             m_start = f"{int(year):04d}-{int(month):02d}-01"
             m_end = f"{int(year):04d}-{int(month):02d}-31"
+            unposted_res = await session.execute(
+                text(
+                    "SELECT COUNT(*) FROM vouchers WHERE ledger_id = :lid "
+                    "AND date >= :mstart AND date <= :mend "
+                    "AND status IN ('draft', 'pending_review', 'approved', 'rejected')"
+                ),
+                {"lid": ledger_id, "mstart": m_start, "mend": m_end},
+            )
+            unposted_cnt = int(unposted_res.scalar() or 0)
+            if unposted_cnt > 0:
+                raise ValueError(f"{year}年{month}月尚有 {unposted_cnt} 张未过账凭证，请先完成过账或清理草稿后再执行结账")
+
+            # Calculate income/expense net amounts (ANSI SQL 范围日期边界，兼容 SQLite 与 PostgreSQL 且命中日期索引)
             not_close_cond = not_closing_sql("v", session=session)
             income_expense = await session.execute(
                 text(f"""
@@ -370,9 +389,13 @@ class PeriodRepository(BaseRepository):
             return voucher_no
 
     async def reverse_close_period(self, ledger_id: int, year: int, month: int) -> dict:
-        """执行反结账操作，重新开放目标会计期间。"""
+        """在串行写事务内执行反结账操作（仅对当前已结账且后续期间未结账的账期生效）。"""
         period_str = f"{year:04d}-{month:02d}"
-        async with get_db() as session:
+        async with get_write_db() as session:
+            cur_status = await self._get_period_status_in_session(session, ledger_id, year, month)
+            if not cur_status.get("closed"):
+                return {"success": False, "message": f"{year}年{month}月当前尚未结账，无需反结账"}
+
             # Check if next period is closed
             if month < 12:
                 next_period = f"{year:04d}-{month + 1:02d}"

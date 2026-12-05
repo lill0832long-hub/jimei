@@ -109,10 +109,13 @@ class FixedAssetService:
         )
 
     @staticmethod
-    def dispose(asset_id, dispose_type, proceeds=0):
-        """执行固定资产报废或出售处置并校验处置收入合法性，落库后失效缓存。"""
+    def dispose(asset_id, dispose_type, proceeds=0, ledger_id=None):
+        """执行固定资产报废或出售处置并校验处置收入与资产归属合法性，落库后失效缓存。"""
         proceeds_cents = _validate_cents_amount(0 if proceeds is None else proceeds, "处置收入", allow_zero=True)
-        return run_async_write(_fa_repo.dispose(asset_id, dispose_type, proceeds=proceeds_cents), ledger_id=None)
+        return run_async_write(
+            _fa_repo.dispose(asset_id, dispose_type, proceeds=proceeds_cents, ledger_id=ledger_id),
+            ledger_id=ledger_id,
+        )
 
     # ── 折旧计算（业务逻辑，保留在服务层） ──
 

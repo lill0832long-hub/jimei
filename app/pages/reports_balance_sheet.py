@@ -2,8 +2,8 @@
 import html as _html
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import format_amount, show_toast, navigate, render_kpi_cards
-from app.services import LedgerService, ReportService
+from app.components.ui_helpers import format_amount, show_toast, navigate, render_kpi_cards, resolve_active_ledger_id
+from app.services import ReportService
 from app.pages.reports_export import _export_balance_sheet, _export_balance_sheet_pdf
 from app.utils.error_messages import friendly_error
 
@@ -13,11 +13,7 @@ _MONTH_OPTS = {str(m): f"{m}月" for m in range(1, 13)}
 
 def render_balance_sheet():
     """资产负债表 — 加载状态 + 双栏展示 + 导出 + 平衡校验"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0].get("id") if isinstance(ledgers[0], dict) else ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         with ui.card().classes("report-card"):
             with ui.column().classes("report-empty"):
@@ -74,10 +70,14 @@ def render_balance_sheet():
                         ui.label(friendly_error(e, "加载资产负债表")).classes("report-empty__text").style("color:var(--c-danger)")
 
     def _on_period_change():
-        """切换资产负债表会计期间并刷新报表展示。"""
+        """切换资产负债表会计期间并同步顶栏与手机端期间选择器。"""
+        from app.components import ui_helpers as _ui_helpers
         state.selected_year = int(year_sel.value)
         state.selected_month = int(month_sel.value)
         state._dashboard_cache = None
+        sync_fn = getattr(_ui_helpers, "sync_shell_selectors", None)
+        if callable(sync_fn):
+            sync_fn()
         _refresh_report()
 
     _refresh_report()

@@ -3,7 +3,7 @@ from nicegui import ui
 from app.components.ui_components import format_money_html
 from app.components.state import state
 from app.utils.period import generate_periods, period_labels
-from app.services import LedgerService, ReportService
+from app.services import ReportService
 from app.utils.error_messages import friendly_error
 
 
@@ -78,17 +78,20 @@ def _chart_echart(option):
 # NOTE: ui.add_head_html 只作用于「当前客户端页面」的 head，不是进程级全局样式。
 # 用进程级布尔做缓存会导致第二个打开的页面 / 刷新后的页面丢失这段 CSS，
 # Quasar .q-card 随即把图表容器压成内容宽，ECharts 画布宽度变成 0（有数据但看不见）。
-# 因此改为按 client.id 记录，保证每个新页面都注入一次。
-_CHART_CSS_CLIENTS = set()
+# 因此改为按 client.id 记录，保证每个新页面都注入一次（使用有界 OrderedDict 防长跑无限增长）。
+from collections import OrderedDict as _OrderedDict
+_CHART_CSS_CLIENTS: "_OrderedDict[str, bool]" = _OrderedDict()
+_MAX_CHART_CSS_CLIENTS = 256
 
 def _inject_chart_css():
-    """向当前客户端按需注入一次图表分析页专用响应式样式。"""
+    """向当前客户端按需注入一次图表分析页专用响应式样式（有界 LRU 缓存）。"""
     from nicegui import context
     try:
         client_id = context.client.id
     except Exception:
         client_id = None
     if client_id is not None and client_id in _CHART_CSS_CLIENTS:
+        _CHART_CSS_CLIENTS.move_to_end(client_id)
         return
     ui.add_head_html('''
     <style>
@@ -325,21 +328,17 @@ def _inject_chart_css():
     </style>
     ''')
     if client_id is not None:
-        # 长期运行避免无界累积（清空只会让新页面多注入一段相同 CSS，无副作用）
-        if len(_CHART_CSS_CLIENTS) > 512:
-            _CHART_CSS_CLIENTS.clear()
-        _CHART_CSS_CLIENTS.add(client_id)
+        _CHART_CSS_CLIENTS[client_id] = True
+        while len(_CHART_CSS_CLIENTS) > _MAX_CHART_CSS_CLIENTS:
+            _CHART_CSS_CLIENTS.popitem(last=False)
 
 
 def render_charts():
     """图表分析主入口"""
+    from app.components.ui_helpers import resolve_active_ledger_id
     _inject_chart_css()
 
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         with ui.card().classes("report-card"):
             with ui.column().classes("report-empty"):

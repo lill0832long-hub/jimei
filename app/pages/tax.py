@@ -1,19 +1,15 @@
 """增值税管理 P2-2"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
+from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
 from app.components.ui_components import SectionHeader
-from app.services import TaxService, LedgerService
+from app.services import TaxService
 from app.utils.error_messages import friendly_error
 
 
 def render_tax():
     """增值税管理主页面"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
 

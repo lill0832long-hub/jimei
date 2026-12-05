@@ -209,18 +209,9 @@ class InvoiceRepository(BaseRepository):
             if abs(total_debit - total_credit) > 0.01:
                 raise ValueError(f"借贷不平衡: 借方合计 {total_debit:.2f}, 贷方合计 {total_credit:.2f}")
 
-            count_result = await session.execute(
-                select(func.count(Voucher.id)).where(Voucher.ledger_id == ledger_id)
-            )
-            sequence = int(count_result.scalar() or 0) + 1
-            while True:
-                voucher_no = f"PZ{ledger_id:02d}{sequence:06d}"
-                number_result = await session.execute(
-                    select(Voucher.id).where(Voucher.voucher_no == voucher_no)
-                )
-                if number_result.scalar_one_or_none() is None:
-                    break
-                sequence += 1
+            from app.repository.voucher_repository import next_voucher_no_in_session
+
+            voucher_no = await next_voucher_no_in_session(session, ledger_id)
 
             status_val = "posted" if voucher_status == "posted" else "draft"
             voucher = Voucher(
@@ -304,18 +295,9 @@ class InvoiceRepository(BaseRepository):
             session.add(invoice)
             await session.flush()
 
-            count_result = await session.execute(
-                select(func.count(Voucher.id)).where(Voucher.ledger_id == ledger_id)
-            )
-            sequence = int(count_result.scalar() or 0) + 1
-            while True:
-                voucher_no = f"PZ{ledger_id:02d}{sequence:06d}"
-                number_result = await session.execute(
-                    select(Voucher.id).where(Voucher.voucher_no == voucher_no)
-                )
-                if number_result.scalar_one_or_none() is None:
-                    break
-                sequence += 1
+            from app.repository.voucher_repository import next_voucher_no_in_session
+
+            voucher_no = await next_voucher_no_in_session(session, ledger_id)
 
             status_val = "posted" if voucher_status == "posted" else "draft"
             voucher = Voucher(

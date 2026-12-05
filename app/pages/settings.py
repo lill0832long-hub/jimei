@@ -298,6 +298,14 @@ def render_settings():
             ui.tab("audit", label="审计日志", icon="fact_check").props("no-caps")
             ui.tab("about", label="关于系统", icon="info").props("no-caps")
 
+        def _on_settings_tab_switch(key: str):
+            """记录系统设置中心激活子页签并同步浏览器地址栏 subtab 参数。"""
+            from app.components import ui_helpers as _ui_helpers
+            state._hub_tabs["settings"] = key
+            sync_sub = getattr(_ui_helpers, "sync_url_subtab", None)
+            if callable(sync_sub):
+                sync_sub("settings", key, replace=True)
+
         bind_lazy_tab_panels(
             tabs,
             active_tab,
@@ -310,7 +318,7 @@ def render_settings():
             },
             panels_classes="w-full reports-tab-panels",
             panel_classes="",
-            on_switch=lambda key: state._hub_tabs.__setitem__("settings", key),
+            on_switch=_on_settings_tab_switch,
         )
 
 
@@ -386,7 +394,8 @@ def show_new_ledger_dialog():
 
 
 def do_create_ledger(d, name, company):
-    """校验权限与账套名称后创建新账套并切换当前上下文。"""
+    """校验权限与账套名称后创建新账套，并同步刷新顶栏与手机端账套选择器。"""
+    from app.components import ui_helpers as _ui_helpers
     if _require_settings_actor("manage_ledger") is None:
         show_toast("⛔ 仅全局管理员可新建账套", "error")
         return
@@ -399,6 +408,9 @@ def do_create_ledger(d, name, company):
         state.selected_ledger_id = lid
         show_toast(f"✅ 账套 {clean_name} 创建成功", "success")
         d.close()
+        refresher = getattr(_ui_helpers, "refresh_ledger_selector", None)
+        if callable(refresher):
+            refresher(select_ledger_id=lid)
         refresh_main()
     except Exception as e:
         show_toast(friendly_error(e, "创建账套"), "error")

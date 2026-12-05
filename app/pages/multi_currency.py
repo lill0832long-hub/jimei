@@ -2,7 +2,7 @@
 from nicegui import ui
 from app.components.ui_components import SectionHeader
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
+from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
 from app.services import LedgerService, CurrencyService
 from app.utils.error_messages import friendly_error
 
@@ -15,11 +15,7 @@ def _get_base_currency(ledger_id: int) -> str:
 
 def render_multi_currency():
     """多币种管理主页面"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
 

@@ -122,7 +122,7 @@ from app.services.backup import start_auto_backup
 start_auto_backup()
 
 # ── 导入所有页面渲染函数 ──
-from app.config import register_page
+from app.config import get_page_render, register_page
 from app.pages.dashboard import render_dashboard
 from app.pages.journal import render_voucher_detail_page
 from app.pages.reports import render_accounts
@@ -223,6 +223,7 @@ register_page("reports_center", render_reports_center)
 
 from app.components.ui_helpers import (
     can_access_page as _can_access_page,
+    navigate as _navigate_page,
     render_guarded_page,
     show_page_error,
 )
@@ -286,6 +287,20 @@ def index():
         verify_portal_cookie as _verify_portal_cookie,
         verify_session_cookie as _verify_session_cookie,
     )
+    # 绑定当前 NiceGUI 客户端断连自动清理钩子，防止断连会话滞留内存
+    try:
+        _active_client = context.client
+        _active_cid = getattr(_active_client, "id", None)
+        if _active_client is not None and _active_cid and hasattr(_active_client, "on_disconnect"):
+            def _on_client_disconnect(_cid=_active_cid):
+                """客户端 WebSocket 断开时主动从状态代理中注销该会话实例。"""
+                drop_fn = getattr(state, "drop_client", None)
+                if callable(drop_fn):
+                    drop_fn(_cid)
+            _active_client.on_disconnect(_on_client_disconnect)
+    except Exception:
+        pass
+
     try:
         # NiceGUI 3.x 的 Client 没有 .cookies（只有 .request.cookies），
         # 旧写法会抛 AttributeError 并被吞掉，导致刷新后永远停回登录页。
@@ -312,35 +327,52 @@ def index():
                     _ulid = _verified_user.get("ledger_id")
                     state.selected_ledger_id = int(_ulid) if _ulid is not None else None
             else:
+                _reset_fn = getattr(state, "reset_current", None)
+                if callable(_reset_fn):
+                    _reset_fn(keep_period=True)
                 state.current_user = None
                 state.selected_ledger_id = None
+        else:
+            _reset_fn = getattr(state, "reset_current", None)
+            if callable(_reset_fn):
+                _reset_fn(keep_period=True)
+            state.current_user = None
+            state.selected_ledger_id = None
     except Exception:
         state.current_user = None
         state.selected_ledger_id = None
 
-    # 从 URL query parameter 读取导航目标（底部导航栏/抽屉菜单点击后页面重载）
-    if state.current_user is not None:
+    # 从 URL query parameter 恢复导航目标与子标签（支持 F5 刷新保页、严控非法 page 回退仪表盘）
+    _restored_subtab = None
+    if state.current_user is not None and state.current_user.get("role") != "client_portal":
         try:
-            _page_param = context.client.request.query_params.get("page")
+            _qp_nav = getattr(getattr(context.client, "request", None), "query_params", None)
+            _page_param = (_qp_nav.get("page") or "").strip() if _qp_nav else ""
+            _subtab_param = (_qp_nav.get("subtab") or "").strip() if _qp_nav else ""
             if _page_param:
                 from app.components.ui_helpers import _MERGED_PAGE_ALIASES
                 _alias = _MERGED_PAGE_ALIASES.get(_page_param)
                 if _alias:
-                    _target_page, _target_sub = _alias[0], _alias[1]
-                    if _can_access_page(state.current_user, _target_page, subtab=_target_sub):
+                    _target_page, _target_sub = _alias[0], (_subtab_param or _alias[1])
+                    if get_page_render(_target_page) is not None and _can_access_page(state.current_user, _target_page, subtab=_target_sub):
                         state.current_page = _target_page
                         if getattr(state, "_hub_tabs", None) is None:
                             state._hub_tabs = {}
                         state._hub_tabs[_target_page] = _target_sub
+                        _restored_subtab = _target_sub
                     else:
                         state.current_page = "dashboard"
+                elif get_page_render(_page_param) is not None and _can_access_page(state.current_user, _page_param, subtab=_subtab_param or None):
+                    state.current_page = _page_param
+                    if _subtab_param:
+                        if getattr(state, "_hub_tabs", None) is None:
+                            state._hub_tabs = {}
+                        state._hub_tabs[_page_param] = _subtab_param
+                        _restored_subtab = _subtab_param
                 else:
-                    if _can_access_page(state.current_user, _page_param):
-                        state.current_page = _page_param
-                    else:
-                        state.current_page = "dashboard"
+                    state.current_page = "dashboard"
         except Exception:
-            pass
+            state.current_page = "dashboard"
 
 
     # --- fix: reset stale UI container refs on each page load ---
@@ -393,9 +425,38 @@ def index():
         # 移动端抽屉遮罩与固定底部快捷导航栏
         render_mobile_shell()
 
+        # 接管浏览器前进/后退 popstate 事件（由 script.js window.nivoRouter 派发，不重复压栈）
+        def _handle_popstate(e):
+            """响应浏览器 Back/Forward `nivo-popstate` 事件，校验目标页合法性后无压栈回放。"""
+            if state.current_user is None:
+                return
+            payload = e.args if isinstance(getattr(e, "args", None), dict) else {}
+            target_pg = str(payload.get("page") or "dashboard").strip() or "dashboard"
+            raw_sub = payload.get("subtab")
+            target_sub = str(raw_sub).strip() if raw_sub else None
+            from app.components.ui_helpers import _MERGED_PAGE_ALIASES
+            if target_pg not in _MERGED_PAGE_ALIASES and get_page_render(target_pg) is None:
+                target_pg = "dashboard"
+                target_sub = None
+            try:
+                _navigate_page(target_pg, subtab=target_sub, push_history=False)
+            except TypeError:
+                _navigate_page(target_pg)
+
+        ui.on("nivo-popstate", _handle_popstate)
+
+        # 首屏 URL 规范化（replaceState 对齐当前 page/subtab，确保首屏即具备干净历史基准态）
+        import json as _json
+        _init_pg_js = _json.dumps(str(state.current_page or "dashboard"))
+        _init_sub_js = _json.dumps(str(_restored_subtab)) if _restored_subtab else "null"
+        ui.run_javascript(
+            f"window.nivoRouter&&window.nivoRouter.syncUrl({_init_pg_js},{_init_sub_js},true);"
+            f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem({_init_pg_js});"
+        )
 
 
-# ── 兼容旧链接：/portal 统一 302 跳转至 Nivo V2.1 单一入口 /（保留 ?invite= 邀请码参数） ──
+
+# ── 兼容旧链接与常用功能直达入口：统一 302 跳转至 Nivo V2.1 单一入口 / ──
 @ui.page("/portal")
 def portal_redirect(invite: str = ""):
     """兼容旧版客户门户路径 `/portal`，302 重定向至统一入口 `/` 并保留邀请码查询参数。"""
@@ -404,6 +465,41 @@ def portal_redirect(invite: str = ""):
     _inv = (invite or "").strip()
     target = f"/?invite={_urlparse.quote(_inv)}" if _inv else "/"
     return RedirectResponse(url=target, status_code=302)
+
+
+@ui.page("/login")
+def login_redirect():
+    """直达路径 `/login` 302 重定向至统一登录/工作台入口 `/`。"""
+    from starlette.responses import RedirectResponse
+    return RedirectResponse(url="/", status_code=302)
+
+
+@ui.page("/ai")
+def ai_redirect():
+    """直达路径 `/ai` 302 重定向至统一入口 AI 财务副驾驶页 `/?page=ai_assistant`。"""
+    from starlette.responses import RedirectResponse
+    return RedirectResponse(url="/?page=ai_assistant", status_code=302)
+
+
+@ui.page("/journal")
+def journal_redirect():
+    """直达路径 `/journal` 302 重定向至统一入口凭证中心 `/?page=journal`。"""
+    from starlette.responses import RedirectResponse
+    return RedirectResponse(url="/?page=journal", status_code=302)
+
+
+@ui.page("/invoices")
+def invoices_redirect():
+    """直达路径 `/invoices` 302 重定向至统一入口发票与税务工作台 `/?page=invoices`。"""
+    from starlette.responses import RedirectResponse
+    return RedirectResponse(url="/?page=invoices", status_code=302)
+
+
+@ui.page("/bank-reconciliation")
+def bank_reconciliation_redirect():
+    """直达路径 `/bank-reconciliation` 302 重定向至统一入口银行对账页 `/?page=bank_reconciliation`。"""
+    from starlette.responses import RedirectResponse
+    return RedirectResponse(url="/?page=bank_reconciliation", status_code=302)
 
 
 # ── 启动 ──

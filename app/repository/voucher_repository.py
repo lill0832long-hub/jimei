@@ -14,6 +14,31 @@ _CLOSING_VNO_RE = re.compile(r"^(?:PZ-\d{6}-CLOSE|JZ\d{12})$")
 _DATE_YM_RE = re.compile(r"^(\d{4})-(\d{1,2})")
 
 
+async def next_voucher_no_in_session(session, ledger_id: int) -> str:
+    """在当前写事务内基于最大序号 + 1 原子生成全局唯一的连续记账凭证号（防删号/跳号碰撞）。"""
+    lid = int(ledger_id)
+    prefix = f"PZ{lid:02d}"
+    stmt = select(Voucher.voucher_no).where(Voucher.voucher_no.like(f"{prefix}%"))
+    res = await session.execute(stmt)
+    existing: set[str] = set()
+    max_seq = 0
+    prefix_len = len(prefix)
+    for vno in res.scalars().all():
+        if not vno:
+            continue
+        vno_s = str(vno)
+        existing.add(vno_s)
+        tail = vno_s[prefix_len:]
+        if tail.isdigit():
+            max_seq = max(max_seq, int(tail))
+    seq = max_seq + 1
+    candidate = f"{prefix}{seq:06d}"
+    while candidate in existing:
+        seq += 1
+        candidate = f"{prefix}{seq:06d}"
+    return candidate
+
+
 def _extract_year_month(date_str: str) -> tuple[int, int] | None:
     """从 YYYY-MM-DD 日期字符串提取 `(year, month)` 整型元组。"""
     m = _DATE_YM_RE.match(str(date_str or "").strip())
@@ -285,12 +310,8 @@ class VoucherRepository(BaseRepository):
             return voucher
 
     async def _generate_voucher_no(self, session, ledger_id: int, date: str) -> str:
-        """在当前事务内生成指定账套的下一个连续凭证号。"""
-        stmt = select(func.count(Voucher.id)).where(Voucher.ledger_id == ledger_id)
-        result = await session.execute(stmt)
-        count = result.scalar() or 0
-        seq = count + 1
-        return f"PZ{ledger_id:02d}{seq:06d}"
+        """在当前事务内基于最大序号 + 1 生成指定账套的下一个全局唯一凭证号。"""
+        return await next_voucher_no_in_session(session, ledger_id)
 
     async def update(
         self,

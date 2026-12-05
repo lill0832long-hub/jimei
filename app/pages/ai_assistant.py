@@ -1,5 +1,6 @@
 """AI 财务副驾驶 — 12 项本地账务工具、离线/混合大模型融合、多格式票据与文档识别、互动凭证草稿卡片与 Hybrid RAG 知识库。"""
 import asyncio
+from collections import OrderedDict
 import html as html_mod
 import json
 import os
@@ -8,8 +9,9 @@ from pathlib import Path
 from nicegui import ui
 
 from app.components.state import state
+from app.components import ui_helpers as _ui_helpers
 from app.components.ui_components import SectionHeader
-from app.components.ui_helpers import navigate, show_toast
+from app.components.ui_helpers import navigate, show_toast, drill_down_to_voucher
 from app.repository.ai_repository import (
     invalidate_learned_memory,
     learn_from_posted_vouchers,
@@ -18,9 +20,50 @@ from app.services import LedgerService, knowledge_service, llm_service
 from app.services.ai_copilot_service import copilot_service
 from app.utils.error_messages import friendly_error
 
-# ── 对话历史本地持久化（支持 NIVO_CHAT_HISTORY_DIR 隔离目录，按账套隔离） ──
+# ── 对话历史本地持久化（按用户 + 账套双维度隔离，有界 LRU 防跨账号串话与内存膨胀） ──
 _DEFAULT_HISTORY_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "chat_history"
-_chat_cache: dict = {}
+_MAX_CHAT_CACHE_SIZE = 64
+_chat_cache: "OrderedDict[tuple, list[dict]]" = OrderedDict()
+
+
+def _current_chat_uid() -> str:
+    """获取当前登录用户隔离键，未登录时回落匿名隔离槽。"""
+    u = state.current_user if isinstance(state.current_user, dict) else None
+    if u and u.get("id") is not None:
+        return f"u{int(u['id'])}"
+    return "anon"
+
+
+def clear_user_chat_cache(user_id=None) -> int:
+    """清理指定用户（或全部用户）在进程内的 AI 对话内存缓存，供登出与切换账号调用。"""
+    removed = 0
+    if user_id is None:
+        removed = len(_chat_cache)
+        _chat_cache.clear()
+        return removed
+    target_uid = f"u{int(user_id)}" if str(user_id).isdigit() else str(user_id)
+    for k in list(_chat_cache.keys()):
+        if len(k) >= 2 and k[1] == target_uid:
+            _chat_cache.pop(k, None)
+            removed += 1
+    return removed
+
+
+def _resolve_ai_ledger_id():
+    """角色安全地解析 AI 副驾驶当前账套 ID。"""
+    resolver = getattr(_ui_helpers, "resolve_active_ledger_id", None)
+    if callable(resolver):
+        return resolver()
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    if user and user.get("role") != "admin":
+        user_lid = user.get("ledger_id")
+        state.selected_ledger_id = int(user_lid) if user_lid is not None else None
+        return state.selected_ledger_id
+    if not state.selected_ledger_id:
+        ledgers = LedgerService.get_all()
+        if ledgers:
+            state.selected_ledger_id = ledgers[0]["id"]
+    return state.selected_ledger_id
 
 
 def _get_history_dir() -> Path:
@@ -29,22 +72,28 @@ def _get_history_dir() -> Path:
     return Path(env_dir) if env_dir else _DEFAULT_HISTORY_DIR
 
 
-def _get_history(lid) -> list[dict]:
-    """获取当前账套的 AI 对话历史缓存列表。"""
-    key = (str(_get_history_dir()), lid or "default")
-    if key not in _chat_cache:
-        _chat_cache[key] = _load_history(lid or "default")
+def _get_history(lid, uid: str | None = None) -> list[dict]:
+    """获取当前登录用户在指定账套下的 AI 对话历史缓存列表（有界 LRU）。"""
+    safe_uid = uid or _current_chat_uid()
+    key = (str(_get_history_dir()), safe_uid, lid or "default")
+    if key in _chat_cache:
+        _chat_cache.move_to_end(key)
+        return _chat_cache[key]
+    _chat_cache[key] = _load_history(lid or "default", safe_uid)
+    while len(_chat_cache) > _MAX_CHAT_CACHE_SIZE:
+        _chat_cache.popitem(last=False)
     return _chat_cache[key]
 
 
-def _load_history(lid) -> list[dict]:
-    """从本地存储文件加载指定账套最近的 AI 对话历史记录。"""
+def _load_history(lid, uid: str | None = None) -> list[dict]:
+    """从按用户与账套隔离的本地文件加载最近 AI 对话历史记录。"""
     hist_dir = _get_history_dir()
+    safe_uid = uid or _current_chat_uid()
     try:
         hist_dir.mkdir(parents=True, exist_ok=True)
     except Exception:
         return []
-    fpath = hist_dir / f"chat_{lid}.json"
+    fpath = hist_dir / f"chat_{safe_uid}_{lid}.json"
     if fpath.exists():
         try:
             data = json.loads(fpath.read_text(encoding="utf-8"))
@@ -82,26 +131,51 @@ def _sanitize_history_item(item: dict) -> dict:
     return cleaned
 
 
-def _save_history(lid, history: list[dict]):
-    """将指定账套最近的 AI 对话历史持久化到本地 JSON 文件。"""
+def _save_history(lid, history: list[dict], uid: str | None = None):
+    """将当前用户在指定账套下最近的 AI 对话历史持久化到本地 JSON 文件。"""
     hist_dir = _get_history_dir()
+    safe_uid = uid or _current_chat_uid()
     try:
         hist_dir.mkdir(parents=True, exist_ok=True)
-        fpath = hist_dir / f"chat_{lid}.json"
+        fpath = hist_dir / f"chat_{safe_uid}_{lid}.json"
         payload = [_sanitize_history_item(m) for m in (history or [])[-40:]]
         fpath.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     except Exception:
         pass
 
 
-def _safe_navigate_delayed(page_key: str):
+def _safe_navigate_delayed(page_key: str, subtab: str | None = None):
     """通过短延时定时器安全跳转页面，避免在回调销毁当前节点槽位时触发 NiceGUI 异常。"""
-    ui.timer(0.05, lambda: navigate(page_key), once=True)
+    def _go():
+        """在短延时回调中安全执行路由跳转。"""
+        if subtab is not None:
+            try:
+                navigate(page_key, subtab=subtab)
+                return
+            except TypeError:
+                pass
+        navigate(page_key)
+    ui.timer(0.05, _go, once=True)
+
+
+def _safe_drill_voucher_delayed(voucher_no: str):
+    """通过短延时安全钻取至凭证中心列表查看目标凭证，避免落入无返回孤立详情页。"""
+    ui.timer(0.05, lambda v=voucher_no: drill_down_to_voucher(v), once=True)
 
 
 def _scroll_bottom():
     """通过 ES5 兼容脚本将对话消息区平滑滚动到底部。"""
     ui.run_javascript("var _el=document.querySelector('.chat-messages');if(_el){_el.scrollTop=_el.scrollHeight;}")
+
+
+def _scroll_back_to_chat_if_stacked():
+    """在竖屏/窄屏堆叠布局下触发工具区快捷指令后自动平滑滚回顶部对话区。"""
+    ui.run_javascript(
+        "if ((window.innerWidth || 1280) <= 900) {"
+        "  var _c = document.querySelector('.ai-chat-col');"
+        "  if (_c && _c.scrollIntoView) { _c.scrollIntoView({behavior:'smooth', block:'start'}); }"
+        "}"
+    )
 
 
 def _format_seal_meta(seal_info: dict | None) -> tuple[str, str, str] | None:
@@ -260,9 +334,8 @@ def _render_voucher_draft_card(card: dict, lid: int, history: list[dict]):
                         ui.label(f"已保存草稿凭证：{vno_val}").classes("text-xs font-bold text-teal-8")
 
                     def _jump_voucher(target_vno=vno_val):
-                        """安全跳转至刚保存的草稿凭证详情页。"""
-                        state.selected_voucher_no = target_vno
-                        _safe_navigate_delayed("voucher_detail")
+                        """安全钻取至凭证中心列表查看刚保存的草稿凭证。"""
+                        _safe_drill_voucher_delayed(target_vno)
 
                     ui.button(f"查看凭证 {vno_val}", icon="open_in_new", color="teal-8", on_click=_jump_voucher).props(
                         "flat dense no-caps size=sm"
@@ -272,12 +345,16 @@ def _render_voucher_draft_card(card: dict, lid: int, history: list[dict]):
 
         with ui.element("div").classes("ai-action-card__footer"):
             def _go_edit():
-                """安全跳转至凭证详情或凭证录入页继续编辑。"""
+                """已保存时钻取查看凭证；未保存时将当前 AI 草稿分录带入凭证录入页预填编辑。"""
                 if saved_state["vno"]:
-                    state.selected_voucher_no = saved_state["vno"]
-                    _safe_navigate_delayed("voucher_detail")
+                    _safe_drill_voucher_delayed(saved_state["vno"])
                 else:
-                    _safe_navigate_delayed("journal_form")
+                    state._pending_ai_voucher_draft = {
+                        "date": str(card.get("date") or "").strip(),
+                        "description": str(card.get("description") or "").strip(),
+                        "entries": [dict(e) for e in entries if isinstance(e, dict)],
+                    }
+                    _safe_navigate_delayed("journal", subtab="entry")
 
             ui.button("去凭证页编辑", icon="edit_note", color="secondary", on_click=_go_edit).props("outline dense no-caps")
 
@@ -289,11 +366,18 @@ def _render_voucher_draft_card(card: dict, lid: int, history: list[dict]):
             if saved_state["vno"] or not balanced:
                 save_btn.disable()
 
+            save_busy = {"active": False}
+
             async def _save_draft():
-                """异步调用副驾驶服务将当前互动凭证卡片保存为账套草稿凭证。"""
-                if saved_state["vno"]:
+                """异步调用副驾驶服务将当前互动凭证卡片保存为账套草稿凭证（含单飞防连点与账套代数校验）。"""
+                if saved_state["vno"] or save_busy["active"]:
                     return
+                save_busy["active"] = True
+                snap_gen = getattr(state, "nav_generation", 0)
+                snap_uid = _current_chat_uid()
+                save_btn.disable()
                 save_btn.props("loading")
+                saved_ok = False
                 try:
                     op_uid = (state.current_user or {}).get("id")
                     res = await asyncio.to_thread(
@@ -302,23 +386,33 @@ def _render_voucher_draft_card(card: dict, lid: int, history: list[dict]):
                         dict(card),
                         user_id=op_uid,
                     )
-                    if getattr(save_btn, "is_deleted", False):
+                    if (
+                        getattr(save_btn, "is_deleted", False)
+                        or state.selected_ledger_id != lid
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
                         return
                     vno = str(res.get("voucher_no") or "")
                     saved_state["vno"] = vno
                     card["_saved_voucher_no"] = vno
                     state._dashboard_cache = None
-                    _save_history(lid, history)
+                    _save_history(lid, history, uid=snap_uid)
                     save_btn.props(remove="loading")
                     save_btn.text = f"已保存 {vno}"
                     save_btn.props("icon=check_circle color=positive")
                     save_btn.disable()
                     _render_saved_banner()
                     show_toast(f"草稿凭证 {vno} 保存成功，可点击卡片内链接直达查看", "success")
+                    saved_ok = True
                 except Exception as exc:
                     if not getattr(save_btn, "is_deleted", False):
                         save_btn.props(remove="loading")
-                    show_toast(friendly_error(exc, "保存草稿凭证"), "error")
+                        show_toast(friendly_error(exc, "保存草稿凭证"), "error")
+                finally:
+                    if not saved_ok:
+                        save_busy["active"] = False
+                        if not getattr(save_btn, "is_deleted", False) and not saved_state["vno"] and balanced:
+                            save_btn.enable()
 
             save_btn.on_click(_save_draft)
 
@@ -579,17 +673,20 @@ def _append_thinking(container, text: str = "正在调取账套数据并智能�
 
 def render_ai_assistant():
     """渲染 AI 财务副驾驶主页面：离线/融合引擎状态、异步对话、多格式票据文档上传、互动卡片与知识库管理。"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id or 1
+    lid = _resolve_ai_ledger_id()
+    if not lid:
+        show_toast("请先创建或绑定企业账套", "warning")
+        return
 
-    history = _get_history(lid)
+    chat_uid = _current_chat_uid()
+    snap_gen = getattr(state, "nav_generation", 0)
+    history = _get_history(lid, uid=chat_uid)
     status_info = copilot_service.get_engine_status()
     quick_cmds = copilot_service.get_quick_commands()
-    doc_ctx_state: dict = {"ctx": None}
-    busy_state = {"sending": False, "uploading": False}
+    if not isinstance(getattr(state, "_ai_doc_context", None), dict):
+        state._ai_doc_context = {}
+    doc_ctx_state: dict = {"ctx": state._ai_doc_context.get(lid)}
+    busy_state = {"sending": False, "uploading": False, "kb": False, "compressing": False}
 
     with ui.element("div").classes("ai-split-layout"):
         # ── 左侧：主对话工作区 ──
@@ -671,10 +768,14 @@ def render_ai_assistant():
                         def _clear_doc_ctx():
                             """清除当前挂载的文档问答上下文。"""
                             doc_ctx_state["ctx"] = None
+                            if isinstance(getattr(state, "_ai_doc_context", None), dict):
+                                state._ai_doc_context.pop(lid, None)
                             _render_doc_capsule()
                             show_toast("已清除当前文档问答上下文", "info")
 
                         ui.button("清除", icon="close", on_click=_clear_doc_ctx).props("flat dense no-caps size=sm")
+
+            _render_doc_capsule()
 
             # 非阻塞文档/票据处理加载条
             chat_upload_bar = ui.element("div").classes("ocr-loading-bar")
@@ -694,7 +795,7 @@ def render_ai_assistant():
                     )
                     upload_trigger_btn.tooltip("拍照或上传发票 / 银行回单 / 流水 / 合同文档")
                     msg_input = (
-                        ui.textarea(placeholder="输入财务问题或指令，如「利润表」「风险体检」...")
+                        ui.textarea(placeholder="输入财务问题或做账指令...")
                         .props("outlined dense autogrow rows=1")
                         .classes("flex-1 min-w-0 ai-chat-input")
                         .style("max-height:120px;")
@@ -707,8 +808,14 @@ def render_ai_assistant():
                     )
 
             async def _run_chat_turn(raw_text: str):
-                """在后台线程异步调用 AiCopilotService.chat 并渲染回复与互动卡片。"""
+                """在后台线程异步调用 AiCopilotService.chat 并渲染回复与互动卡片（含账套与导航代数校验）。"""
                 if busy_state["sending"]:
+                    return
+                if (
+                    getattr(chat_box, "is_deleted", False)
+                    or state.selected_ledger_id != lid
+                    or getattr(state, "nav_generation", 0) != snap_gen
+                ):
                     return
                 busy_state["sending"] = True
                 if not history:
@@ -734,7 +841,11 @@ def render_ai_assistant():
                         history=hist_payload,
                         doc_context=doc_ctx_state["ctx"],
                     )
-                    if getattr(chat_box, "is_deleted", False):
+                    if (
+                        getattr(chat_box, "is_deleted", False)
+                        or state.selected_ledger_id != lid
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
                         return
                     ai_msg = {
                         "role": "assistant",
@@ -746,7 +857,11 @@ def render_ai_assistant():
                         "elapsed_ms": float(res.get("elapsed_ms") or 0.0),
                     }
                 except Exception as exc:
-                    if getattr(chat_box, "is_deleted", False):
+                    if (
+                        getattr(chat_box, "is_deleted", False)
+                        or state.selected_ledger_id != lid
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
                         return
                     ai_msg = {
                         "role": "assistant",
@@ -763,20 +878,25 @@ def render_ai_assistant():
                 except Exception:
                     pass
                 history.append(ai_msg)
-                _save_history(lid, history)
+                _save_history(lid, history, uid=chat_uid)
                 _append_ai_msg(chat_box, ai_msg, lid, history)
                 _scroll_bottom()
 
-            def _do_send(text: str | None = None):
-                """触发发送指定文本并启动异步 AI 对话回复。"""
+            def _do_send(text: str | None = None, *, from_tools: bool = False):
+                """触发发送指定文本并启动异步 AI 对话回复，工具区触发时自动滚回对话区。"""
                 raw = (text or "").strip()
                 if not raw:
                     return
-                msg_input.set_value("")
+                if not getattr(msg_input, "is_deleted", False):
+                    msg_input.set_value("")
+                if from_tools:
+                    _scroll_back_to_chat_if_stacked()
                 ui.timer(0.02, lambda r=raw: _run_chat_turn(r), once=True)
 
             async def _read_and_send():
-                """读取输入框当前内容并提交发送（兼容按钮点击与 Enter 快捷键）。"""
+                """读取输入框当前内容并提交发送（兼容按钮点击与 Enter 快捷键，含销毁守卫）。"""
+                if getattr(msg_input, "is_deleted", False):
+                    return
                 val = (msg_input.value or "").strip()
                 if not val:
                     try:
@@ -787,6 +907,12 @@ def render_ai_assistant():
                         val = str(js_val or "").strip()
                     except Exception:
                         val = ""
+                if (
+                    getattr(chat_box, "is_deleted", False)
+                    or state.selected_ledger_id != lid
+                    or getattr(state, "nav_generation", 0) != snap_gen
+                ):
+                    return
                 if val:
                     _do_send(val)
 
@@ -799,11 +925,13 @@ def render_ai_assistant():
             msg_input.on("keydown", _on_keydown)
             send_btn.on_click(_read_and_send)
 
-            async def _on_upload_chat_doc(event):
+            async def _on_upload_chat_doc(event, *, from_tools: bool = False):
                 """异步读取对话上传的发票/回单/银行流水/合同文档并调用真实解析与互动卡片生成。"""
                 if busy_state["uploading"]:
                     return
                 busy_state["uploading"] = True
+                if from_tools:
+                    _scroll_back_to_chat_if_stacked()
                 fname = "document"
                 try:
                     fobj = getattr(event, "file", None)
@@ -813,6 +941,13 @@ def render_ai_assistant():
                     else:
                         fname = getattr(event, "name", "document.pdf")
                         raw_bytes = event.content.read()
+
+                    if (
+                        getattr(chat_box, "is_deleted", False)
+                        or state.selected_ledger_id != lid
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
+                        return
 
                     if not getattr(chat_upload_bar, "is_deleted", False):
                         chat_upload_lbl.text = f"正在离线识别与解析「{fname}」（零阻塞后台处理）..."
@@ -826,7 +961,11 @@ def render_ai_assistant():
                         year=state.selected_year,
                         month=state.selected_month,
                     )
-                    if getattr(chat_box, "is_deleted", False):
+                    if (
+                        getattr(chat_box, "is_deleted", False)
+                        or state.selected_ledger_id != lid
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
                         return
 
                     if not history:
@@ -837,6 +976,9 @@ def render_ai_assistant():
 
                     if res.get("doc_context"):
                         doc_ctx_state["ctx"] = res["doc_context"]
+                        if not isinstance(getattr(state, "_ai_doc_context", None), dict):
+                            state._ai_doc_context = {}
+                        state._ai_doc_context[lid] = res["doc_context"]
                         _render_doc_capsule()
 
                     ai_msg = {
@@ -848,7 +990,7 @@ def render_ai_assistant():
                         "elapsed_ms": float(res.get("elapsed_ms") or 0.0),
                     }
                     history.append(ai_msg)
-                    _save_history(lid, history)
+                    _save_history(lid, history, uid=chat_uid)
                     _append_ai_msg(chat_box, ai_msg, lid, history)
                     _scroll_bottom()
                     show_toast(f"「{fname}」解析完成，已在对话中生成互动卡片", "success")
@@ -861,8 +1003,8 @@ def render_ai_assistant():
                         chat_upload_bar.set_visibility(False)
 
             def _open_upload_dialog():
-                """在手机与平板首屏一键弹出紧凑多格式票据与文档识别上传对话框。"""
-                up_dialog = ui.dialog()
+                """在手机与平板首屏一键弹出紧凑多格式票据与文档识别上传对话框（抗旋转保护）。"""
+                up_dialog = ui.dialog().props("no-refocus")
                 with up_dialog, ui.card().classes("w-[520px] max-w-[95vw] ocr-dialog-card").style(
                     "display:flex;flex-direction:column;flex-wrap:nowrap;max-height:85vh;overflow:hidden;padding:0;gap:0;"
                 ):
@@ -883,7 +1025,8 @@ def render_ai_assistant():
 
                         async def _on_dialog_upload(ev):
                             """关闭上传弹窗并将文件交由对话文档解析主流程异步处理。"""
-                            up_dialog.close()
+                            if not getattr(up_dialog, "is_deleted", False):
+                                up_dialog.close()
                             await _on_upload_chat_doc(ev)
 
                         ui.upload(
@@ -922,6 +1065,20 @@ def render_ai_assistant():
 
         # ── 右侧：12 项快捷指令、真实多格式票据上传、知识库与 Few-Shot 记忆面板 ──
         with ui.column().classes("ai-tools-col gap-2"):
+            # 竖屏/窄屏顶部「返回对话」出口条（桌面隐藏，≤900px 可见）
+            with ui.row().classes("w-full items-center justify-between px-3 py-2 rounded-lg ai-back-to-chat-bar").style(
+                "background:var(--c-ai-card-subtle,#F8FAFC);border:1px solid var(--c-border-light);"
+            ):
+                with ui.row().classes("items-center gap-1.5"):
+                    ui.icon("tune", color="primary", size="18px")
+                    ui.label("AI 快捷工具箱").classes("text-sm font-bold")
+                ui.button(
+                    "返回对话",
+                    icon="arrow_upward",
+                    color="primary",
+                    on_click=_scroll_back_to_chat_if_stacked,
+                ).props("dense outline no-caps size=sm")
+
             # 1. 多格式票据 / 流水 / 合同智能上传（真实异步 OCR，彻底取代假回显）
             with ui.card().classes("w-full"):
                 SectionHeader("票据与文档识别", icon="document_scanner")
@@ -933,7 +1090,7 @@ def render_ai_assistant():
                         label="点击拍照 / 上传票据或文档",
                         auto_upload=True,
                         multiple=False,
-                        on_upload=_on_upload_chat_doc,
+                        on_upload=lambda ev: _on_upload_chat_doc(ev, from_tools=True),
                     ).props('accept=".xml,.pdf,.ofd,.md,.txt,image/*" flat bordered no-thumbnails').classes(
                         "w-full ocr-compact-uploader"
                     )
@@ -950,7 +1107,7 @@ def render_ai_assistant():
                             ui.button(
                                 cmd_label,
                                 icon=cmd_icon,
-                                on_click=lambda p=cmd_prompt: _do_send(p),
+                                on_click=lambda p=cmd_prompt: _do_send(p, from_tools=True),
                             ).props("flat dense no-caps align=left size=sm").classes(
                                 "ai-quick-cmd text-xs px-2 rounded"
                             ).style("border:1px solid var(--c-border-light);background:var(--c-ai-card-subtle,#F8FAFC);")
@@ -994,7 +1151,7 @@ def render_ai_assistant():
                                         with ui.row().classes("items-center gap-0.5"):
                                             ui.button(
                                                 icon="search",
-                                                on_click=lambda t=d_title: _do_send(f"检索知识库：{t}"),
+                                                on_click=lambda t=d_title: _do_send(f"检索知识库：{t}", from_tools=True),
                                             ).props("flat round dense size=sm color=primary")
 
                                             def _del_kb_doc(target_id=doc_id, target_title=d_title):
@@ -1021,7 +1178,7 @@ def render_ai_assistant():
                                         et = str(entry.get("title") or "")
                                         ui.button(
                                             et,
-                                            on_click=lambda t=et: _do_send(f"解释一下{t}"),
+                                            on_click=lambda t=et: _do_send(f"解释一下{t}", from_tools=True),
                                         ).props("flat dense no-caps align=left size=sm").classes(
                                             "text-xs justify-start w-full text-left pl-4"
                                         )
@@ -1029,7 +1186,10 @@ def render_ai_assistant():
                                 pass
 
                     async def _on_upload_kb_doc(event):
-                        """异步上传 PDF/MD/TXT 文档并切片写入当前账套 Hybrid RAG 知识库。"""
+                        """异步上传 PDF/MD/TXT 文档并切片写入当前账套 Hybrid RAG 知识库（含账套代数守卫）。"""
+                        if busy_state["kb"]:
+                            return
+                        busy_state["kb"] = True
                         try:
                             fobj = getattr(event, "file", None)
                             if fobj is not None:
@@ -1038,6 +1198,12 @@ def render_ai_assistant():
                             else:
                                 fname = getattr(event, "name", "policy.md")
                                 raw_bytes = event.content.read()
+                            if (
+                                getattr(kb_docs_box, "is_deleted", False)
+                                or state.selected_ledger_id != lid
+                                or getattr(state, "nav_generation", 0) != snap_gen
+                            ):
+                                return
                             if not getattr(kb_loading, "is_deleted", False):
                                 kb_loading.set_visibility(True)
                             info = await asyncio.to_thread(
@@ -1047,7 +1213,11 @@ def render_ai_assistant():
                                 ledger_id=lid,
                                 category="企业制度",
                             )
-                            if getattr(kb_docs_box, "is_deleted", False):
+                            if (
+                                getattr(kb_docs_box, "is_deleted", False)
+                                or state.selected_ledger_id != lid
+                                or getattr(state, "nav_generation", 0) != snap_gen
+                            ):
                                 return
                             show_toast(
                                 f"知识库文档「{info.get('title', fname)}」已入库（{info.get('page_count', 1)} 页 / {info.get('chunk_count', 0)} 切片）",
@@ -1055,8 +1225,10 @@ def render_ai_assistant():
                             )
                             _refresh_kb_docs()
                         except Exception as exc:
-                            show_toast(friendly_error(exc, "导入知识库文档"), "error")
+                            if not getattr(kb_docs_box, "is_deleted", False):
+                                show_toast(friendly_error(exc, "导入知识库文档"), "error")
                         finally:
+                            busy_state["kb"] = False
                             if not getattr(kb_loading, "is_deleted", False):
                                 kb_loading.set_visibility(False)
 
@@ -1106,12 +1278,22 @@ def render_ai_assistant():
                                     ).classes("text-[11px] tabular-nums").style("color:var(--c-ai-fewshot-text,#166534)")
 
                 async def _refresh_memory(force_invalidate: bool = False):
-                    """异步扫描当前账套已过账凭证刷新 Few-Shot 历史习惯记忆。"""
+                    """异步扫描当前账套已过账凭证刷新 Few-Shot 历史习惯记忆（含账套与代数守卫）。"""
                     try:
+                        if (
+                            getattr(mem_box, "is_deleted", False)
+                            or state.selected_ledger_id != lid
+                            or getattr(state, "nav_generation", 0) != snap_gen
+                        ):
+                            return
                         if force_invalidate:
                             invalidate_learned_memory(lid)
                         mem = await asyncio.to_thread(learn_from_posted_vouchers, lid, 500)
-                        if getattr(mem_box, "is_deleted", False):
+                        if (
+                            getattr(mem_box, "is_deleted", False)
+                            or state.selected_ledger_id != lid
+                            or getattr(state, "nav_generation", 0) != snap_gen
+                        ):
                             return
                         _render_memory_view(mem)
                         if force_invalidate:
@@ -1120,7 +1302,7 @@ def render_ai_assistant():
                                 "success",
                             )
                     except Exception as exc:
-                        if force_invalidate:
+                        if force_invalidate and not getattr(mem_box, "is_deleted", False):
                             show_toast(friendly_error(exc, "刷新账套学习记忆"), "error")
 
                 refresh_mem_btn.on_click(lambda: _refresh_memory(True))
@@ -1129,10 +1311,13 @@ def render_ai_assistant():
             # 5. 对话管理
             with ui.card().classes("w-full p-2 gap-1"):
                 async def _compress_history():
-                    """异步压缩较早对话消息为摘要并保留最近 5 条完整消息。"""
+                    """异步压缩较早对话消息为摘要并保留最近 5 条完整消息（含防连点与代数守卫）。"""
+                    if busy_state["compressing"]:
+                        return
                     if len(history) < 8:
                         show_toast("当前对话消息较少，无需压缩", "info")
                         return
+                    busy_state["compressing"] = True
                     old_msgs = history[:-5]
                     recent = history[-5:]
                     summary_input = "\n".join(
@@ -1157,13 +1342,19 @@ def render_ai_assistant():
                             summary = f"（离线模式）已归档压缩 {len(old_msgs)} 条历史对话，保留最近 5 条上下文。"
                     except Exception as exc:
                         summary = friendly_error(exc, "生成对话摘要")
+                    finally:
+                        busy_state["compressing"] = False
 
-                    if getattr(chat_box, "is_deleted", False):
+                    if (
+                        getattr(chat_box, "is_deleted", False)
+                        or state.selected_ledger_id != lid
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
                         return
                     history.clear()
                     history.append({"role": "system", "content": f"对话摘要：{summary}"})
                     history.extend(recent)
-                    _save_history(lid, history)
+                    _save_history(lid, history, uid=chat_uid)
                     chat_box.clear()
                     with chat_box:
                         with ui.card().classes("w-full").style("background:#FFFBEB;border:1px solid #FDE68A;"):
@@ -1179,10 +1370,12 @@ def render_ai_assistant():
                     show_toast(f"已压缩 {len(old_msgs)} 条历史消息", "success")
 
                 def _clear_all():
-                    """清空当前账套的 AI 对话历史与文档上下文并恢复欢迎视图。"""
+                    """清空当前用户在当前账套的 AI 对话历史与文档上下文并恢复欢迎视图。"""
                     history.clear()
                     doc_ctx_state["ctx"] = None
-                    _save_history(lid, history)
+                    if isinstance(getattr(state, "_ai_doc_context", None), dict):
+                        state._ai_doc_context.pop(lid, None)
+                    _save_history(lid, history, uid=chat_uid)
                     _render_doc_capsule()
                     chat_box.clear()
                     _render_welcome()

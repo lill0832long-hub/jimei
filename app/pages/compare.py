@@ -1,20 +1,51 @@
 """对比分析"""
+from datetime import datetime
 from nicegui import ui
 from app.components.ui_components import SectionHeader
 from app.components.state import state
+from app.components import ui_helpers as _ui_helpers
 from app.components.ui_helpers import refresh_main
 from app.utils.period import generate_periods
 from app.services import LedgerService, ReportService
 
-def render_compare():
-    """渲染多期间财务对比分析页面，支持期间选择与指标对比展示。"""
+
+def _resolve_compare_ledger_id():
+    """安全解析多期间对比分析当前激活账套 ID。"""
+    resolver = getattr(_ui_helpers, "resolve_active_ledger_id", None)
+    if callable(resolver):
+        return resolver()
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    if user and user.get("role") != "admin":
+        user_lid = user.get("ledger_id")
+        state.selected_ledger_id = int(user_lid) if user_lid is not None else None
+        return state.selected_ledger_id
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
             state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    return state.selected_ledger_id
+
+
+def render_compare():
+    """渲染多期间财务对比分析页面，支持动态年份选择与指标对比展示。"""
+    lid = _resolve_compare_ledger_id()
     if not lid:
         return
+
+    cur_sel_year = int(state.selected_year or datetime.now().year)
+    min_year = min(2020, cur_sel_year)
+    max_year = max(2031, datetime.now().year + 3, cur_sel_year + 1)
+    year_options = list(range(min_year, max_year))
+
+    def _on_year_change(e):
+        """更新对比分析基准年份并同步顶栏与手机端期间选择器。"""
+        if e.value is None:
+            return
+        state.selected_year = int(e.value)
+        sync_fn = getattr(_ui_helpers, "sync_shell_selectors", None)
+        if callable(sync_fn):
+            sync_fn()
+        refresh_main()
 
     # 期间选择器
     with ui.card().classes("w-full"):
@@ -22,8 +53,8 @@ def render_compare():
         with ui.card_section().classes("py-2 px-3"):
             with ui.row().classes("items-center gap-2 flex-wrap"):
                 ui.label("基准年：").classes("text-sm")
-                ui.select(list(range(2024,2031)), value=state.selected_year,
-                    on_change=lambda e: [setattr(state,'selected_year',e.value), refresh_main()]
+                ui.select(year_options, value=cur_sel_year,
+                    on_change=_on_year_change,
                 ).props("dense outlined").classes("w-28").style("min-width: 108px;")
                 ui.label("对比月数：").classes("text-sm")
                 ui.select([3,6,12], value=state.compare_months,

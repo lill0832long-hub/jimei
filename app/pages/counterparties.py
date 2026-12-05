@@ -67,12 +67,9 @@ def _event_arg(event):
 
 
 def _ensure_ledger():
-    """确保当前会话已选中有效账套并返回账套 ID。"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    return state.selected_ledger_id
+    """确保当前会话已按角色安全选中有效账套并返回账套 ID。"""
+    from app.components.ui_helpers import resolve_active_ledger_id
+    return resolve_active_ledger_id()
 
 
 def _get_hub_tab(default_tab: str = "master") -> str:
@@ -86,10 +83,12 @@ def _get_hub_tab(default_tab: str = "master") -> str:
 
 
 def _set_hub_tab(tab_key: str):
-    """保存往来管理中心当前选中的子页签键值。"""
+    """保存往来管理中心当前选中的子页签键值并同步浏览器 URL subtab 参数。"""
+    from app.components.ui_helpers import sync_url_subtab
     if getattr(state, "_hub_tabs", None) is None:
         state._hub_tabs = {}
     state._hub_tabs["counterparties"] = tab_key
+    sync_url_subtab("counterparties", tab_key, replace=True)
 
 
 def render_counterparties_hub():
@@ -808,8 +807,15 @@ def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
                 direct_p_cb.set_visibility(False)
             ui.label("提示：默认生成草稿凭证，便于会计复核后再正式过账；开启直接过账将立即计入总账与报表。").classes("text-xs").style("color:var(--c-text-muted)")
 
+        cfm_busy = {"active": False}
+
         def _do_confirm():
-            """提交单据确认操作并在勾选时自动联动生成记账凭证。"""
+            """提交单据确认操作并在勾选时自动联动生成记账凭证（内置防连点锁）。"""
+            if cfm_busy["active"]:
+                return
+            cfm_busy["active"] = True
+            cfm_btn.disable()
+            ok = False
             try:
                 user_id = (state.current_user or {}).get("id")
                 res = ArApService.confirm_bill(
@@ -825,12 +831,18 @@ def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
                 show_toast(msg, "success")
                 dialog.close()
                 refresh_main()
+                ok = True
             except Exception as exc:
                 show_toast(friendly_error(exc, "确认单据"), "error")
+            finally:
+                if not ok:
+                    cfm_busy["active"] = False
+                    if not getattr(cfm_btn, "is_deleted", False):
+                        cfm_btn.enable()
 
         with ui.card_section().classes("row justify-end gap-2"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
-            ui.button("确认生单", color="primary", on_click=_do_confirm).props("no-caps")
+            cfm_btn = ui.button("确认生单", color="primary", on_click=_do_confirm).props("no-caps")
     dialog.open()
 
 
@@ -871,8 +883,12 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
             if not can_post:
                 direct_p_cb.set_visibility(False)
 
+        stl_busy = {"active": False}
+
         def _do_settle():
-            """校验核销金额并执行单据核销及凭证联动生成。"""
+            """校验核销金额并以防连点锁执行单据核销及凭证联动生成。"""
+            if stl_busy["active"]:
+                return
             val = float(amt_inp.value or 0)
             if val <= 0:
                 show_toast("核销金额必须大于 0", "warning")
@@ -881,6 +897,9 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
             if amt_fen > int(bill.get("remaining_amount_fen") or 0):
                 show_toast(f"核销金额不能超过未结余额 {format_amount(rem_yuan)}", "warning")
                 return
+            stl_busy["active"] = True
+            stl_btn.disable()
+            ok = False
             try:
                 user_id = (state.current_user or {}).get("id")
                 res = ArApService.settle_bill(
@@ -902,12 +921,18 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
                 show_toast(msg, "success")
                 dialog.close()
                 refresh_main()
+                ok = True
             except Exception as exc:
                 show_toast(friendly_error(exc, "核销单据"), "error")
+            finally:
+                if not ok:
+                    stl_busy["active"] = False
+                    if not getattr(stl_btn, "is_deleted", False):
+                        stl_btn.enable()
 
         with ui.card_section().classes("row justify-end gap-2"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
-            ui.button("确认核销", color="positive", on_click=_do_settle).props("no-caps")
+            stl_btn = ui.button("确认核销", color="positive", on_click=_do_settle).props("no-caps")
     dialog.open()
 
 
@@ -982,19 +1007,31 @@ def _confirm_void_bill(ledger_id: int, bill: dict):
         with ui.card_section():
             ui.label("确认作废单据").classes("text-lg font-bold")
             ui.label(f"确定要作废单据 {bill.get('bill_no')}（{bill.get('counterparty_name')}）吗？作废后不可恢复。").classes("text-sm mt-2")
+        void_busy = {"active": False}
         def _do_void():
-            """执行作废往来单据并清空仪表盘快照缓存。"""
+            """执行作废往来单据并清空仪表盘快照缓存（内置防连点锁）。"""
+            if void_busy["active"]:
+                return
+            void_busy["active"] = True
+            void_btn.disable()
+            ok = False
             try:
                 ArApService.void_bill(ledger_id, int(bill["id"]))
                 state._dashboard_cache = None
                 show_toast(f"单据 {bill.get('bill_no')} 已作废", "success")
                 dialog.close()
                 refresh_main()
+                ok = True
             except Exception as exc:
                 show_toast(friendly_error(exc, "作废单据"), "error")
+            finally:
+                if not ok:
+                    void_busy["active"] = False
+                    if not getattr(void_btn, "is_deleted", False):
+                        void_btn.enable()
         with ui.card_section().classes("row justify-end gap-2"):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
-            ui.button("确认作废", color="negative", on_click=_do_void).props("no-caps")
+            void_btn = ui.button("确认作废", color="negative", on_click=_do_void).props("no-caps")
     dialog.open()
 
 
@@ -1967,8 +2004,14 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                             rep_inp.on("keydown.enter", _send)
                             ui.button("发送回复", color="primary", icon="send", on_click=_send).props("dense no-caps")
 
+                        att_busy = {"active": False}
+                        snap_gen = getattr(state, "nav_generation", 0)
+
                         async def _upload_staff_att(event):
-                            """异步上传会计侧工单附件并追加到沟通记录。"""
+                            """异步上传会计侧工单附件并追加到沟通记录（含防连点、销毁与账套守卫）。"""
+                            if att_busy["active"]:
+                                return
+                            att_busy["active"] = True
                             try:
                                 fobj = getattr(event, "file", None)
                                 if fobj is not None:
@@ -1977,6 +2020,12 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                                 else:
                                     fname = getattr(event, "name", "attachment.pdf")
                                     raw = event.content.read()
+                                if (
+                                    getattr(dlg, "is_deleted", False)
+                                    or state.selected_ledger_id != ledger_id
+                                    or getattr(state, "nav_generation", 0) != snap_gen
+                                ):
+                                    return
                                 u = state.current_user or {}
                                 PortalService.post_message_with_attachment(
                                     ledger_id=ledger_id,
@@ -1988,14 +2037,19 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                                     file_name=fname,
                                     file_bytes=raw,
                                 )
+                                if getattr(dlg, "is_deleted", False):
+                                    return
                                 show_toast(f"附件「{fname}」已发送给客户", "success")
                                 _render()
                                 refresh_main()
                             except Exception as exc:
-                                show_toast(friendly_error(exc, "上传工单附件"), "error")
+                                if not getattr(dlg, "is_deleted", False):
+                                    show_toast(friendly_error(exc, "上传工单附件"), "error")
+                            finally:
+                                att_busy["active"] = False
 
                         ui.upload(
-                            label="📎 附回单 / 凭证截图 / PDF 给客户（≤10MB）",
+                            label="附回单 / 凭证截图 / PDF 给客户（≤10MB）",
                             auto_upload=True,
                             on_upload=_upload_staff_att,
                         ).props("accept=.jpg,.jpeg,.png,.webp,.pdf,.xlsx,.xls,.csv flat bordered dense").classes("w-full")
@@ -2064,8 +2118,15 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                 if not can_post:
                     vpost.set_visibility(False)
 
+                conv_busy = {"active": False}
+
                 def _do_v():
-                    """将客户上传票据转换为草稿记账凭证。"""
+                    """将客户上传票据转换为草稿记账凭证（内置防连点锁）。"""
+                    if conv_busy["active"]:
+                        return
+                    conv_busy["active"] = True
+                    conv_v_btn.disable()
+                    ok = False
                     try:
                         res = PortalService.convert_document_to_voucher(
                             ledger_id=ledger_id,
@@ -2082,12 +2143,18 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                         show_toast(f"已生成凭证 {res['voucher_no']} 并同步标记客户票据已入账", "success")
                         dlg.close()
                         refresh_main()
+                        ok = True
                     except Exception as exc:
                         show_toast(friendly_error(exc, "客户票据转凭证"), "error")
+                    finally:
+                        if not ok:
+                            conv_busy["active"] = False
+                            if not getattr(conv_v_btn, "is_deleted", False):
+                                conv_v_btn.enable()
 
                 with ui.row().classes("w-full justify-end gap-2 mt-2"):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")
-                    ui.button("生成凭证并入账", color="primary", on_click=_do_v).props("no-caps")
+                    conv_v_btn = ui.button("生成凭证并入账", color="primary", on_click=_do_v).props("no-caps")
 
             with ui.tab_panel("invoice").classes("gap-2.5"):
                 with ui.row().classes("w-full gap-2 flex-wrap"):
@@ -2099,8 +2166,15 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                     itax = ui.number("税额（元）", value=0, min=0, format="%.2f").props("outlined dense").classes("flex-1")
                 iauto = ui.checkbox("转入发票后同步自动生成草稿凭证", value=True).props("dense")
 
+                conv_inv_busy = {"active": False}
+
                 def _do_inv():
-                    """将客户上传票据转换为发票台账记录。"""
+                    """将客户上传票据转换为发票台账记录（内置防连点锁）。"""
+                    if conv_inv_busy["active"]:
+                        return
+                    conv_inv_busy["active"] = True
+                    conv_inv_btn.disable()
+                    ok = False
                     try:
                         res = PortalService.convert_document_to_invoice(
                             ledger_id=ledger_id,
@@ -2118,12 +2192,18 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
                         show_toast("已转入发票台账" + (f"并生成草稿凭证 {vno}" if vno else "") + "，客户票据已自动入账", "success")
                         dlg.close()
                         refresh_main()
+                        ok = True
                     except Exception as exc:
                         show_toast(friendly_error(exc, "客户票据转发票"), "error")
+                    finally:
+                        if not ok:
+                            conv_inv_busy["active"] = False
+                            if not getattr(conv_inv_btn, "is_deleted", False):
+                                conv_inv_btn.enable()
 
                 with ui.row().classes("w-full justify-end gap-2 mt-2"):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")
-                    ui.button("转入发票台账并入账", color="primary", on_click=_do_inv).props("no-caps")
+                    conv_inv_btn = ui.button("转入发票台账并入账", color="primary", on_click=_do_inv).props("no-caps")
     dlg.open()
 
 

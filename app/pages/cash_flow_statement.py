@@ -4,9 +4,9 @@ import tempfile
 from datetime import datetime
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, navigate, refresh_main
+from app.components.ui_helpers import show_toast, navigate, refresh_main, resolve_active_ledger_id
 from app.utils.pdf import build_pdf
-from app.services import LedgerService, ReportService
+from app.services import ReportService
 from app.utils.error_messages import friendly_error
 
 
@@ -343,11 +343,7 @@ def _build_cash_flow_table_rows(cf: dict, method: str = "direct") -> list[dict]:
 
 def render_cash_flow_statement():
     """现金流量表 — 经营活动/投资活动/筹资活动三大类，支持直接法与间接法"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
 
@@ -357,10 +353,14 @@ def render_cash_flow_statement():
                 ui.label("💧 现金流量表").classes("section-title text-base font-bold")
                 ui.separator().props("vertical").classes("report-toolbar-sep")
                 def _on_cf_period():
-                    """切换现金流量表会计期间并刷新报表视图。"""
+                    """切换现金流量表会计期间并同步顶栏与手机端期间选择器。"""
+                    from app.components import ui_helpers as _ui_helpers
                     state.selected_year = int(cf_year_sel.value)
                     state.selected_month = int(cf_month_sel.value)
                     state._dashboard_cache = None
+                    sync_fn = getattr(_ui_helpers, "sync_shell_selectors", None)
+                    if callable(sync_fn):
+                        sync_fn()
                     refresh_main()
 
                 cf_year_sel = ui.select(

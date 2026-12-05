@@ -2,37 +2,65 @@
 from datetime import date as _date
 import html as html_mod
 import json
+import uuid
 
 from nicegui import ui
 
 from app.components.state import state
+from app.components import ui_helpers as _ui_helpers
 from app.components.ui_helpers import show_toast, navigate
 from app.services import AccountService, LedgerService, VoucherService
 from app.pages.journal_form_v2 import (
     _FormValidationError, _generate_voucher_no, _collect_entries,
     _dedupe_templates, _build_voucher_editor_html, _register_acct_opts_js,
+    _create_voucher_idempotent,
 )
 from app.utils.error_messages import friendly_error
+
+
+def _resolve_ledger_id():
+    """安全解析当前用户有权限访问的激活账套 ID，避免非管理员越权回落首账套。"""
+    resolver = getattr(_ui_helpers, "resolve_active_ledger_id", None)
+    if callable(resolver):
+        return resolver()
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    if user and user.get("role") != "admin":
+        user_lid = user.get("ledger_id")
+        state.selected_ledger_id = int(user_lid) if user_lid is not None else None
+        return state.selected_ledger_id
+    if not state.selected_ledger_id:
+        ledgers = LedgerService.get_all()
+        if ledgers:
+            state.selected_ledger_id = ledgers[0]["id"]
+    return state.selected_ledger_id
+
+
+def _go_journal_list_delayed():
+    """通过短延时安全切换至凭证列表子页，避免同步销毁当前点击槽位。"""
+    def _nav():
+        """执行延迟跳转至凭证中心列表页签。"""
+        try:
+            navigate("journal", subtab="list")
+        except TypeError:
+            navigate("journal_list")
+    ui.timer(0.05, _nav, once=True)
 
 
 def render_journal_form(detail=None):
     """凭证表单内联渲染 — 直接占据主内容区，无弹窗"""
     is_edit = detail is not None
 
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-        else:
-            show_toast("请先创建账套", "error")
-            return
+    lid = _resolve_ledger_id()
+    if not lid:
+        show_toast("请先创建或绑定账套", "error")
+        return
 
-    lid = state.selected_ledger_id
+    snap_gen = getattr(state, "nav_generation", 0)
 
     # ── 顶部操作栏（返回 + 标题）──
     with ui.row().classes("w-full items-center justify-between mb-3 vc-top-bar"):
         with ui.row().classes("items-center gap-2"):
-            ui.button(icon="arrow_left", on_click=lambda: navigate("journal_list")) \
+            ui.button(icon="arrow_left", on_click=_go_journal_list_delayed) \
                 .props("flat dense round").classes("text-sm")
             ui.label("编辑凭证" if is_edit else "新增记账凭证") \
                 .classes("text-lg font-bold").style("color:var(--c-text-primary)")
@@ -60,9 +88,15 @@ def render_journal_form(detail=None):
     else:
         _raw_templates = []
 
-    # 初始化分录数据（支持从模板页带入 _pending_template_id 自动预填）
+    # 初始化分录数据（支持从模板页带入 _pending_template_id 或从 AI 副驾驶带入 _pending_ai_voucher_draft 自动预填）
     init_entries = []
     pending_tpl = None
+    pending_ai_draft = None
+    if not is_edit and getattr(state, "_pending_ai_voucher_draft", None):
+        raw_draft = state._pending_ai_voucher_draft
+        state._pending_ai_voucher_draft = None
+        if isinstance(raw_draft, dict):
+            pending_ai_draft = raw_draft
     if not is_edit and getattr(state, "_pending_template_id", None):
         _pending_id = state._pending_template_id
         state._pending_template_id = None
@@ -80,6 +114,25 @@ def render_journal_form(detail=None):
                 "summary": entry.get("summary", ""),
                 "debit": str(entry.get("debit", 0) or ""),
                 "credit": str(entry.get("credit", 0) or ""),
+            })
+    elif pending_ai_draft:
+        for entry in (pending_ai_draft.get("entries") or []):
+            if not isinstance(entry, dict):
+                continue
+            code = str(entry.get("account_code") or entry.get("acct_code") or "").strip()
+            aname = str(entry.get("account_name") or entry.get("acct_name") or "").strip()
+            if code and code not in _acct_map:
+                _acct_map[code] = {"code": code, "name": aname}
+            elif code and not aname:
+                aname = _acct_map[code].get("name", "")
+            dr_val = float(entry.get("debit", 0) or 0)
+            cr_val = float(entry.get("credit", 0) or 0)
+            init_entries.append({
+                "acct_code": code,
+                "acct_name": aname,
+                "summary": str(entry.get("summary") or pending_ai_draft.get("description") or "").strip(),
+                "debit": f"{dr_val:.2f}" if dr_val > 0 else "",
+                "credit": f"{cr_val:.2f}" if cr_val > 0 else "",
             })
     elif pending_tpl:
         for entry in pending_tpl.get("entries", []):
@@ -117,11 +170,15 @@ def render_journal_form(detail=None):
         if (_today.year == state.selected_year and _today.month == state.selected_month)
         else f"{state.selected_year:04d}-{state.selected_month:02d}-01"
     )
-    default_date = detail.get("date", "") if is_edit else _default_new_date
+    _draft_date = str((pending_ai_draft or {}).get("date") or "").strip()
+    default_date = detail.get("date", "") if is_edit else (_draft_date or _default_new_date)
     default_desc = (
         detail.get("description", "")
         if is_edit
-        else ((pending_tpl.get("description") or pending_tpl.get("name") or "") if pending_tpl else "")
+        else (
+            str((pending_ai_draft or {}).get("description") or "").strip()
+            or ((pending_tpl.get("description") or pending_tpl.get("name") or "") if pending_tpl else "")
+        )
     )
     attach_count = detail.get("attach_count", 0) if is_edit else 0
 
@@ -209,9 +266,11 @@ def render_journal_form(detail=None):
         with ui.card_section().classes("vcsection-footer"):
             with ui.row().classes("gap-4 items-center flex-wrap"):
                 ui.button(
-                    "➕ 添加分录行",
+                    "添加分录行",
+                    icon="add",
                     on_click=lambda: ui.run_javascript(
-                        "if(typeof v5addRow==='function') v5addRow('<option value=\"\">— 选择科目 —</option>');"
+                        "if(window.__nivoVcCards && window.__nivoVcCards.addRowOrCard){window.__nivoVcCards.addRowOrCard();}"
+                        "else if(typeof v5addRow==='function'){v5addRow('<option value=\"\">— 选择科目 —</option>');}"
                     ),
                 ).props("flat dense no-caps color=primary").classes("text-xs")
                 maker = state.current_user.get('username', '') if state.current_user else ''
@@ -221,8 +280,9 @@ def render_journal_form(detail=None):
                 ui.label("出纳人：").classes("vc-sign-label")
 
     # ── 底部操作栏（独立区域，始终可见，手机端双大按钮一键保存草稿/直接过账）──
+    submit_lock = {"busy": False, "idem_key": uuid.uuid4().hex}
     with ui.row().classes("w-full items-center justify-between mt-3 vc-bottom-actions"):
-        ui.button("返回列表", icon="arrow_left", on_click=lambda: navigate("journal_list")) \
+        ui.button("返回列表", icon="arrow_left", on_click=_go_journal_list_delayed) \
             .props("flat no-caps").style("font-size:14px")
         with ui.row().classes("gap-3 items-center flex-wrap"):
             ui.button("打印", icon="print", on_click=lambda: ui.run_javascript("window.print();")) \
@@ -230,7 +290,11 @@ def render_journal_form(detail=None):
             if is_edit:
                 edit_save_btn = ui.button("保存修改", icon="save", color="primary", on_click=None).props("unelevated no-caps")
                 async def _on_edit_click():
-                    """异步收集前端分录并提交保存编辑中的记账凭证。"""
+                    """异步收集前端分录并以单飞锁保护提交保存编辑中的记账凭证。"""
+                    if submit_lock["busy"]:
+                        return
+                    submit_lock["busy"] = True
+                    edit_save_btn.disable()
                     edit_save_btn.props("loading")
                     navigated = False
                     try:
@@ -241,6 +305,12 @@ def render_journal_form(detail=None):
                             show_toast("请填写凭证日期", "warning")
                             return
                         entries, total_dr, total_cr = await _collect_entries(_acct_map)
+                        if (
+                            getattr(edit_save_btn, "is_deleted", False)
+                            or state.selected_ledger_id != lid
+                            or getattr(state, "nav_generation", 0) != snap_gen
+                        ):
+                            return
                         VoucherService.update(
                             voucher_no, date_str=date_str, description=desc,
                             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
@@ -253,24 +323,33 @@ def render_journal_form(detail=None):
                         edit_save_btn.props(remove="loading")
                         show_toast(f"✅ 凭证 {voucher_no} 修改成功！", "success")
                         navigated = True
-                        navigate("journal_list")
+                        _go_journal_list_delayed()
                     except _FormValidationError:
                         return
                     except Exception as e:
-                        show_toast(friendly_error(e, "修改凭证"), "error")
+                        if not getattr(edit_save_btn, "is_deleted", False):
+                            show_toast(friendly_error(e, "修改凭证"), "error")
                     finally:
-                        if not navigated and not getattr(edit_save_btn, "is_deleted", False):
-                            try:
-                                edit_save_btn.props(remove="loading")
-                            except Exception:
-                                pass
+                        if not navigated:
+                            submit_lock["busy"] = False
+                            if not getattr(edit_save_btn, "is_deleted", False):
+                                try:
+                                    edit_save_btn.props(remove="loading")
+                                    edit_save_btn.enable()
+                                except Exception:
+                                    pass
                 edit_save_btn.on_click(_on_edit_click)
             else:
                 draft_save_btn = ui.button("保存草稿", icon="save", color="secondary", on_click=None).props("outline no-caps")
                 post_save_btn = ui.button("直接过账", icon="flash_on", color="primary", on_click=None).props("unelevated no-caps")
 
                 async def _submit_new_voucher(target_status: str, active_btn):
-                    """收集前端分录并以指定状态（草稿或直接过账）提交新建记账凭证。"""
+                    """以单飞防连点锁与表单幂等键收集分录并提交新建记账凭证。"""
+                    if submit_lock["busy"]:
+                        return
+                    submit_lock["busy"] = True
+                    draft_save_btn.disable()
+                    post_save_btn.disable()
                     active_btn.props("loading")
                     navigated = False
                     try:
@@ -280,31 +359,44 @@ def render_journal_form(detail=None):
                             show_toast("请填写凭证日期", "warning")
                             return
                         entries, total_dr, total_cr = await _collect_entries(_acct_map)
-                        created = VoucherService.create(
+                        if (
+                            getattr(active_btn, "is_deleted", False)
+                            or state.selected_ledger_id != lid
+                            or getattr(state, "nav_generation", 0) != snap_gen
+                        ):
+                            return
+                        created = _create_voucher_idempotent(
                             lid, date_str, desc,
                             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
                                      for e in entries],
                             status=target_status,
                             user_id=state.current_user.get("id") if state.current_user else None,
+                            idempotency_key=submit_lock["idem_key"],
                         )
                         vn_label = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
                         state._dashboard_cache = None
+                        state.selected_voucher_no = vn_label
                         status_txt = "已保存草稿" if target_status == "draft" else "已直接过账"
                         active_btn.props(remove="loading")
                         show_toast(f"✅ 凭证 {vn_label} {status_txt}！", "success")
                         navigated = True
-                        navigate("journal_list")
+                        _go_journal_list_delayed()
                     except _FormValidationError:
                         return
                     except Exception as e:
-                        show_toast(friendly_error(e, "保存凭证"), "error")
+                        if not getattr(active_btn, "is_deleted", False):
+                            show_toast(friendly_error(e, "保存凭证"), "error")
                     finally:
-                        if not navigated and not getattr(active_btn, "is_deleted", False):
-                            try:
-                                active_btn.props(remove="loading")
-                            except Exception:
-                                pass
+                        if not navigated:
+                            submit_lock["busy"] = False
+                            for b in (draft_save_btn, post_save_btn):
+                                if not getattr(b, "is_deleted", False):
+                                    try:
+                                        b.props(remove="loading")
+                                        b.enable()
+                                    except Exception:
+                                        pass
 
                 draft_save_btn.on_click(lambda: _submit_new_voucher("draft", draft_save_btn))
                 post_save_btn.on_click(lambda: _submit_new_voucher("posted", post_save_btn))

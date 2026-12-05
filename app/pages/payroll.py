@@ -6,8 +6,8 @@ from nicegui import ui
 
 from app.components.state import state
 from app.components.ui_components import EmptyState, SectionHeader
-from app.components.ui_helpers import refresh_main
-from app.services import LedgerService, PayrollService
+from app.components.ui_helpers import refresh_main, resolve_active_ledger_id
+from app.services import PayrollService
 from app.utils.error_messages import friendly_error
 
 
@@ -18,11 +18,7 @@ def _yuan(value):
 
 def render_payroll():
     """渲染薪酬管理主页面，展示员工名册与月度薪资汇总。"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    ledger_id = state.selected_ledger_id
+    ledger_id = resolve_active_ledger_id()
     if not ledger_id:
         return
 

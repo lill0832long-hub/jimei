@@ -1,18 +1,14 @@
 """期末结转"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, refresh_main
+from app.components.ui_helpers import show_toast, format_amount, refresh_main, resolve_active_ledger_id
 from app.services import LedgerService, ReportService, VoucherService
 from app.utils.error_messages import friendly_error
 
 
 def render_close_period():
     """渲染期末结转主页面，展示损益科目汇总与结转/反结转操作。"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         with ui.card().classes("report-card"):
             with ui.column().classes("report-empty"):
@@ -106,52 +102,90 @@ def render_close_period():
 
 
 def show_close_period_confirm():
-    """弹出期末结转二次确认对话框。"""
+    """弹出期末结转二次确认对话框（内置防连点锁）。"""
     d = ui.dialog()
+    busy = {"active": False}
     with d, ui.card().classes("w-96 max-w-[95vw]"):
         with ui.card_section():
-            ui.label("⚠️ 确认期末结转").classes("text-lg font-bold").style("color:var(--c-danger)")
+            ui.label("确认期末结转").classes("text-lg font-bold").style("color:var(--c-danger)")
             ui.label(f"即将结转 {state.selected_year}年{state.selected_month}月 的损益").classes("mt-2")
             ui.label("此操作不可撤销").style("color:var(--c-text-secondary)")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("确认结转", color="red", on_click=lambda: do_close_period(d))
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                confirm_btn = ui.button("确认结转", color="red").props("no-caps")
+
+                def _on_confirm():
+                    """执行带单飞防连点保护的期末结转提交。"""
+                    if busy["active"]:
+                        return
+                    busy["active"] = True
+                    confirm_btn.disable()
+                    ok = False
+                    try:
+                        ok = do_close_period(d)
+                    finally:
+                        if not ok:
+                            busy["active"] = False
+                            if not getattr(confirm_btn, "is_deleted", False):
+                                confirm_btn.enable()
+
+                confirm_btn.on_click(_on_confirm)
     d.open()
 
 
 def show_reverse_close_confirm():
-    """弹出反结转操作二次确认对话框。"""
+    """弹出反结转操作二次确认对话框（内置防连点锁）。"""
     d = ui.dialog()
+    busy = {"active": False}
     with d, ui.card().classes("w-96 max-w-[95vw]"):
         with ui.card_section():
-            ui.label("⚠️ 反结转操作").classes("text-lg font-bold").style("color:var(--c-warning)")
+            ui.label("反结转操作").classes("text-lg font-bold").style("color:var(--c-warning)")
         with ui.card_section():
             ui.label("反结转将删除结转凭证，恢复损益类科目余额。").classes("text-sm").style("color:var(--c-text-secondary)")
             ui.label("此操作需谨慎，请确认后续期间尚未结账。").classes("text-sm").style("color:var(--c-danger)")
         with ui.card_section().classes("flex justify-end gap-2"):
-            ui.button("取消", on_click=d.close).props("flat")
-            ui.button("确认反结转", color="orange", on_click=lambda: _do_reverse_close(d)).props("dense")
+            ui.button("取消", on_click=d.close).props("flat no-caps")
+            confirm_btn = ui.button("确认反结转", color="orange").props("dense no-caps")
+
+            def _on_confirm():
+                """执行带单飞防连点保护的反结转提交。"""
+                if busy["active"]:
+                    return
+                busy["active"] = True
+                confirm_btn.disable()
+                ok = False
+                try:
+                    ok = _do_reverse_close(d)
+                finally:
+                    if not ok:
+                        busy["active"] = False
+                        if not getattr(confirm_btn, "is_deleted", False):
+                            confirm_btn.enable()
+
+            confirm_btn.on_click(_on_confirm)
     d.open()
 
 
 def _do_reverse_close(dialog):
-    """执行当前期间反结转并刷新页面状态。"""
+    """执行当前期间反结转并刷新页面状态，返回是否成功。"""
     try:
         res = LedgerService.reverse_close_period(state.selected_ledger_id, state.selected_year, state.selected_month)
         if isinstance(res, dict) and not res.get("success", True):
             show_toast(res.get("message", "反结转失败"), "error")
-            return
+            return False
         show_toast("反结转成功", "success")
         dialog.close()
         state._dashboard_cache = None
         refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "执行反结转"), "error")
+        return False
 
 
 def do_close_period(d):
-    """校验当前期间损益余额并执行期末结转生成结转凭证。"""
+    """校验当前期间损益余额并执行期末结转生成结转凭证，返回是否成功。"""
     lid = state.selected_ledger_id
     try:
         balances = ReportService.get_account_balances(lid, state.selected_year, state.selected_month)
@@ -161,10 +195,10 @@ def do_close_period(d):
             diff = abs(total_debit - total_credit)
             if diff >= 0.01:
                 show_toast(f"借贷不平衡，差额 {format_amount(diff)}，请先修正凭证", "error")
-                return
+                return False
     except Exception as e:
         show_toast(friendly_error(e, "校验期末余额"), "error")
-        return
+        return False
 
     try:
         vn = LedgerService.close_period(lid, state.selected_year, state.selected_month)
@@ -175,5 +209,7 @@ def do_close_period(d):
             show_toast("ℹ️ 本期无损益需要结转", "info")
         d.close()
         refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "执行期末结转"), "error")
+        return False

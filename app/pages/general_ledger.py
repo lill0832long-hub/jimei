@@ -2,8 +2,8 @@
 import os
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import refresh_main, drill_down_to_voucher, render_kpi_cards, show_toast
-from app.services import LedgerService, AccountService
+from app.components.ui_helpers import refresh_main, drill_down_to_voucher, render_kpi_cards, show_toast, resolve_active_ledger_id
+from app.services import AccountService
 from app.services.print_service import export_a4_ledger_pdf
 from app.utils.error_messages import friendly_error
 
@@ -26,11 +26,7 @@ def _download_general_ledger_a4(ledger_id: int, year: int, month: int, account_c
 
 def render_general_ledger():
     """总分类账 — 期间筛选+科目筛选+全部科目明细列表"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
 
@@ -66,7 +62,14 @@ def render_general_ledger():
                     options=acct_opts, value=saved_acct, label="科目",
                     on_change=lambda e: _on_gl_acct_change(e.value),
                 ).props("outlined dense").classes("w-64 max-w-full")
-                ui.button("🔍 查询", color="primary", on_click=lambda: (setattr(state, "_gl_selected_code", gl_acct_sel.value or ""), refresh_main())).props("dense no-caps").classes("text-xs")
+                ui.button("查询", icon="search", color="primary", on_click=lambda: (setattr(state, "_gl_selected_code", gl_acct_sel.value or ""), refresh_main())).props("dense no-caps").classes("text-xs")
+                if saved_acct:
+                    ui.button(
+                        "清除筛选",
+                        icon="clear_all",
+                        color="grey-7",
+                        on_click=lambda: (setattr(state, "_gl_selected_code", ""), refresh_main()),
+                    ).props("flat dense no-caps").classes("text-xs")
                 ui.button(
                     "A4 账簿装订打印",
                     icon="print",

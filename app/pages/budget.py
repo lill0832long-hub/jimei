@@ -2,18 +2,14 @@
 from nicegui import ui
 from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
-from app.services import BudgetService, AccountService, LedgerService
+from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
+from app.services import BudgetService, AccountService
 from app.utils.error_messages import friendly_error
 
 
 def render_budget():
     """预算管理主页面"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
 

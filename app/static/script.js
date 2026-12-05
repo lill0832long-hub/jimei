@@ -17,6 +17,51 @@
 (function() {
     var REDUCED_MOTION = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+    // 屏蔽 WebKit 横竖屏旋转与弹窗布局抖动时触发的无害 ResizeObserver loop 浏览器噪音
+    if (!window.__nivoResizeObserverGuard) {
+        window.__nivoResizeObserverGuard = true;
+        window.addEventListener('error', function(e) {
+            if (e && typeof e.message === 'string' && e.message.indexOf('ResizeObserver loop') !== -1) {
+                if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+                e.preventDefault();
+            }
+        });
+    }
+
+    // 非侧边栏直属页面与合并别名到主菜单 data-page 的映射表（保证高亮与分组展开 100% 同步）
+    var _SIDEBAR_PAGE_ALIAS = {
+        voucher_detail: 'journal',
+        journal_list: 'journal',
+        journal_form: 'journal',
+        voucher_template: 'journal',
+        scheduled_vouchers: 'journal',
+        tax: 'invoices',
+        account_ledger: 'general_ledger',
+        accounts: 'general_ledger',
+        balance_sheet: 'reports_center',
+        income_statement: 'reports_center',
+        cash_flow: 'reports_center',
+        cash_flow_statement: 'reports_center',
+        trial_balance: 'reports_center',
+        compare: 'charts',
+        bank_reconciliation: 'cashier',
+        'import': 'import_export',
+        'export': 'import_export',
+        audit_log: 'settings',
+        about: 'settings',
+        setup_wizard: 'settings',
+        ar_ap: 'counterparties',
+        aging: 'counterparties',
+        statement: 'counterparties',
+        portal_collab: 'counterparties'
+    };
+
+    // 将任意页面标识归一化为侧边栏与底部导航对应的主菜单标识
+    function _resolveSidebarPage(pageKey) {
+        if (!pageKey) return '';
+        return _SIDEBAR_PAGE_ALIAS[pageKey] || pageKey;
+    }
+
     // ── Sidebar v3 常量与持久化键 ──
     var LS_COLLAPSED  = 'nivo_sidebar_collapsed';
     var LS_WIDTH      = 'nivo_sidebar_width';
@@ -60,12 +105,37 @@
         return el && typeof el.closest === 'function' ? el.closest(selector) : null;
     }
 
-    // 判断当前焦点是否位于可编辑表单控件内（用于区分 iOS 软键盘弹出与真实窗口缩放）
+    // 判断当前焦点是否位于在树的可编辑表单控件内（避免 SPA 销毁节点后误判软键盘仍打开）
     function _isTextInputFocused() {
         var el = document.activeElement;
-        if (!el || !el.tagName) return false;
+        if (!el || !el.tagName || (document.body && !document.body.contains(el))) return false;
         var tag = el.tagName.toUpperCase();
         return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+    }
+
+    // 判断当前页面是否存在已打开的 Quasar 模态弹窗，防止抽屉关闭或 ESC 穿透破坏弹窗锁
+    function _hasOpenDialog() {
+        var dlgs = document.querySelectorAll('.q-dialog .q-dialog__inner');
+        for (var i = 0; i < dlgs.length; i++) {
+            if (dlgs[i] && dlgs[i].offsetParent !== null) return true;
+        }
+        return false;
+    }
+
+    // 将主内容滚动区与窗口滚动条双阶段归零，彻底根治从长页切页后停留在空白底部的假白屏
+    function _resetScrollTop() {
+        // 执行单次主内容区与文档根滚动归零
+        function doReset() {
+            var mainArea = document.querySelector('.main-content-area');
+            if (mainArea) mainArea.scrollTop = 0;
+            if (document.documentElement) document.documentElement.scrollTop = 0;
+            if (document.body) document.body.scrollTop = 0;
+            try { window.scrollTo(0, 0); } catch (e) {}
+        }
+        doReset();
+        if (window.requestAnimationFrame) {
+            window.requestAnimationFrame(doReset);
+        }
     }
 
     // 移动端表单/卡片金额输入框聚焦时平滑滚入可视居中区，防止软键盘遮挡
@@ -163,10 +233,11 @@
     // 同步手机端底部快捷导航栏的选中高亮态与无障碍当前页标记
     function _syncBottomNavActive(pageKey) {
         if (!pageKey) return;
+        var canonical = _resolveSidebarPage(pageKey);
         var items = document.querySelectorAll('#bottomNav .bottom-nav-item, .bottom-nav .bottom-nav-item');
         for (var i = 0; i < items.length; i++) {
             var item = items[i];
-            var isMatch = item.getAttribute('data-page') === pageKey;
+            var isMatch = item.getAttribute('data-page') === canonical;
             item.classList.toggle('active', isMatch);
             if (isMatch) {
                 item.setAttribute('aria-current', 'page');
@@ -1105,26 +1176,38 @@
         init: function(force) {
             return _initSidebar(Boolean(force));
         },
-        // 同步侧边栏、底栏与顶部标签页的当前激活页面状态
+        // 同步侧边栏、底栏与顶部标签页的当前激活页面状态，并清理切页遗留浮层/光斑与软键盘残留类
         setActiveItem: function(pageKey) {
             if (!pageKey) return;
+            var canonical = _resolveSidebarPage(pageKey);
+            _hideFlyout(true);
+            if (_activeTiltCard) {
+                _resetKpiCard(_activeTiltCard);
+                _activeTiltCard = null;
+            }
+            // 若聚焦输入框已被 SPA 清空移除，立即解除软键盘隐藏底栏状态
+            if (!_isTextInputFocused() && document.body) {
+                document.body.classList.remove('ios-keyboard-open');
+            }
+            _syncVisualViewport();
+
             var sidebar = _getSidebar();
             document.querySelectorAll('.sidebar-menu-item').forEach(function(el) {
                 el.classList.remove('sidebar-menu-active');
             });
-            var activeEl = sidebar ? sidebar.querySelector('.sidebar-menu-item[data-page="' + pageKey + '"]') : null;
+            var activeEl = sidebar ? sidebar.querySelector('.sidebar-menu-item[data-page="' + canonical + '"]') : null;
             if (activeEl) {
                 activeEl.classList.add('sidebar-menu-active');
                 // 展开态下若目标页面所属分组正收起，自动平滑展开该手风琴分组
                 var ownerBlock = activeEl.closest('.sidebar-group-block');
                 if (sidebar && ownerBlock && !sidebar.classList.contains('sidebar-collapsed') && !ownerBlock.classList.contains('is-expanded')) {
                     _setOpenGroup(ownerBlock.getAttribute('data-group'), true, true);
-                    _syncBottomNavActive(pageKey);
+                    _syncBottomNavActive(canonical);
                     _scrollActiveTabIntoView();
                     return;
                 }
             }
-            _syncBottomNavActive(pageKey);
+            _syncBottomNavActive(canonical);
             _syncSidebarCapsule(true);
             _scrollActiveTabIntoView();
         },
@@ -1146,6 +1229,7 @@
         // 移动端/竖屏平板打开侧边抽屉并锁定背景滚动
         openDrawer: function() {
             if (!_isDrawerMode()) return;
+            _bindDrawerOverlay();
             var overlay = _getOverlay();
             var drawer = _getDrawer();
             if (!drawer) return;
@@ -1181,11 +1265,9 @@
             }
             var ham = document.querySelector('.hamburger-btn');
             if (ham) ham.setAttribute('aria-expanded', 'true');
-            if (!_isDrawerMode()) {
-                setTimeout(function() { _syncSidebarCapsule(false); }, 60);
-            }
+            _syncVisualViewport();
         },
-        // 关闭侧边抽屉并支持基于导航序号过滤迟到的旧路由回包
+        // 关闭侧边抽屉并仅在抽屉曾打开且无活动模态弹窗时恢复背景滚动（防止旋转破坏 .q-dialog 锁）
         closeDrawer: function(opts) {
             if (opts && opts.fromNav) {
                 _inflightClientNavSeq = 0;
@@ -1199,6 +1281,10 @@
             _pendingNavSeqBeforeDrawer = 0;
             var overlay = _getOverlay();
             var drawer = _getDrawer();
+            var wasOpen = Boolean(
+                (drawer && (drawer.classList.contains('open') || drawer.classList.contains('is-drawer-open'))) ||
+                (document.body && document.body.classList.contains('drawer-open'))
+            );
             if (overlay) {
                 overlay.classList.remove('active');
                 overlay.setAttribute('aria-hidden', 'true');
@@ -1206,15 +1292,20 @@
             if (drawer) {
                 drawer.classList.remove('open', 'is-drawer-open');
             }
-            if (document.documentElement && document.documentElement.style) {
-                document.documentElement.style.overflow = '';
-            }
             if (document.body) {
                 document.body.classList.remove('drawer-open');
-                document.body.style.overflow = '';
+            }
+            if (wasOpen && !_hasOpenDialog()) {
+                if (document.documentElement && document.documentElement.style) {
+                    document.documentElement.style.overflow = '';
+                }
+                if (document.body) {
+                    document.body.style.overflow = '';
+                }
             }
             var ham = document.querySelector('.hamburger-btn');
             if (ham) ham.setAttribute('aria-expanded', 'false');
+            _syncVisualViewport();
         },
         // 切换移动端侧边抽屉的开/关状态
         toggleDrawer: function() {
@@ -1262,19 +1353,104 @@
         isDrawerMode: _isDrawerMode,
         resizeAllCharts: _resizeAllCharts,
         scheduleChartResize: _scheduleChartResize,
-        syncLayout: _syncResponsiveLayout
+        syncLayout: _syncResponsiveLayout,
+        resetScroll: _resetScrollTop
+    };
+
+    // ── SPA 浏览器历史与地址栏路由器（支持 Back/Forward、Android 物理返回键与 F5 精确保页） ──
+    // 解析当前浏览器地址栏中的 page 与 subtab 查询参数（纯 ES5，兼容旧内核）
+    function _parseLocationRoute() {
+        var search = (window.location && window.location.search) ? window.location.search.replace(/^\?/, '') : '';
+        var result = { page: 'dashboard', subtab: '' };
+        if (!search) return result;
+        var pairs = search.split('&');
+        for (var i = 0; i < pairs.length; i++) {
+            var kv = pairs[i].split('=');
+            var k = '';
+            try { k = decodeURIComponent(kv[0] || ''); } catch (e1) { k = kv[0] || ''; }
+            var v = '';
+            try { v = decodeURIComponent((kv[1] || '').replace(/\+/g, ' ')); } catch (e2) { v = kv[1] || ''; }
+            if (k === 'page' && v) result.page = v;
+            if (k === 'subtab' && v) result.subtab = v;
+        }
+        return result;
+    }
+
+    // 按页面标识与可选子标签拼装规范化 SPA 地址栏路径
+    function _buildRouteUrl(page, subtab) {
+        var p = String(page || 'dashboard');
+        var st = String(subtab || '');
+        if (p === 'dashboard' && !st) return '/';
+        var url = '/?page=' + encodeURIComponent(p);
+        if (st) url += '&subtab=' + encodeURIComponent(st);
+        return url;
+    }
+
+    // 将当前 SPA 路由状态同步写入浏览器 History 栈并自动去重
+    function _syncRouterUrl(page, subtab, replace) {
+        if (!window.history || typeof window.history.pushState !== 'function') return;
+        var p = String(page || 'dashboard');
+        var st = String(subtab || '');
+        var targetUrl = _buildRouteUrl(p, st);
+        var curUrl = (window.location.pathname || '/') + (window.location.search || '');
+        var stateObj = { page: p, subtab: st };
+        try {
+            if (replace) {
+                window.history.replaceState(stateObj, '', targetUrl);
+            } else if (targetUrl !== curUrl) {
+                window.history.pushState(stateObj, '', targetUrl);
+            } else {
+                window.history.replaceState(stateObj, '', targetUrl);
+            }
+        } catch (e) {}
+    }
+
+    // 对外挂载 SPA 地址栏与浏览器历史同步控制器
+    window.nivoRouter = {
+        // 同步页面与子标签至浏览器地址栏及 History 历史记录
+        syncUrl: function(page, subtab, replace) {
+            _syncRouterUrl(page, subtab, Boolean(replace));
+        },
+        // 解析当前地址栏携带的页面与子标签路由参数
+        parseLocation: _parseLocationRoute
     };
 
     // ── 凭证录入表格全局交互引擎（置于全局 script.js，杜绝 SPA 切页后 v5collectEntries 未定义） ──
-    // 查找当前页面或弹窗中可见的凭证录入表格节点
+    // 判断 DOM 容器当前是否处于可视渲染态（兼容手机端隐藏表体但父卡片容器可见的场景）
+    function _isElVisible(el) {
+        if (!el) return false;
+        if (el.offsetParent !== null) return true;
+        try {
+            var rects = el.getClientRects();
+            return Boolean(rects && rects.length > 0);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // 查找当前页面或弹窗中可见的凭证录入表格节点（优先按可见 .vc-editor-root 定位，杜绝手机端错写隐藏保活录入页）
     function _getActiveVcTable() {
+        var dlgRoots = document.querySelectorAll('.q-dialog .vc-editor-root');
+        for (var d = dlgRoots.length - 1; d >= 0; d--) {
+            if (_isElVisible(dlgRoots[d])) {
+                var dlgT = dlgRoots[d].querySelector('#vcTable');
+                if (dlgT) return dlgT;
+            }
+        }
+        var roots = document.querySelectorAll('.vc-editor-root');
+        for (var r = roots.length - 1; r >= 0; r--) {
+            if (_isElVisible(roots[r])) {
+                var rootT = roots[r].querySelector('#vcTable');
+                if (rootT) return rootT;
+            }
+        }
         var dlgTable = document.querySelector('.q-dialog #vcTable');
         if (dlgTable && dlgTable.offsetParent !== null) return dlgTable;
         var tables = document.querySelectorAll('#vcTable');
         for (var i = tables.length - 1; i >= 0; i--) {
             if (tables[i].offsetParent !== null) return tables[i];
         }
-        return tables[0] || null;
+        return tables.length ? tables[tables.length - 1] : null;
     }
 
     // 转义 HTML 属性特殊字符，防止凭证摘要注入破坏表格模板
@@ -1416,6 +1592,10 @@
         _tiltRaf = null;
         if (!_pendingEvt || !_activeTiltCard) return;
         var card = _activeTiltCard;
+        if (document.body && !document.body.contains(card)) {
+            _activeTiltCard = null;
+            return;
+        }
         var rect = card.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
 
@@ -1502,11 +1682,17 @@
         }
         if (e.key === 'Escape') {
             _hideFlyout(true);
-            window.sidebarCtrl.closeDrawer();
+            var drawerEl = _getDrawer();
+            var drawerIsOpen = Boolean(drawerEl && (drawerEl.classList.contains('open') || drawerEl.classList.contains('is-drawer-open')));
+            // 若顶层存在活动模态弹窗且抽屉未打开，交由 Quasar 弹窗自身处理 ESC 避免穿透干扰
+            if (drawerIsOpen || !_hasOpenDialog()) {
+                window.sidebarCtrl.closeDrawer();
+            }
             var active = document.activeElement;
             if (active && active.closest && active.closest('.header-search-input')) {
                 active.blur();
             }
+            _syncVisualViewport();
         }
     });
 
@@ -1549,10 +1735,25 @@
         }
         bootSidebar();
 
-        // 幂等绑定窗口加载、屏幕旋转、尺寸变化与软键盘视口监听（防止 SPA 重复注册）
+        // 初始化首条 History 状态快照，保证回退至首页时 popstate 仍携带结构化路由对象
+        var _initRoute = _parseLocationRoute();
+        _syncRouterUrl(_initRoute.page, _initRoute.subtab, true);
+
+        // 幂等绑定窗口加载、历史回放、屏幕旋转、尺寸变化与软键盘视口监听（防止 SPA 重复注册）
         if (!window.__nivoViewportEventsBound) {
             window.__nivoViewportEventsBound = true;
             _lastViewportWidth = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+            window.addEventListener('popstate', function(e) {
+                var st = (e && e.state && e.state.page) ? e.state : _parseLocationRoute();
+                var targetPage = String(st.page || 'dashboard');
+                var targetSubtab = String(st.subtab || '');
+                _hideFlyout(true);
+                window.sidebarCtrl.closeDrawer({ fromNav: true });
+                _syncVisualViewport();
+                if (typeof window.emitEvent === 'function') {
+                    window.emitEvent('nivo-popstate', { page: targetPage, subtab: targetSubtab });
+                }
+            });
             window.addEventListener('load', function() {
                 _bindDrawerOverlay();
                 _initSidebar(false);

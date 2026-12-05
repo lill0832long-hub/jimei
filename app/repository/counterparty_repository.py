@@ -69,7 +69,13 @@ async def _create_linked_voucher(
     entries: list[dict],
     status: str = "draft",
 ) -> Voucher:
-    """在当前事务中原子创建凭证、分录与辅助核算关联。"""
+    """在当前事务中原子校验已结账期间硬锁并创建凭证、分录与辅助核算关联。"""
+    from app.repository.voucher_repository import _is_period_closed_in_session
+
+    closed, period_str = await _is_period_closed_in_session(session, ledger_id, voucher_date)
+    if closed:
+        raise PermissionError(f"会计期间 {period_str} 已结账，禁止由往来单据生成凭证，请先执行反结账")
+
     total_dr = round(sum(float(e.get("debit", 0) or 0) for e in entries), 2)
     total_cr = round(sum(float(e.get("credit", 0) or 0) for e in entries), 2)
     if total_dr <= 0 or abs(total_dr - total_cr) > 0.01:
@@ -853,8 +859,8 @@ class ArApRepository(BaseRepository):
             }
 
     async def void_bill(self, ledger_id: int, bill_id: int) -> dict:
-        """在校验未发生核销后将单据标记为作废状态。"""
-        async with get_db() as session:
+        """在串行写事务内校验未发生核销后将单据标记为作废状态。"""
+        async with get_write_db() as session:
             bill = (
                 await session.execute(
                     select(ArApBill).where(and_(ArApBill.ledger_id == ledger_id, ArApBill.id == bill_id))

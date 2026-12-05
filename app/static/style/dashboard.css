@@ -871,14 +871,15 @@
     max-width: 100%;
     box-sizing: border-box;
 }
-.ai-tools-jump-btn {
+.ai-tools-jump-btn,
+.ai-back-to-chat-bar {
     display: none;
 }
 @media (max-height: 740px) {
     .chat-messages.ai-chat-messages {
         min-height: 130px;
-        max-height: calc(100vh - 300px);
-        max-height: calc(100dvh - 300px);
+        max-height: calc(100vh - 348px);
+        max-height: calc(100dvh - 348px);
     }
 }
 .ai-msg-bubble-user {
@@ -961,16 +962,19 @@
 @media (max-width: 900px) {
     .ai-split-layout {
         flex-direction: column;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
     }
     .ai-chat-col,
     .ai-tools-col {
         width: 100%;
-        flex: 0 0 100%;
+        flex: 0 0 auto;
         max-width: 100%;
     }
     .ai-tools-jump-btn {
         display: inline-flex;
+    }
+    .ai-back-to-chat-bar {
+        display: flex;
     }
 }
 

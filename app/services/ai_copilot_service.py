@@ -14,10 +14,12 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import logging
 import os
 import re
+import threading
 import time
 from typing import Any, Optional
 
@@ -1338,14 +1340,28 @@ class AiCopilotService:
             f"可直接在下方互动卡片点击 **「保存为草稿凭证」** 一键入账。"
         )
 
+    _CARD_SAVE_LOCK = threading.Lock()
+    _CARD_SAVE_CACHE: dict[tuple, tuple[float, dict]] = {}
+    _CARD_SAVE_TTL_SECONDS = 5.0
+
+    @staticmethod
+    def _card_save_scope() -> str:
+        """获取当前活动数据库引擎标识，隔离测试库与生产库的防连点缓存。"""
+        try:
+            from app.models import base as _models_base
+            return f"{id(_models_base.engine)}:{_models_base.engine.url}"
+        except Exception:
+            return "default"
+
     @staticmethod
     def save_draft_voucher_from_card(
         ledger_id: int,
         card: dict,
         *,
         user_id: Optional[int] = None,
+        idempotency_key: Optional[str] = None,
     ) -> dict:
-        """将互动 `voucher_draft` 卡片安全保存为账套 `draft` 草稿凭证（强制借贷平衡与已结账锁校验）。"""
+        """将互动 `voucher_draft` 卡片安全保存为账套 `draft` 草稿凭证（强制借贷平衡、结账锁校验与 5 秒防连点去重）。"""
         lid = int(ledger_id)
         entries = list(card.get("entries") or [])
         if len(entries) < 2:
@@ -1357,25 +1373,53 @@ class AiCopilotService:
         v_date = str(card.get("date") or datetime.date.today().isoformat()).strip()
         v_desc = str(card.get("description") or card.get("title") or "AI 助手生成凭证草稿").strip()[:120]
 
-        voucher = VoucherService.create(
-            lid,
-            v_date,
-            v_desc,
-            entries,
-            status="draft",
-            user_id=user_id,
-        )
-        invalidate_ledger_cache(lid)
-        invalidate_learned_memory(lid)
-        return {
-            "voucher_id": getattr(voucher, "id", None),
-            "voucher_no": getattr(voucher, "voucher_no", str(voucher)),
-            "status": getattr(voucher, "status", "draft"),
-            "date": v_date,
-            "description": v_desc,
-            "total_debit": total_dr,
-            "total_credit": total_cr,
-        }
+        norm_entries = [
+            (
+                str(e.get("account_code") or "").strip(),
+                round(float(e.get("debit") or 0), 2),
+                round(float(e.get("credit") or 0), 2),
+                str(e.get("summary") or "").strip(),
+            )
+            for e in entries
+        ]
+        fp_src = json.dumps([v_date, v_desc, norm_entries], ensure_ascii=False)
+        fp_hash = str(idempotency_key or "").strip() or hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:24]
+        dedup_key = (AiCopilotService._card_save_scope(), lid, fp_hash)
+
+        with AiCopilotService._CARD_SAVE_LOCK:
+            now = time.monotonic()
+            expired = [k for k, (exp, _) in AiCopilotService._CARD_SAVE_CACHE.items() if exp <= now]
+            for k in expired:
+                AiCopilotService._CARD_SAVE_CACHE.pop(k, None)
+            cached = AiCopilotService._CARD_SAVE_CACHE.get(dedup_key)
+            if cached is not None and cached[0] > now:
+                return {**cached[1], "deduplicated": True}
+
+            voucher = VoucherService.create(
+                lid,
+                v_date,
+                v_desc,
+                entries,
+                status="draft",
+                user_id=user_id,
+            )
+            invalidate_ledger_cache(lid)
+            invalidate_learned_memory(lid)
+            res = {
+                "voucher_id": getattr(voucher, "id", None),
+                "voucher_no": getattr(voucher, "voucher_no", str(voucher)),
+                "status": getattr(voucher, "status", "draft"),
+                "date": v_date,
+                "description": v_desc,
+                "total_debit": total_dr,
+                "total_credit": total_cr,
+                "deduplicated": False,
+            }
+            AiCopilotService._CARD_SAVE_CACHE[dedup_key] = (
+                time.monotonic() + AiCopilotService._CARD_SAVE_TTL_SECONDS,
+                res,
+            )
+            return res
 
 
 copilot_service = AiCopilotService()

@@ -1,6 +1,7 @@
 """报表中心 — 统一财务三大报表 + 试算平衡（Excel 风格多标签页）"""
 from nicegui import ui
 from app.components.state import state
+from app.components import ui_helpers as _ui_helpers
 from app.components.ui_helpers import refresh_main, ensure_user_ledger_id
 
 
@@ -43,10 +44,13 @@ def render_reports_center():
             ui.label("财务报表中心").classes("text-h6 text-weight-bold")
         with ui.row().classes("items-center gap-2 flex-wrap"):
             def _on_period_change():
-                """切换报表中心公共会计期间并刷新当前报表页签。"""
+                """切换报表中心公共会计期间并同步顶栏与手机端期间选择器。"""
                 state.selected_year = int(year_sel.value)
                 state.selected_month = int(month_sel.value)
                 state._dashboard_cache = None
+                sync_fn = getattr(_ui_helpers, "sync_shell_selectors", None)
+                if callable(sync_fn):
+                    sync_fn()
                 refresh_main()
 
             year_sel = ui.select(
@@ -71,13 +75,20 @@ def render_reports_center():
         for key, label, icon, _ in _REPORT_TABS:
             ui.tab(key, label=label, icon=icon).props("no-caps")
 
+    def _on_report_tab_switch(key: str):
+        """记录报表中心当前激活子页签并同步浏览器地址栏 subtab 参数。"""
+        state._hub_tabs["reports_center"] = key
+        sync_sub = getattr(_ui_helpers, "sync_url_subtab", None)
+        if callable(sync_sub):
+            sync_sub("reports_center", key, replace=True)
+
     bind_lazy_tab_panels(
         tabs,
         active_tab,
         {key: (lambda k=key: _render_report_content(k)) for key, _, _, _ in _REPORT_TABS},
         panels_classes="w-full reports-tab-panels",
         panel_classes="reports-tab-panel",
-        on_switch=lambda key: state._hub_tabs.__setitem__("reports_center", key),
+        on_switch=_on_report_tab_switch,
     )
 
 

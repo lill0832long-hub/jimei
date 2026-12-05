@@ -2,12 +2,13 @@
 import logging
 import math
 import re
+import threading
+import time
 from datetime import datetime
 from app.services._utils import run_async, to_dict
 from app.services._cache import (
     begin_cache_read,
     get_ledger_cached,
-    invalidate_all_cache,
     invalidate_ledger_cache,
     run_async_write,
     set_ledger_cached,
@@ -20,6 +21,45 @@ from app.repository.voucher_repository import (
 
 logger = logging.getLogger(__name__)
 _MAX_VOUCHER_AMOUNT = 1e12  # 单笔金额上限 1 万亿
+_IDEMPOTENCY_TTL_SECONDS = 30.0
+_SCHEDULED_DEDUP_TTL_SECONDS = 10.0
+
+_IDEM_META_LOCK = threading.Lock()
+_IDEM_KEY_LOCKS: dict[tuple, threading.Lock] = {}
+_IDEM_RESULTS: dict[tuple, tuple[float, object]] = {}
+_SCHEDULED_RUN_LOCK = threading.Lock()
+_SCHEDULED_LAST_RUN: dict[tuple, tuple[float, str]] = {}
+
+
+def _current_db_scope_key() -> str:
+    """获取当前活动数据库引擎连接标识，防止隔离测试库与生产库共享幂等缓存键。"""
+    try:
+        from app.models import base as _models_base
+        return f"{id(_models_base.engine)}:{_models_base.engine.url}"
+    except Exception:
+        return "default"
+
+
+def _prune_idem_cache_locked(now: float) -> None:
+    """在持有元数据锁的前提下清理过期的凭证创建幂等缓存条目。"""
+    expired = [k for k, (exp, _) in _IDEM_RESULTS.items() if exp <= now]
+    for k in expired:
+        _IDEM_RESULTS.pop(k, None)
+        _IDEM_KEY_LOCKS.pop(k, None)
+    if len(_IDEM_RESULTS) > 512:
+        _IDEM_RESULTS.clear()
+        _IDEM_KEY_LOCKS.clear()
+
+
+def _get_idem_lock(cache_key: tuple) -> threading.Lock:
+    """按幂等复合键获取或创建对应的单飞互斥锁。"""
+    with _IDEM_META_LOCK:
+        _prune_idem_cache_locked(time.monotonic())
+        lock = _IDEM_KEY_LOCKS.get(cache_key)
+        if lock is None:
+            lock = threading.Lock()
+            _IDEM_KEY_LOCKS[cache_key] = lock
+        return lock
 
 
 _voucher_repo = VoucherRepository()
@@ -113,10 +153,43 @@ class VoucherService:
             )
 
     @staticmethod
-    def create(ledger_id, date_str, description, entries, status="posted", voucher_no=None, user_id=None, operator_name=None):
-        """创建凭证 — 自动校验日期、已结账期间防篡改硬锁、分录方向、有限正额与借贷平衡，并在落库后精准失效该账套缓存。"""
+    def create(
+        ledger_id,
+        date_str,
+        description,
+        entries,
+        status="posted",
+        voucher_no=None,
+        user_id=None,
+        operator_name=None,
+        idempotency_key=None,
+    ):
+        """创建凭证 — 校验日期、结账期间硬锁、分录方向与借贷平衡，支持可选 `idempotency_key` 单飞防连点去重并失效账套缓存。"""
         clean_date = VoucherService._validate_date(date_str)
         VoucherService._validate_entries(entries)
+
+        idem = str(idempotency_key or "").strip()
+        if idem:
+            cache_key = (_current_db_scope_key(), int(ledger_id), idem)
+            key_lock = _get_idem_lock(cache_key)
+            with key_lock:
+                now = time.monotonic()
+                with _IDEM_META_LOCK:
+                    cached = _IDEM_RESULTS.get(cache_key)
+                if cached is not None and cached[0] > now:
+                    logger.info(f"Idempotent voucher create replay hit: ledger={ledger_id}, key={idem}")
+                    return cached[1]
+                logger.info(f"Creating voucher for ledger={ledger_id}, date={clean_date}, entries={len(entries)}")
+                created = run_async_write(
+                    _voucher_repo.create_with_entries(
+                        ledger_id=ledger_id, date=clean_date, description=description,
+                        entries=entries, status=status, voucher_no=voucher_no,
+                    ),
+                    ledger_id=ledger_id,
+                )
+                with _IDEM_META_LOCK:
+                    _IDEM_RESULTS[cache_key] = (time.monotonic() + _IDEMPOTENCY_TTL_SECONDS, created)
+                return created
 
         logger.info(f"Creating voucher for ledger={ledger_id}, date={clean_date}, entries={len(entries)}")
         return run_async_write(
@@ -128,8 +201,17 @@ class VoucherService:
         )
 
     @staticmethod
-    def update(voucher_no, date_str=None, description=None, entries=None, user_id=None, operator_name=None, ledger_id=None):
-        """更新凭证 — 仅草稿/已驳回状态可修改（单事务强校验状态），如修改明细则重新校验借贷平衡并失效缓存。"""
+    def update(
+        voucher_no,
+        date_str=None,
+        description=None,
+        entries=None,
+        user_id=None,
+        operator_name=None,
+        ledger_id=None,
+        require_editable=True,
+    ):
+        """更新凭证 — 默认强制仅草稿/已驳回状态可修改（单事务强校验状态），如修改明细则重新校验借贷平衡并失效缓存。"""
         if date_str is not None:
             date_str = VoucherService._validate_date(date_str)
         if entries is not None:
@@ -140,7 +222,7 @@ class VoucherService:
             _voucher_repo.update(
                 voucher_no, date=date_str, description=description,
                 entries=entries, ledger_id=ledger_id,
-                require_editable=(ledger_id is not None),
+                require_editable=bool(require_editable),
             ),
             ledger_id=ledger_id,
         )
@@ -250,11 +332,11 @@ class VoucherService:
         )
 
     @staticmethod
-    def delete(voucher_no, ledger_id=None, user_id=None, operator_name=None):
-        """删除凭证 — 仅草稿状态的凭证可删除（单事务强校验并失效缓存）。"""
+    def delete(voucher_no, ledger_id=None, user_id=None, operator_name=None, only_draft=True):
+        """删除凭证 — 默认强制仅草稿状态的凭证可删除（单事务强校验并失效缓存）。"""
         logger.info(f"Deleting voucher {voucher_no} by user={user_id}")
         return run_async_write(
-            _voucher_repo.delete(voucher_no, ledger_id=ledger_id, only_draft=(ledger_id is not None)),
+            _voucher_repo.delete(voucher_no, ledger_id=ledger_id, only_draft=bool(only_draft)),
             ledger_id=ledger_id,
         )
 
@@ -378,13 +460,76 @@ class VoucherService:
         ))
 
     @staticmethod
-    def run_scheduled(scheduled_id):
-        """执行定时凭证 — 涉及模板解析和凭证创建，执行后自动清空缓存。"""
-        from database.voucher import run_scheduled_voucher
-        try:
-            return run_scheduled_voucher(scheduled_id)
-        finally:
-            invalidate_all_cache()
+    def run_scheduled(scheduled_id, ledger_id=None, run_date=None):
+        """执行定时凭证任务 — 统一经 `VoucherService.create` 落库（强制已结账期间硬锁、MAX+1 发号与 10 秒防连点去重）。"""
+        import json as _json
+        from sqlalchemy import select
+        from app.models.base import get_write_db
+        from app.models.scheduled_voucher import ScheduledVoucher
+        from app.models.voucher_template import VoucherTemplate
+
+        sid = int(scheduled_id)
+        today = VoucherService._validate_date(run_date) if run_date else datetime.now().strftime("%Y-%m-%d")
+        dedup_key = (_current_db_scope_key(), sid, today)
+
+        with _SCHEDULED_RUN_LOCK:
+            now = time.monotonic()
+            prev = _SCHEDULED_LAST_RUN.get(dedup_key)
+            if prev is not None and prev[0] > now:
+                return prev[1]
+
+            async def _load_task_and_entries():
+                """在单事务内读取定时任务与绑定模板分录。"""
+                async with get_write_db() as session:
+                    sv = (
+                        await session.execute(
+                            select(ScheduledVoucher).where(ScheduledVoucher.id == sid)
+                        )
+                    ).scalar_one_or_none()
+                    if sv is None:
+                        raise ValueError("定时任务不存在")
+                    if ledger_id is not None and int(sv.ledger_id) != int(ledger_id):
+                        raise PermissionError("无权执行其他账套的定时凭证任务")
+                    if not sv.template_id:
+                        raise ValueError("定时任务未关联凭证模板")
+                    tpl = (
+                        await session.execute(
+                            select(VoucherTemplate).where(VoucherTemplate.id == sv.template_id)
+                        )
+                    ).scalar_one_or_none()
+                    if tpl is None or not tpl.entries:
+                        raise ValueError("凭证模板分录为空")
+                    parsed_entries = _json.loads(tpl.entries)
+                    if not parsed_entries:
+                        raise ValueError("凭证模板分录为空")
+                    return int(sv.ledger_id), str(sv.name or "定时凭证"), parsed_entries
+
+            task_lid, task_name, entries = run_async(_load_task_and_entries())
+            created = VoucherService.create(
+                task_lid,
+                today,
+                f"[自动]{task_name}",
+                entries,
+                status="draft",
+            )
+            vno = getattr(created, "voucher_no", str(created))
+
+            async def _mark_last_run():
+                """回写定时任务最近执行时间戳。"""
+                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                async with get_write_db() as session:
+                    sv = (
+                        await session.execute(
+                            select(ScheduledVoucher).where(ScheduledVoucher.id == sid)
+                        )
+                    ).scalar_one_or_none()
+                    if sv is not None:
+                        sv.last_run_at = now_str
+                        sv.updated_at = now_str
+
+            run_async_write(_mark_last_run(), ledger_id=task_lid)
+            _SCHEDULED_LAST_RUN[dedup_key] = (time.monotonic() + _SCHEDULED_DEDUP_TTL_SECONDS, vno)
+            return vno
 
     # ── 辅助方法 ──
     @staticmethod

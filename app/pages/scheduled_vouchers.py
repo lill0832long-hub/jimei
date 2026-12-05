@@ -2,7 +2,7 @@
 from nicegui import ui
 from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
+from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
 from app.services import VoucherService, AccountService
 from app.utils.error_messages import friendly_error
 
@@ -51,12 +51,7 @@ def render_scheduled_tasks_panel(lid: int):
 
 def render_scheduled_vouchers():
     """定时自动凭证主页面（合并展示完整模板管理 + 定时任务，避免双份重复模板表）"""
-    if not state.selected_ledger_id:
-        from app.services import LedgerService
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
 
@@ -155,26 +150,44 @@ def _show_schedule_dialog(ledger_id: int):
             cron_input = ui.input("Cron表达式", value="0 0 1 * *", placeholder="分 时 日 月 周").props("outlined dense").classes("w-full")
             ui.label("常用：每月1日=0 0 1 * * | 每月15日=0 0 15 * * | 每周一=0 0 * * 1").classes("text-xs").style("color:var(--c-text-muted)")
             next_run = ui.input("下次执行时间", placeholder="YYYY-MM-DD HH:MM（留空自动计算）").props("outlined dense").classes("w-full")
+        sched_busy = {"active": False}
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("✅ 创建", color="primary", on_click=lambda: _do_add_schedule(
-                    d, ledger_id, name_input.value,
-                    int(tpl_select.value) if tpl_select.value else None,
-                    cron_input.value or "0 0 1 * *",
-                    next_run.value or None,
-                ))
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                create_btn = ui.button("创建", icon="add", color="primary").props("no-caps")
+
+                def _on_create():
+                    """以防连点锁提交新增定时生成凭证任务。"""
+                    if sched_busy["active"]:
+                        return
+                    sched_busy["active"] = True
+                    create_btn.disable()
+                    ok = False
+                    try:
+                        ok = _do_add_schedule(
+                            d, ledger_id, name_input.value,
+                            int(tpl_select.value) if tpl_select.value else None,
+                            cron_input.value or "0 0 1 * *",
+                            next_run.value or None,
+                        )
+                    finally:
+                        if not ok:
+                            sched_busy["active"] = False
+                            if not getattr(create_btn, "is_deleted", False):
+                                create_btn.enable()
+
+                create_btn.on_click(_on_create)
     d.open()
 
 
 def _do_add_schedule(d, ledger_id, name, template_id, cron, next_run):
-    """校验计划名称与调度规则后新增定时生成凭证任务。"""
+    """校验计划名称与调度规则后新增定时生成凭证任务，返回是否成功。"""
     if not name:
         show_toast("请输入任务名称", "warning")
-        return
+        return False
     if not template_id:
         show_toast("请选择凭证模板", "warning")
-        return
+        return False
     try:
         VoucherService.add_scheduled(
             ledger_id,
@@ -186,8 +199,10 @@ def _do_add_schedule(d, ledger_id, name, template_id, cron, next_run):
         show_toast(f"✅ 定时任务「{name}」创建成功", "success")
         d.close()
         refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "新增定期凭证任务"), "error")
+        return False
 
 
 def _quick_template(ledger_id: int, template_type: str):

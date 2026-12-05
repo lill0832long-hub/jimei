@@ -1,6 +1,8 @@
 """凭证表单 v5 — 传统记账凭证格式（仿照标准会计凭证）"""
 import html as html_mod
+import inspect
 import json
+import uuid
 
 from nicegui import ui
 
@@ -8,6 +10,23 @@ from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
 from app.services import AccountService, VoucherService
 from app.utils.error_messages import friendly_error
+
+
+def _create_voucher_idempotent(lid, date_str, desc, entries, status, user_id, idempotency_key=None):
+    """调用凭证服务创建凭证并兼容透传表单级幂等键，防止弱网连点重复入账。"""
+    kwargs = {
+        "entries": entries,
+        "status": status,
+        "user_id": user_id,
+    }
+    if idempotency_key:
+        try:
+            sig = inspect.signature(VoucherService.create)
+            if "idempotency_key" in sig.parameters:
+                kwargs["idempotency_key"] = idempotency_key
+        except Exception:
+            pass
+    return VoucherService.create(lid, date_str, desc, **kwargs)
 
 
 def _dedupe_templates(templates):
@@ -403,6 +422,26 @@ def _register_acct_opts_js(acct_opts_base: str):
         "        box.appendChild(node);"
         "        _syncBalance(root);"
         "      },"
+        "      addRowOrCard: function() {"
+        "        var root = _activeRoot();"
+        "        if (!root) {"
+        "          if (typeof v5addRow === 'function') v5addRow('<option value=\"\">— 选择科目 —</option>');"
+        "          return;"
+        "        }"
+        "        var mWrap = root.querySelector('.vc-mobile-wrap');"
+        "        if (mWrap && mWrap.offsetParent !== null) {"
+        "          window.__nivoVcCards.addCard();"
+        "          return;"
+        "        }"
+        "        var tbody = root.querySelector('#vcBody');"
+        "        if (!tbody) return;"
+        "        var nextIdx = tbody.querySelectorAll('tr').length;"
+        "        _ensureRow(root, nextIdx);"
+        "        var table = root.querySelector('#vcTable');"
+        "        if (typeof window.v5calcTotals === 'function' && table) {"
+        "          window.v5calcTotals(table);"
+        "        }"
+        "      },"
         "      delCard: function(btn) {"
         "        var card = btn && btn.closest ? btn.closest('.vc-entry-card') : null;"
         "        var root = card && card.closest ? card.closest('.vc-editor-root') : null;"
@@ -460,8 +499,29 @@ def _register_acct_opts_js(acct_opts_base: str):
         "    if (typeof window.v5rebuildTable === 'function' && !window.v5rebuildTable.__nivoCardWrapped) {"
         "      var _origRebuild = window.v5rebuildTable;"
         "      window.v5rebuildTable = function(acctOpts, entries) {"
-        "        _origRebuild(acctOpts, entries);"
-        "        window.__nivoVcCards.syncFromTable();"
+        "        var root = _activeRoot();"
+        "        var tbody = root ? root.querySelector('#vcBody') : null;"
+        "        var table = root ? root.querySelector('#vcTable') : null;"
+        "        if (tbody && table) {"
+        "          tbody.innerHTML = '';"
+        "          (entries || []).forEach(function(e, idx) {"
+        "            var code = _esc(e.acct_code || '');"
+        "            var sel = code ? String(acctOpts || '').replace('value=\"' + code + '\"', 'value=\"' + code + '\" selected') : String(acctOpts || '');"
+        "            var tr = document.createElement('tr');"
+        "            tr.innerHTML ="
+        "              '<td class=\"vctd vctd-seq\">' + (idx + 1) + '</td>' +"
+        "              '<td class=\"vctd vctd-summary\"><input type=\"text\" class=\"vctd-inp\" name=\"r' + idx + '_summ\" value=\"' + _esc(e.summary || '') + '\" placeholder=\"摘要\" /></td>' +"
+        "              '<td class=\"vctd vctd-acct\"><select class=\"vctd-sel\" name=\"r' + idx + '_acct\">' + sel + '</select></td>' +"
+        "              '<td class=\"vctd vctd-debit\"><input type=\"number\" class=\"vctd-inp vctd-num\" name=\"r' + idx + '_dr\" value=\"' + _esc(e.debit || '') + '\" placeholder=\"0.00\" step=\"0.01\" min=\"0\" /></td>' +"
+        "              '<td class=\"vctd vctd-credit\"><input type=\"number\" class=\"vctd-inp vctd-num\" name=\"r' + idx + '_cr\" value=\"' + _esc(e.credit || '') + '\" placeholder=\"0.00\" step=\"0.01\" min=\"0\" /></td>' +"
+        "              '<td class=\"vctd vctd-op\"><button type=\"button\" class=\"vctd-del-btn\" onclick=\"v5delRow(this)\">&times;</button></td>';"
+        "            tbody.appendChild(tr);"
+        "          });"
+        "          if (typeof window.v5calcTotals === 'function') window.v5calcTotals(table);"
+        "        } else {"
+        "          _origRebuild(acctOpts, entries);"
+        "        }"
+        "        window.__nivoVcCards.syncFromTable(root);"
         "      };"
         "      window.v5rebuildTable.__nivoCardWrapped = true;"
         "    }"
@@ -646,9 +706,11 @@ def _render_voucher_form_dialog(detail=None):
         with ui.card_section().classes("vcsection-footer"):
             with ui.row().classes("gap-4 items-center flex-wrap"):
                 ui.button(
-                    "➕ 添加分录行",
+                    "添加分录行",
+                    icon="add",
                     on_click=lambda: ui.run_javascript(
-                        "if(typeof v5addRow==='function') v5addRow('<option value=\"\">— 选择科目 —</option>');"
+                        "if(window.__nivoVcCards && window.__nivoVcCards.addRowOrCard){window.__nivoVcCards.addRowOrCard();}"
+                        "else if(typeof v5addRow==='function'){v5addRow('<option value=\"\">— 选择科目 —</option>');}"
                     ),
                 ).props("flat dense no-caps color=primary").classes("text-xs")
                 maker = state.current_user.get('username', '') if state.current_user else ''
@@ -662,36 +724,62 @@ def _render_voucher_form_dialog(detail=None):
                 ui.button("取消", on_click=d.close).props("flat").classes("vc-action-btn-sm")
 
         # ── 保存按钮（底部独立区域）──
+        submit_state = {"busy": False, "idem_key": uuid.uuid4().hex}
+        snap_lid = state.selected_ledger_id
+        snap_gen = getattr(state, "nav_generation", 0)
         with ui.card_section().classes("vcsection-save"):
             if not is_edit:
                 save_draft = ui.checkbox("存为草稿", value=False).classes("text-xs mr-4")
             if is_edit:
-                edit_save_btn = ui.button("💾 保存修改", color="primary", on_click=None).props("unelevated")
+                edit_save_btn = ui.button("保存修改", icon="save", color="primary", on_click=None).props("unelevated no-caps")
                 async def _on_edit_click():
-                    """响应弹窗保存按钮点击并执行凭证修改提交。"""
+                    """响应弹窗保存按钮点击并执行防连点凭证修改提交。"""
+                    if submit_state["busy"]:
+                        return
+                    submit_state["busy"] = True
+                    edit_save_btn.disable()
                     edit_save_btn.props("loading")
+                    saved_ok = False
                     try:
-                        await _do_edit_v3(d, detail.get("voucher_no", ""), date_input.value, desc_input.value, _acct_map)
+                        saved_ok = await _do_edit_v3(
+                            d, detail.get("voucher_no", ""), date_input.value, desc_input.value,
+                            _acct_map, snap_lid=snap_lid, snap_gen=snap_gen,
+                        )
                     finally:
-                        if not getattr(edit_save_btn, "is_deleted", False):
-                            try:
-                                edit_save_btn.props(remove="loading")
-                            except Exception:
-                                pass
+                        if not saved_ok:
+                            submit_state["busy"] = False
+                            if not getattr(edit_save_btn, "is_deleted", False):
+                                try:
+                                    edit_save_btn.props(remove="loading")
+                                    edit_save_btn.enable()
+                                except Exception:
+                                    pass
                 edit_save_btn.on_click(_on_edit_click)
             else:
-                new_save_btn = ui.button("💾 保存凭证", color="primary", on_click=None).props("unelevated")
+                new_save_btn = ui.button("保存凭证", icon="save", color="primary", on_click=None).props("unelevated no-caps")
                 async def _on_save_click():
-                    """响应弹窗保存按钮点击并执行新建凭证提交。"""
+                    """响应弹窗保存按钮点击并执行带幂等锁的新建凭证提交。"""
+                    if submit_state["busy"]:
+                        return
+                    submit_state["busy"] = True
+                    new_save_btn.disable()
                     new_save_btn.props("loading")
+                    saved_ok = False
                     try:
-                        await _do_save_v3(d, date_input=date_input, desc_input=desc_input, save_draft=save_draft, acct_map=_acct_map)
+                        saved_ok = await _do_save_v3(
+                            d, date_input=date_input, desc_input=desc_input, save_draft=save_draft,
+                            acct_map=_acct_map, snap_lid=snap_lid, snap_gen=snap_gen,
+                            idempotency_key=submit_state["idem_key"],
+                        )
                     finally:
-                        if not getattr(new_save_btn, "is_deleted", False):
-                            try:
-                                new_save_btn.props(remove="loading")
-                            except Exception:
-                                pass
+                        if not saved_ok:
+                            submit_state["busy"] = False
+                            if not getattr(new_save_btn, "is_deleted", False):
+                                try:
+                                    new_save_btn.props(remove="loading")
+                                    new_save_btn.enable()
+                                except Exception:
+                                    pass
                 new_save_btn.on_click(_on_save_click)
 
     d.open()
@@ -770,45 +858,60 @@ async def _collect_entries(acct_map):
     return entries, total_debit, total_credit
 
 
-async def _do_save_v3(d, date_input, desc_input, save_draft, acct_map):
+async def _do_save_v3(d, date_input, desc_input, save_draft, acct_map, snap_lid=None, snap_gen=None, idempotency_key=None):
     """收集校验分录并向后端提交新建凭证，成功后关闭弹窗并刷新。"""
     try:
-        lid = state.selected_ledger_id
+        lid = snap_lid if snap_lid is not None else state.selected_ledger_id
         date_str = (date_input.value or "").strip()
         desc = (desc_input.value or "").strip()
         if not date_str:
             show_toast("请填写凭证日期", "warning")
-            return
+            return False
         entries, total_dr, total_cr = await _collect_entries(acct_map)
+        if getattr(d, "is_deleted", False):
+            return False
+        if state.selected_ledger_id != lid or (snap_gen is not None and getattr(state, "nav_generation", 0) != snap_gen):
+            show_toast("账套或页面已切换，已取消提交旧表单", "warning")
+            return False
 
         status = "draft" if save_draft.value else "posted"
-        created = VoucherService.create(
+        created = _create_voucher_idempotent(
             lid, date_str, desc,
             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
                      for e in entries],
             status=status,
             user_id=state.current_user.get("id") if state.current_user else None,
+            idempotency_key=idempotency_key,
         )
         vn_label = getattr(created, "voucher_no", None) or (created.get("voucher_no") if isinstance(created, dict) else str(created))
         state._dashboard_cache = None
         d.close()
         show_toast(f"✅ 凭证 {vn_label} 保存成功！", "success")
         refresh_main()
+        return True
     except _FormValidationError:
-        return
+        return False
     except Exception as e:
-        show_toast(friendly_error(e, "保存凭证"), "error")
+        if not getattr(d, "is_deleted", False):
+            show_toast(friendly_error(e, "保存凭证"), "error")
+        return False
 
 
-async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map):
+async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map, snap_lid=None, snap_gen=None):
     """收集校验分录并向后端提交凭证修改，成功后关闭弹窗并刷新。"""
     try:
+        lid = snap_lid if snap_lid is not None else state.selected_ledger_id
         clean_date = (date_str or "").strip()
         if not clean_date:
             show_toast("请填写凭证日期", "warning")
-            return
+            return False
         entries, total_dr, total_cr = await _collect_entries(acct_map)
+        if getattr(d, "is_deleted", False):
+            return False
+        if state.selected_ledger_id != lid or (snap_gen is not None and getattr(state, "nav_generation", 0) != snap_gen):
+            show_toast("账套或页面已切换，已取消提交旧表单", "warning")
+            return False
 
         VoucherService.update(
             voucher_no, date_str=clean_date, description=(desc or "").strip(),
@@ -816,13 +919,16 @@ async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map):
                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
                      for e in entries],
             user_id=state.current_user.get("id") if state.current_user else None,
-            ledger_id=state.selected_ledger_id,
+            ledger_id=lid,
         )
         state._dashboard_cache = None
         d.close()
         show_toast(f"✅ 凭证 {voucher_no} 修改成功！", "success")
         refresh_main()
+        return True
     except _FormValidationError:
-        return
+        return False
     except Exception as e:
-        show_toast(friendly_error(e, "修改凭证"), "error")
+        if not getattr(d, "is_deleted", False):
+            show_toast(friendly_error(e, "修改凭证"), "error")
+        return False

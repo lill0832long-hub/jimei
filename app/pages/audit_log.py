@@ -37,6 +37,8 @@ def render_audit_log():
                 ui.label("⚠️ 请先选择账套").classes("text-warning")
         return
 
+    table_ref = [None]
+
     with ui.card().classes("w-full"):
         SectionHeader("审计日志", icon="list_alt")
 
@@ -61,12 +63,12 @@ def render_audit_log():
                 action_in = ui.input("操作类型", placeholder="create/post/delete/...").props("outlined dense").classes("w-48")
                 date_start = ui.input("开始日期").props("type=date outlined dense").classes("w-40")
                 date_end = ui.input("结束日期").props("type=date outlined dense").classes("w-40")
-                ui.button("🔍 查询", color="primary",
-                          on_click=_make_query_handler(lid, module_sel, action_in, date_start, date_end)
-                          ).props("dense")
-                ui.button("🔄 重置",
-                          on_click=_make_reset_handler(lid, module_sel, action_in, date_start, date_end)
-                          ).props("dense outline")
+                ui.button("查询", icon="search", color="primary",
+                          on_click=_make_query_handler(lid, table_ref, module_sel, action_in, date_start, date_end)
+                          ).props("dense no-caps")
+                ui.button("重置", icon="refresh",
+                          on_click=_make_reset_handler(lid, table_ref, module_sel, action_in, date_start, date_end)
+                          ).props("dense outline no-caps")
 
         # ── 表格区 ──
         with ui.card_section().classes("p-0"):
@@ -95,15 +97,8 @@ def render_audit_log():
                  "headerClasses": "table-header-cell"},
             ]
             rows = _do_query(lid, "", "", "", "")
-            table = ui.table(columns=cols, rows=rows, row_key="id",
-                             pagination={"rowsPerPage": 20}).classes("w-full text-sm")
-
-    # 保存 table 引用供闭包使用
-    _audit_tables[lid] = table
-
-
-# 用字典保存各账套的表格引用（避免闭包陷阱）
-_audit_tables = {}
+            table_ref[0] = ui.table(columns=cols, rows=rows, row_key="id",
+                                    pagination={"rowsPerPage": 20}).classes("w-full text-sm")
 
 
 def _do_query(ledger_id, module, action, start_date, end_date):
@@ -129,10 +124,13 @@ def _do_query(ledger_id, module, action, start_date, end_date):
         return []
 
 
-def _make_query_handler(lid, module_sel, action_in, date_start, date_end):
-    """生成查询按钮的 handler（闭包捕获 element 引用）"""
+def _make_query_handler(lid, table_ref, module_sel, action_in, date_start, date_end):
+    """生成查询按钮的 handler（通过当前会话局部闭包持有表格引用，彻底杜绝跨客户端覆盖）。"""
     def handler():
         """响应查询按钮点击，按当前筛选条件重新加载审计日志表格。"""
+        table = table_ref[0] if table_ref else None
+        if table is None or getattr(table, "is_deleted", False):
+            return
         new_rows = _do_query(
             lid,
             module_sel.value,
@@ -140,26 +138,29 @@ def _make_query_handler(lid, module_sel, action_in, date_start, date_end):
             date_start.value,
             date_end.value,
         )
-        table = _audit_tables.get(lid)
-        if table is not None:
-            table.rows = new_rows
-            table.update()
+        if getattr(table, "is_deleted", False):
+            return
+        table.rows = new_rows
+        table.update()
         show_toast(f"查询完成，共 {len(new_rows)} 条", "success")
     return handler
 
 
-def _make_reset_handler(lid, module_sel, action_in, date_start, date_end):
-    """生成重置按钮的 handler"""
+def _make_reset_handler(lid, table_ref, module_sel, action_in, date_start, date_end):
+    """生成重置按钮的 handler（严格绑定当前客户端表格实例）。"""
     def handler():
         """重置审计日志筛选条件并重新加载默认列表。"""
+        table = table_ref[0] if table_ref else None
+        if table is None or getattr(table, "is_deleted", False):
+            return
         module_sel.value = ""
         action_in.value = ""
         date_start.value = ""
         date_end.value = ""
         new_rows = _do_query(lid, "", "", "", "")
-        table = _audit_tables.get(lid)
-        if table is not None:
-            table.rows = new_rows
-            table.update()
+        if getattr(table, "is_deleted", False):
+            return
+        table.rows = new_rows
+        table.update()
         show_toast(f"已重置，共 {len(new_rows)} 条", "success")
     return handler

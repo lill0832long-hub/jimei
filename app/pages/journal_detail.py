@@ -2,7 +2,8 @@
 import os
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast
+from app.components.ui_helpers import show_toast, navigate
+from app.components.ui_components import EmptyState
 from app.services import VoucherService
 from app.services.print_service import export_a4_vouchers_pdf
 from app.utils.error_messages import friendly_error
@@ -10,6 +11,14 @@ from app.pages.journal_actions import (
     do_submit_review, do_approve_voucher, do_post_voucher, do_direct_post_voucher,
     show_reverse_dialog, show_reject_dialog, do_delete_voucher,
 )
+
+
+def _back_to_journal_list():
+    """安全返回凭证中心列表页签。"""
+    try:
+        navigate("journal", subtab="list")
+    except TypeError:
+        navigate("journal_list")
 
 
 def _print_detail_voucher_a4(voucher_no: str):
@@ -26,10 +35,18 @@ def _print_detail_voucher_a4(voucher_no: str):
         show_toast(friendly_error(exc, "生成 A4 凭证套打"), "error")
 
 
-def render_voucher_detail(voucher_no):
-    """渲染指定凭证的详情卡片、分录明细与按角色控制的流转操作栏。"""
+def render_voucher_detail(voucher_no, *, in_dialog=None):
+    """渲染指定凭证的详情卡片、分录明细与按角色控制的流转操作栏；无数据时渲染规范空态卡。"""
     detail = VoucherService.get_detail(state.selected_ledger_id, voucher_no)
     if not detail or not isinstance(detail, dict):
+        with ui.card().classes("w-full"):
+            EmptyState(
+                icon="receipt_long",
+                message="未找到该凭证或已切换账套",
+                hint="请在左侧凭证列表中重新选择凭证查看详情",
+                action=_back_to_journal_list if state.current_page == "voucher_detail" else None,
+                action_label="返回凭证列表" if state.current_page == "voucher_detail" else None,
+            )
         return
     user = state.current_user
     role = user.get("role", "viewer") if user else "viewer"
@@ -43,6 +60,14 @@ def render_voucher_detail(voucher_no):
         "rejected": "deep-orange", "posted": "green", "reversed": "red",
     }
 
+    def _close_host():
+        """如当前详情位于窄屏弹窗中，操作完成后关闭宿主弹窗。"""
+        if in_dialog is not None and not getattr(in_dialog, "is_deleted", False):
+            try:
+                in_dialog.close()
+            except Exception:
+                pass
+
     # 流程可视化：草稿 → 待审核 → 已审核 → 已过账
     flow_steps = [
         ("draft",          "草稿",   "edit"),
@@ -52,7 +77,7 @@ def render_voucher_detail(voucher_no):
     ]
     _order = {"draft": 0, "rejected": 0, "pending_review": 1, "approved": 2, "posted": 3, "reversed": 3}
     cur_rank = _order.get(status, 0)
-    with ui.card().classes("w-full"):
+    with ui.card().classes("w-full").props("flat" if in_dialog is not None else ""):
         # ── 流程进度条 ──
         with ui.card_section().classes("py-1.5 px-3 border-b").style("border-color:var(--c-border-light)"):
             with ui.row().classes("items-center justify-center gap-0 flex-wrap vc-flow-bar"):
@@ -139,35 +164,72 @@ def render_voucher_detail(voucher_no):
                 ui.button("A4 套打", icon="print", color="blue", on_click=lambda: _print_detail_voucher_a4(voucher_no)).props("dense outline no-caps")
                 if status in ("draft", "rejected"):
                     if role in ("admin", "accountant"):
-                        ui.button("编辑", icon="edit", on_click=lambda: _show_edit_dialog(detail)).props("flat dense")
-                        ui.button("提交审核", color="blue", on_click=lambda: do_submit_review(voucher_no)).props("dense text-sm")
-                        ui.button("直接过账", color="green", on_click=lambda: do_direct_post_voucher(voucher_no)).props("dense text-sm")
+                        ui.button("编辑", icon="edit", on_click=lambda: (_close_host(), _show_edit_dialog(detail))).props("flat dense no-caps")
+                        ui.button("提交审核", color="blue", on_click=lambda: do_submit_review(voucher_no, on_done=_close_host)).props("dense text-sm no-caps")
+                        ui.button("直接过账", color="green", on_click=lambda: do_direct_post_voucher(voucher_no, on_done=_close_host)).props("dense text-sm no-caps")
                         if status == "draft":
-                            ui.button("删除", icon="delete", color="red", on_click=lambda: do_delete_voucher(voucher_no)).props("flat dense")
+                            ui.button("删除", icon="delete", color="red", on_click=lambda: do_delete_voucher(voucher_no, on_done=_close_host)).props("flat dense no-caps")
                 elif status == "pending_review":
                     if role in ("admin", "reviewer"):
-                        ui.button("审核通过", icon="check", color="green", on_click=lambda: do_approve_voucher(voucher_no)).props("flat dense")
-                        ui.button("驳回", icon="close", color="red", on_click=lambda: show_reject_dialog(voucher_no)).props("flat dense")
+                        ui.button("审核通过", icon="check", color="green", on_click=lambda: do_approve_voucher(voucher_no, on_done=_close_host)).props("flat dense no-caps")
+                        ui.button("驳回", icon="close", color="red", on_click=lambda: show_reject_dialog(voucher_no, on_done=_close_host)).props("flat dense no-caps")
                     else:
                         ui.label("等待审核中...").classes("text-sm").style("color:var(--c-text-muted)")
                 elif status == "approved":
                     if role in ("admin", "poster", "accountant"):
-                        ui.button("过账", icon="check_circle", color="green", on_click=lambda: do_post_voucher(voucher_no)).props("dense text-sm")
+                        ui.button("过账", icon="check_circle", color="green", on_click=lambda: do_post_voucher(voucher_no, on_done=_close_host)).props("dense text-sm no-caps")
                     else:
                         ui.label("已审核，等待过账...").classes("text-sm").style("color:var(--c-text-muted)")
                 elif status == "posted":
                     if role in ("admin", "poster"):
-                        ui.button("冲销", icon="undo", color="orange", on_click=lambda: show_reverse_dialog(voucher_no)).props("flat dense")
+                        ui.button("冲销", icon="undo", color="orange", on_click=lambda: show_reverse_dialog(voucher_no, on_done=_close_host)).props("flat dense no-caps")
                 elif status == "reversed":
                     ui.label("已冲销").classes("text-sm").style("color:var(--c-danger)")
 
 
+def show_voucher_detail_dialog(voucher_no: str):
+    """在手机或平板窄屏下以三段式模态弹窗展示完整凭证详情与快捷流转操作。"""
+    state.selected_voucher_no = voucher_no
+    dlg = ui.dialog()
+    with dlg, ui.card().classes("w-[640px] max-w-[95vw] ocr-dialog-card").style(
+        "display:flex;flex-direction:column;flex-wrap:nowrap;max-height:88vh;overflow:hidden;padding:0;gap:0;"
+    ):
+        with ui.card_section().classes("ocr-dialog-header shrink-0").style(
+            "flex:0 0 auto;padding:10px 14px;border-bottom:1px solid var(--c-border-light);"
+        ):
+            with ui.row().classes("w-full items-center justify-between gap-2"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("receipt_long", color="primary", size="20px")
+                    ui.label(f"凭证详情 · {voucher_no}").classes("text-base font-bold")
+                ui.button(icon="close", on_click=dlg.close).props("flat round dense")
+        with ui.card_section().classes("ocr-dialog-body flex-1 min-h-0 overflow-y-auto").style(
+            "flex:1 1 auto;min-height:0;overflow-y:auto;padding:10px 12px;"
+        ):
+            render_voucher_detail(voucher_no, in_dialog=dlg)
+        with ui.card_section().classes("ocr-dialog-footer shrink-0 row justify-end").style(
+            "flex:0 0 auto;padding:8px 14px;border-top:1px solid var(--c-border-light);background:#FFFFFF;"
+        ):
+            ui.button("关闭", on_click=dlg.close).props("flat no-caps")
+    dlg.open()
+
+
 def render_voucher_detail_page():
-    """页面路由入口 — 从 state 读取凭证号"""
+    """页面路由入口 — 带返回凭证列表导航条与空态引导，避免死胡同。"""
+    with ui.row().classes("w-full items-center justify-between mb-3 gap-2 flex-wrap"):
+        ui.button("返回凭证列表", icon="arrow_back", color="primary", on_click=_back_to_journal_list).props("flat dense no-caps")
+        if state.selected_voucher_no:
+            ui.label(f"凭证详情 · {state.selected_voucher_no}").classes("text-sm font-semibold").style("color:var(--c-text-secondary)")
     if state.selected_voucher_no:
         render_voucher_detail(state.selected_voucher_no)
     else:
-        ui.label("请先选择一张凭证").classes("text-center p-8").style("color:var(--c-text-muted)")
+        with ui.card().classes("w-full"):
+            EmptyState(
+                icon="receipt_long",
+                message="请先选择一张凭证",
+                hint="返回凭证列表选择需要查看或编辑的凭证",
+                action=_back_to_journal_list,
+                action_label="返回凭证列表",
+            )
 
 
 def _show_edit_dialog(detail):

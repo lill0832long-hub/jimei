@@ -14,6 +14,7 @@ import logging
 from nicegui import ui
 
 from app.components.state import state
+from app.components import ui_helpers as _ui_helpers
 from app.components.ui_helpers import ensure_user_ledger_id
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,9 @@ logger = logging.getLogger(__name__)
 
 def _ensure_ledger():
     """获取或自动初始化当前用户可用的账套 ID。"""
+    resolver = getattr(_ui_helpers, "resolve_active_ledger_id", None)
+    if callable(resolver):
+        return resolver()
     return ensure_user_ledger_id()
 
 
@@ -35,10 +39,13 @@ def _get_hub_tab(hub_key: str, default_tab: str, valid_tabs: set) -> str:
 
 
 def _set_hub_tab(hub_key: str, tab_key: str):
-    """记录指定二级模块中心切换后的子页签键值。"""
+    """记录指定二级模块中心切换后的子页签键值并同步浏览器 URL 子页签参数。"""
     if getattr(state, "_hub_tabs", None) is None:
         state._hub_tabs = {}
     state._hub_tabs[hub_key] = tab_key
+    sync_sub = getattr(_ui_helpers, "sync_url_subtab", None)
+    if callable(sync_sub):
+        sync_sub(hub_key, tab_key, replace=True)
 
 
 def bind_lazy_tab_panels(

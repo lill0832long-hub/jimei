@@ -68,12 +68,23 @@ class State:
         "journal_form": "凭证录入",
     }
 
-    def __init__(self, base=None):
-        """初始化单个客户端会话的状态实例（可选继承默认状态中的账套与期间）。"""
+    def __init__(self, base=None, *, init_snapshot=None):
+        """初始化单个客户端会话的状态实例（仅从只读初始快照或显式基线继承账套与期间）。"""
+        now = datetime.now()
+        if init_snapshot is not None:
+            snap_lid, snap_yr, snap_mn = init_snapshot
+        elif base is not None:
+            snap_lid = base.selected_ledger_id
+            snap_yr = base.selected_year
+            snap_mn = base.selected_month
+        else:
+            snap_lid, snap_yr, snap_mn = None, now.year, now.month
+
         self.current_page = "dashboard"
-        self.selected_ledger_id = base.selected_ledger_id if base else None
-        self.selected_year = base.selected_year if base else datetime.now().year
-        self.selected_month = base.selected_month if base else datetime.now().month
+        self.selected_ledger_id = snap_lid
+        self.selected_year = snap_yr
+        self.selected_month = snap_mn
+        self.nav_generation = 0
         self.selected_voucher_no = None
         self.main_content = None
         self.current_user = None
@@ -87,11 +98,94 @@ class State:
         self.voucher_status_filter = "all"
         self.drill_down_account_code = None
         self.drill_down_voucher_no = None
+        self._drill_account_code = None
+        self._al_selected_code = None
+        self._gl_selected_code = ""
+        self._br_bank_account_id = None
+        self._cf_method = "direct"
+        self._pending_template_id = None
+        self._pending_ai_voucher_draft = None
+        self._ai_doc_context = {}
         self._tabs = None
         self._active_tab_idx = 0
         self._hub_tabs = {}
         self._tab_bar_container = None
+        self._tab_bar_elements = None
         self._tab_contents = None
+        self._shell_sync = None
+        self._syncing_shell = False
+        self._search_dialog = None
+        self._notif_dialog = None
+
+    def bump_nav_generation(self) -> int:
+        """单调递增当前客户端会话的导航代数令牌，用于取消过期异步回调。"""
+        self.nav_generation = int(getattr(self, "nav_generation", 0) or 0) + 1
+        return self.nav_generation
+
+    def clear_page_transient(
+        self,
+        target_page=None,
+        *,
+        keep_voucher: bool = False,
+        keep_drill: bool = False,
+        keep_template: bool = False,
+        keep_ai_draft: bool = False,
+    ) -> None:
+        """按目标页面精准清理跨页瞬态状态，防止旧凭证、钻取筛选与模板草稿跨入口污染。"""
+        if not keep_voucher:
+            self.selected_voucher_no = None
+        if not keep_drill:
+            self.drill_down_account_code = None
+            self.drill_down_voucher_no = None
+            self._drill_account_code = None
+            self._al_selected_code = None
+            self._gl_selected_code = ""
+        if not keep_template:
+            self._pending_template_id = None
+        if not keep_ai_draft:
+            self._pending_ai_voucher_draft = None
+
+    def clear_ledger_scoped(self) -> None:
+        """清空全部绑定于单一账套的缓存、选中凭证、钻取条件、AI 文档上下文与待填草稿。"""
+        self._dashboard_cache = None
+        self._dashboard_cache_key = None
+        self.selected_voucher_no = None
+        self.drill_down_account_code = None
+        self.drill_down_voucher_no = None
+        self._drill_account_code = None
+        self._al_selected_code = None
+        self._gl_selected_code = ""
+        self._br_bank_account_id = None
+        self._pending_template_id = None
+        self._pending_ai_voucher_draft = None
+        self._ai_doc_context = {}
+        self.voucher_status_filter = "all"
+        self.bump_nav_generation()
+
+    def reset(self, keep_period: bool = False, default_period=None) -> None:
+        """全量清零当前会话状态（供登出、重登或切换账号时杜绝跨用户/跨账套残留）。"""
+        self.current_user = None
+        self.current_page = "dashboard"
+        self.selected_ledger_id = None
+        self.sidebar_group_expanded = None
+        self.compare_months = 6
+        self.show_onboarding = None
+        self._cf_method = "direct"
+        self._tabs = None
+        self._active_tab_idx = 0
+        self._hub_tabs = {}
+        self._tab_bar_elements = None
+        self._syncing_shell = False
+        self._search_dialog = None
+        self._notif_dialog = None
+        self.clear_ledger_scoped()
+        if not keep_period:
+            if default_period and len(default_period) == 2:
+                self.selected_year, self.selected_month = int(default_period[0]), int(default_period[1])
+            else:
+                now = datetime.now()
+                self.selected_year = now.year
+                self.selected_month = now.month
 
     def _init_period(self):
         """初始化默认账套与有已过账凭证的最新期间"""
@@ -202,9 +296,43 @@ class _ClientStateProxy:
     _MAX_CLIENTS = 64
 
     def __init__(self):
-        """初始化按 NiceGUI 客户端 ID 隔离的状态代理容器。"""
-        object.__setattr__(self, "_default", State())
+        """初始化按 NiceGUI 客户端 ID 隔离的状态代理容器与只读启动期快照。"""
+        default_st = State()
+        object.__setattr__(self, "_default", default_st)
         object.__setattr__(self, "_clients", OrderedDict())
+        object.__setattr__(
+            self,
+            "_init_snapshot",
+            (default_st.selected_ledger_id, default_st.selected_year, default_st.selected_month),
+        )
+
+    def _capture_init_snapshot(self):
+        """锁定启动初始化后的默认账套与期间只读快照，防止运行期脱栈回调污染新客户端。"""
+        default_st = object.__getattribute__(self, "_default")
+        object.__setattr__(
+            self,
+            "_init_snapshot",
+            (default_st.selected_ledger_id, default_st.selected_year, default_st.selected_month),
+        )
+
+    def drop_client(self, cid) -> bool:
+        """在 NiceGUI 客户端断开连接时释放其专属 State 实例并清理任务缓存。"""
+        if not cid:
+            return False
+        clients = object.__getattribute__(self, "_clients")
+        removed = clients.pop(cid, None) is not None
+        cached = _LAST_CLIENT_CTX.get()
+        if cached is not None and cached[0] == cid:
+            _LAST_CLIENT_CTX.set(None)
+        return removed
+
+    def reset_current(self, keep_period: bool = False) -> None:
+        """清空当前活跃客户端（或无客户端上下文时的默认态）的全部用户与业务瞬态数据。"""
+        snap = object.__getattribute__(self, "_init_snapshot")
+        default_period = (snap[1], snap[2]) if snap else None
+        st = self._current()
+        st.reset(keep_period=keep_period, default_period=default_period)
+        _LAST_CLIENT_CTX.set(None)
 
     def _resolve_live_client(self):
         """解析当前执行上下文的活跃 NiceGUI Client（若触发源槽位刚被 clear 销毁则回退同任务缓存）。"""
@@ -258,8 +386,8 @@ class _ClientStateProxy:
         clients = object.__getattribute__(self, "_clients")
         st = clients.get(cid)
         if st is None:
-            default_st = object.__getattribute__(self, "_default")
-            st = State(base=default_st)
+            init_snap = object.__getattribute__(self, "_init_snapshot")
+            st = State(init_snapshot=init_snap)
             clients[cid] = st
             while len(clients) > self._MAX_CLIENTS:
                 clients.popitem(last=False)
@@ -278,3 +406,4 @@ class _ClientStateProxy:
 
 state = _ClientStateProxy()
 state._init_period()
+state._capture_init_snapshot()

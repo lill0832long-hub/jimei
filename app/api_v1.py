@@ -238,6 +238,9 @@ def api_v1_login(body: LoginRequest, request: Request):
         secure=is_secure_request(request),
         samesite="lax",
     )
+    if user.get("role") != "client_portal":
+        resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
+    resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
     return resp
 
 
@@ -267,6 +270,8 @@ def api_v1_exchange_cookie(body: CookieExchangeRequest, request: Request):
             secure=is_sec,
             samesite="lax",
         )
+    else:
+        resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
     # 顺手清理旧版非 HttpOnly sess Cookie
     resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
     return resp

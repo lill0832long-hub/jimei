@@ -8,10 +8,14 @@
    零外部 API Key 开箱即用；若配置 `OPENAI_API_KEY` 则仅在离线低置信度时按需做二次校验）；
 5. 银行电子回单与差旅/费用报销小票（`parse_receipt_bytes` + `create_voucher_from_receipt`）。
 """
+import hashlib
 import io
+import json
 import logging
 import os
 import re
+import threading
+import time
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as _xml_expat
 import zipfile
@@ -1159,14 +1163,29 @@ def batch_import_and_generate_vouchers(
     return summary
 
 
+_RECEIPT_DEDUP_LOCK = threading.Lock()
+_RECEIPT_DEDUP_CACHE: dict[tuple, tuple[float, dict]] = {}
+_RECEIPT_DEDUP_TTL_SECONDS = 5.0
+
+
+def _receipt_db_scope() -> str:
+    """获取当前活动数据库引擎标识，防止测试库与生产库共享回单防重缓存。"""
+    try:
+        from app.models import base as _models_base
+        return f"{id(_models_base.engine)}:{_models_base.engine.url}"
+    except Exception:
+        return "default"
+
+
 def create_voucher_from_receipt(
     ledger_id: int,
     receipt_data: dict,
     *,
     auto_post: bool = False,
     user_id: Optional[int] = None,
+    idempotency_key: Optional[str] = None,
 ) -> dict:
-    """将银行回单或差旅报销小票 OCR 识别结果一键生成平衡记账凭证（遵循结账期硬锁）。"""
+    """将银行回单或差旅报销小票 OCR 识别结果一键生成平衡记账凭证（遵循结账期硬锁并具备 5 秒防连点去重）。"""
     lid = int(ledger_id)
     amount = _money_float(receipt_data.get("amount"))
     if amount <= 0:
@@ -1179,30 +1198,50 @@ def create_voucher_from_receipt(
     credit_code = str(receipt_data.get("credit_account_code") or suggested.get("credit_account_code") or "1002").strip()
     credit_name = str(receipt_data.get("credit_account_name") or suggested.get("credit_account_name") or "银行存款").strip()
 
-    entries = [
-        {"account_code": debit_code, "account_name": debit_name, "debit": amount, "credit": 0.0, "summary": summary_text},
-        {"account_code": credit_code, "account_name": credit_name, "debit": 0.0, "credit": amount, "summary": summary_text},
-    ]
-    voucher = VoucherService.create(
-        lid,
-        tx_date,
-        summary_text,
-        entries,
-        status="posted" if auto_post else "draft",
-        user_id=user_id,
+    fp_raw = json.dumps(
+        [tx_date, summary_text, debit_code, credit_code, amount, bool(auto_post), str(receipt_data.get("reference_no") or "")],
+        ensure_ascii=False,
     )
-    invalidate_ledger_cache(lid)
-    vno = voucher.voucher_no if hasattr(voucher, "voucher_no") else str(voucher)
-    vid = voucher.id if hasattr(voucher, "id") else None
-    vstatus = voucher.status if hasattr(voucher, "status") else ("posted" if auto_post else "draft")
-    return {
-        "voucher_id": vid,
-        "voucher_no": vno,
-        "voucher_status": vstatus,
-        "amount": amount,
-        "date": tx_date,
-        "summary": summary_text,
-    }
+    fp = str(idempotency_key or "").strip() or hashlib.sha256(fp_raw.encode("utf-8")).hexdigest()[:24]
+    dedup_key = (_receipt_db_scope(), lid, fp)
+
+    with _RECEIPT_DEDUP_LOCK:
+        now = time.monotonic()
+        expired = [k for k, (exp, _) in _RECEIPT_DEDUP_CACHE.items() if exp <= now]
+        for k in expired:
+            _RECEIPT_DEDUP_CACHE.pop(k, None)
+        cached = _RECEIPT_DEDUP_CACHE.get(dedup_key)
+        if cached is not None and cached[0] > now:
+            return {**cached[1], "deduplicated": True}
+
+        entries = [
+            {"account_code": debit_code, "account_name": debit_name, "debit": amount, "credit": 0.0, "summary": summary_text},
+            {"account_code": credit_code, "account_name": credit_name, "debit": 0.0, "credit": amount, "summary": summary_text},
+        ]
+        voucher = VoucherService.create(
+            lid,
+            tx_date,
+            summary_text,
+            entries,
+            status="posted" if auto_post else "draft",
+            user_id=user_id,
+        )
+        invalidate_ledger_cache(lid)
+        invalidate_learned_memory(lid)
+        vno = voucher.voucher_no if hasattr(voucher, "voucher_no") else str(voucher)
+        vid = voucher.id if hasattr(voucher, "id") else None
+        vstatus = voucher.status if hasattr(voucher, "status") else ("posted" if auto_post else "draft")
+        res = {
+            "voucher_id": vid,
+            "voucher_no": vno,
+            "voucher_status": vstatus,
+            "amount": amount,
+            "date": tx_date,
+            "summary": summary_text,
+            "deduplicated": False,
+        }
+        _RECEIPT_DEDUP_CACHE[dedup_key] = (time.monotonic() + _RECEIPT_DEDUP_TTL_SECONDS, res)
+        return res
 
 
 __all__ = [

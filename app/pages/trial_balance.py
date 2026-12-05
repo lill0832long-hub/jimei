@@ -1,18 +1,14 @@
 """科目余额表 — 左右网格布局（无重复年月）"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import format_amount, navigate, render_kpi_cards
+from app.components.ui_helpers import format_amount, navigate, render_kpi_cards, resolve_active_ledger_id
 from app.components.ui_components import EmptyState
-from app.services import LedgerService, ReportService
+from app.services import ReportService
 
 
 def render_trial_balance():
     """科目余额表 — 左右网格布局"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0].get("id") if isinstance(ledgers[0], dict) else ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         with ui.card().classes("report-card"):
             with ui.column().classes("report-empty"):

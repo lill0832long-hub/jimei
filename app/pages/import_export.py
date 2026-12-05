@@ -4,17 +4,13 @@ from datetime import datetime
 from nicegui import ui
 from app.components.ui_components import SectionHeader
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
-from app.services import LedgerService, VoucherService, ReportService
+from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
+from app.services import VoucherService, ReportService
 from app.utils.error_messages import friendly_error
 
 def render_import():
     """渲染凭证批量导入页面，支持模板下载与 Excel 上传导入。"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     with ui.element("div").classes("panel-grid-2"):
         # 左侧：上传 + 模板下载
         with ui.column().classes("gap-3"):
@@ -60,13 +56,24 @@ def render_import():
                                 ui.label(tip).classes("flex-grow text-sm")
 
 
+_IMPORT_IN_FLIGHT: set = set()
+
+
+def _get_export_dir() -> str:
+    """获取位于系统临时目录的导出工作目录路径（严禁污染项目源码树）。"""
+    return os.path.join(tempfile.gettempdir(), "nivo_exports")
+
+
 async def do_import(upload_event):
-    """异步读取上传的 Excel 文件并批量导入记账凭证数据。"""
-    import tempfile, os
+    """异步读取上传的 Excel 文件并批量导入记账凭证数据（含防连点与账套代数守卫）。"""
     lid = state.selected_ledger_id
     if not lid:
         show_toast("请先选择账套", "warning")
         return
+    snap_gen = getattr(state, "nav_generation", 0)
+    if lid in _IMPORT_IN_FLIGHT:
+        return
+    _IMPORT_IN_FLIGHT.add(lid)
     tmp_path = None
     try:
         if hasattr(upload_event, "file") and upload_event.file is not None:
@@ -75,6 +82,8 @@ async def do_import(upload_event):
         else:
             raw_bytes = upload_event.content.read()
             orig_name = getattr(upload_event, "name", "") or "import.xlsx"
+        if state.selected_ledger_id != lid or getattr(state, "nav_generation", 0) != snap_gen:
+            return
         ext = os.path.splitext(orig_name)[1].lower()
         if ext not in (".xlsx", ".xls", ".csv"):
             show_toast("仅支持 .xlsx、.xls 或 .csv 文件", "warning")
@@ -117,6 +126,8 @@ async def do_import(upload_event):
             except OSError:
                 pass
         show_toast(friendly_error(e, "批量导入凭证"), "error")
+    finally:
+        _IMPORT_IN_FLIGHT.discard(lid)
 
 
 def _generate_template():
@@ -180,15 +191,10 @@ def sanitize_spreadsheet_cell(value):
 
 def render_export():
     """渲染数据导出工作台及最近导出文件列表。"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
-    export_dir = os.path.join(os.path.dirname(__file__), "exports")
-    os.makedirs(export_dir, exist_ok=True)
+    export_dir = _get_export_dir()
 
     with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
@@ -240,8 +246,8 @@ def render_export():
 
 
 def _do_export_by_type(export_type):
-    """执行导出（无 loading 状态，供 loading 包装器调用）"""
-    export_dir = os.path.join(os.path.dirname(__file__), "exports")
+    """执行导出（文件落盘至系统临时目录，严禁污染项目源码树）。"""
+    export_dir = _get_export_dir()
     os.makedirs(export_dir, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     lid = state.selected_ledger_id

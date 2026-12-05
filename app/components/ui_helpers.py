@@ -33,8 +33,8 @@ def can_access_page(user, page: str, subtab: str = None) -> bool:
     return AuthService.check_permission(user, req_perm)
 
 
-def ensure_user_ledger_id():
-    """返回当前登录用户被授权的活动账套 ID（非管理员未绑定账套严格默认拒绝，严禁回退首个账套）。"""
+def resolve_active_ledger_id():
+    """按当前登录用户角色安全解析活动账套 ID（非管理员未绑定账套严格返回 None，禁止越权回落首账套）。"""
     user = state.current_user if isinstance(state.current_user, dict) else None
     if not user:
         state.selected_ledger_id = None
@@ -51,6 +51,11 @@ def ensure_user_ledger_id():
         if ledgers:
             state.selected_ledger_id = ledgers[0]["id"]
     return state.selected_ledger_id
+
+
+def ensure_user_ledger_id():
+    """返回当前登录用户被授权的活动账套 ID（委托角色安全解析函数 resolve_active_ledger_id）。"""
+    return resolve_active_ledger_id()
 
 
 def render_guarded_page():
@@ -179,13 +184,32 @@ def show_page_error(container, title="出错了", message="请稍后重试", ret
 # 导航到这些页面时需要保留 selected_voucher_no
 _PAGES_KEEPING_VOUCHER = {"voucher_detail", "journal"}
 
+# 合并工作台默认首子标签页（点击侧边栏/底栏主入口时用于复位默认首视图）
+_HUB_DEFAULT_SUBTABS = {
+    "journal": "list",
+    "invoices": "invoices",
+    "general_ledger": "general",
+    "charts": "charts",
+    "cashier": "reconcile",
+    "import_export": "import",
+    "reports_center": "balance_sheet",
+    "settings": "ledger",
+    "counterparties": "master",
+}
+
+# 非侧边栏直属子页到归属主菜单的映射（用于保持侧边栏分组展开与高亮同步）
+_SUBPAGE_SIDEBAR_MAP = {
+    "voucher_detail": "journal",
+    "setup_wizard": "settings",
+}
+
 
 def drill_down_to_voucher(voucher_no):
-    """报表钻取：从报表凭证号点击 → 跳转到记账凭证并定位该凭证"""
-    state.drill_down_voucher_no = voucher_no
+    """报表钻取：从报表或明细账点击凭证号 → 强制切换至凭证中心「凭证列表」并定位该凭证详情。"""
     state.selected_voucher_no = voucher_no
+    state.drill_down_voucher_no = None
     state.drill_down_account_code = None
-    navigate("journal")
+    navigate("journal", subtab="list", _keep_voucher=True)
 
 
 # 合并板块路由别名：所有旧独立页面 key 自动映射至对应合并工作台 + 目标子标签页（100% 向后兼容）
@@ -215,16 +239,8 @@ _MERGED_PAGE_ALIASES = {
 }
 
 
-def _sync_shell_after_nav(page: str, close_drawer: bool = True, resize_charts: bool = True):
-    """导航或切换标签后合并单次轻量 JS 同步侧边栏/底栏/标签滚位、按需收起抽屉并触发图表自适应。"""
-    import json as _json
-    pg_js = _json.dumps(str(page or ""))
-    js_parts = [f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem({pg_js})"]
-    if close_drawer:
-        js_parts.append("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer({fromNav:true})")
-    if resize_charts:
-        js_parts.append("window.nivoResponsive&&window.nivoResponsive.scheduleChartResize(120)")
-    js_code = ";".join(js_parts)
+def _run_js_safe(js_code: str) -> None:
+    """安全向当前活跃客户端下发前端脚本，兼容触发源槽位刚被清理的场景。"""
     try:
         ui.run_javascript(js_code)
     except RuntimeError:
@@ -236,25 +252,225 @@ def _sync_shell_after_nav(page: str, close_drawer: bool = True, resize_charts: b
                 pass
 
 
-def navigate(page):
-    """页面导航 — 每客户端独立 Tab 架构（支持合并板块自动定位子标签页）"""
-    alias = _MERGED_PAGE_ALIASES.get(page)
-    forced_subtab = None
-    if alias:
-        page, forced_subtab = alias
-        if getattr(state, "_hub_tabs", None) is None:
-            state._hub_tabs = {}
-        state._hub_tabs[page] = forced_subtab
+def _url_subtab_for(page: str, subtab=None) -> str:
+    """计算需要写入浏览器 URL 查询串的子标签键值（默认首子标签省略以保持 URL 简洁）。"""
+    effective = subtab if subtab is not None else ((getattr(state, "_hub_tabs", None) or {}).get(page) or "")
+    if not effective or effective == _HUB_DEFAULT_SUBTABS.get(page):
+        return ""
+    return str(effective)
 
-    if (
-        forced_subtab is None
-        and page == state.current_page
-        and state.tabs
-        and state.active_tab_idx < len(state.tabs)
-    ):
-        if state.tabs[state.active_tab_idx]["key"] == page:
-            _sync_shell_after_nav(page, close_drawer=True, resize_charts=False)
+
+def sync_url_subtab(page: str, subtab: str = "", replace: bool = True) -> None:
+    """将合并工作台内部子标签切换同步至浏览器地址栏，确保 F5 刷新停留在当前子页签。"""
+    import json as _json
+    pg_js = _json.dumps(str(page or "dashboard"))
+    sub_js = _json.dumps(_url_subtab_for(page, subtab))
+    rep_js = "true" if replace else "false"
+    _run_js_safe(f"window.nivoRouter&&window.nivoRouter.syncUrl({pg_js},{sub_js},{rep_js})")
+
+
+def _sync_nav_element_classes(page: str) -> None:
+    """同步服务端侧边栏与移动端底栏按钮激活类，防止 NiceGUI/Vue 重绘将高亮回弹至初始页。"""
+    canonical = _canonical_sidebar_page(page)
+    sync = getattr(state, "_shell_sync", None)
+    if not isinstance(sync, dict):
+        return
+    sb_btns = sync.get("sidebar_buttons")
+    if isinstance(sb_btns, dict):
+        dead_keys = []
+        for k, btn in sb_btns.items():
+            try:
+                _ = btn.client
+                if k == canonical:
+                    btn.classes(add="sidebar-menu-active")
+                else:
+                    btn.classes(remove="sidebar-menu-active")
+            except Exception:
+                dead_keys.append(k)
+        for k in dead_keys:
+            sb_btns.pop(k, None)
+    bn_btns = sync.get("bottom_nav_buttons")
+    if isinstance(bn_btns, dict):
+        dead_bn = []
+        for k, btn in bn_btns.items():
+            try:
+                _ = btn.client
+                if k == canonical:
+                    btn.classes(add="active")
+                else:
+                    btn.classes(remove="active")
+            except Exception:
+                dead_bn.append(k)
+        for k in dead_bn:
+            bn_btns.pop(k, None)
+
+
+def _sync_shell_after_nav(
+    page: str,
+    close_drawer: bool = True,
+    resize_charts: bool = True,
+    subtab=None,
+    push_history: bool = True,
+    replace_history: bool = False,
+    reset_scroll: bool = True,
+):
+    """导航或切换标签后合并单次轻量 JS：同步侧栏/底栏高亮、归零滚动条、同步浏览器历史、按需收抽屉与重绘图表。"""
+    import json as _json
+    _sync_nav_element_classes(page)
+    pg_js = _json.dumps(str(page or ""))
+    js_parts = [f"window.sidebarCtrl&&window.sidebarCtrl.setActiveItem({pg_js})"]
+    if reset_scroll:
+        js_parts.append("window.nivoResponsive&&window.nivoResponsive.resetScroll()")
+    if close_drawer:
+        js_parts.append("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer({fromNav:true})")
+    if push_history or replace_history:
+        sub_js = _json.dumps(_url_subtab_for(page, subtab))
+        rep_js = "true" if replace_history else "false"
+        js_parts.append(f"window.nivoRouter&&window.nivoRouter.syncUrl({pg_js},{sub_js},{rep_js})")
+    if resize_charts:
+        js_parts.append("window.nivoResponsive&&window.nivoResponsive.scheduleChartResize(120)")
+    _run_js_safe(";".join(js_parts))
+
+
+def _close_shell_dialogs():
+    """统一关闭并销毁壳层搜索弹窗与待办提醒弹窗，防止切页/切账套/登出后残留遮罩或旧数据。"""
+    _close_prev_search_dialog()
+    prev_notif = getattr(state, "_notif_dialog", None)
+    if prev_notif is not None:
+        try:
+            prev_notif.close()
+            prev_notif.delete()
+        except Exception:
+            pass
+        state._notif_dialog = None
+
+
+def _schedule_safe_nav(fn):
+    """在弹窗关闭后通过短延时定时器安全触发导航，避免销毁当前事件槽位；无事件循环时直接同步执行。"""
+    try:
+        ui.timer(0.02, fn, once=True)
+    except Exception:
+        fn()
+
+
+def _prepare_route_exit(
+    target_page: str,
+    *,
+    target_subtab=None,
+    keep_voucher: bool = False,
+    keep_drill: bool = False,
+):
+    """执行统一路由退出清场：关壳层弹窗、递增导航代数并按目标页精准清理过期跨页瞬态。"""
+    _close_shell_dialogs()
+    state.bump_nav_generation()
+    eff_keep_voucher = bool(keep_voucher) or (
+        target_page == "voucher_detail" and bool(state.selected_voucher_no)
+    )
+    eff_keep_drill = bool(keep_drill) or (
+        target_page == "general_ledger"
+        and bool(state.drill_down_account_code or getattr(state, "_drill_account_code", None))
+    )
+    eff_keep_template = (
+        target_page == "journal"
+        and target_subtab == "entry"
+        and bool(getattr(state, "_pending_template_id", None))
+    )
+    eff_keep_ai_draft = (
+        target_page == "journal"
+        and target_subtab == "entry"
+        and bool(getattr(state, "_pending_ai_voucher_draft", None))
+    )
+    state.clear_page_transient(
+        target_page=target_page,
+        keep_voucher=eff_keep_voucher,
+        keep_drill=eff_keep_drill,
+        keep_template=eff_keep_template,
+        keep_ai_draft=eff_keep_ai_draft,
+    )
+
+
+def navigate(page, subtab=None, push_history: bool = True, *, _keep_voucher: bool = False, _keep_drill: bool = False):
+    """页面导航 — 每客户端独立 Tab 架构（支持显式 subtab、合并别名、URL 历史同步与离页脏态清理）。"""
+    alias = _MERGED_PAGE_ALIASES.get(page)
+    forced_subtab = subtab
+    if alias:
+        page, alias_subtab = alias
+        if not forced_subtab:
+            forced_subtab = alias_subtab
+
+    if getattr(state, "_hub_tabs", None) is None:
+        state._hub_tabs = {}
+
+    default_sub = _HUB_DEFAULT_SUBTABS.get(page)
+    has_incoming_drill = bool(_keep_drill) or bool(
+        page == "general_ledger"
+        and (state.drill_down_account_code or getattr(state, "_drill_account_code", None))
+    )
+    has_incoming_voucher = bool(_keep_voucher) or (
+        page == "voucher_detail" and bool(state.selected_voucher_no)
+    )
+
+    if forced_subtab is not None:
+        state._hub_tabs[page] = forced_subtab
+        effective_subtab = forced_subtab
+    elif default_sub is not None:
+        cur_sub = state._hub_tabs.get(page, default_sub)
+        if (
+            page == state.current_page
+            and state.tabs
+            and state.active_tab_idx < len(state.tabs)
+            and state.tabs[state.active_tab_idx]["key"] == page
+        ):
+            # 同页再次点击主菜单：若停在非首子页、带有旧凭证详情或旧账簿钻取，则复位至默认首视图
+            need_reset = (
+                cur_sub != default_sub
+                or (page == "journal" and bool(state.selected_voucher_no) and not has_incoming_voucher)
+                or (
+                    page == "general_ledger"
+                    and (bool(getattr(state, "_al_selected_code", None)) or bool(getattr(state, "_gl_selected_code", "")))
+                    and not has_incoming_drill
+                )
+            )
+            if not need_reset:
+                _close_shell_dialogs()
+                _sync_shell_after_nav(
+                    page,
+                    close_drawer=True,
+                    resize_charts=False,
+                    subtab="",
+                    push_history=False,
+                    reset_scroll=True,
+                )
+                return
+        # 正常从主菜单进入合并工作台时复位默认首子标签，防止跨入口死粘上次钻取或录入子页
+        state._hub_tabs[page] = default_sub
+        effective_subtab = default_sub
+    else:
+        effective_subtab = ""
+        if (
+            page == state.current_page
+            and state.tabs
+            and state.active_tab_idx < len(state.tabs)
+            and state.tabs[state.active_tab_idx]["key"] == page
+            and not (page == "voucher_detail" and has_incoming_voucher)
+        ):
+            _close_shell_dialogs()
+            _sync_shell_after_nav(
+                page,
+                close_drawer=True,
+                resize_charts=False,
+                subtab="",
+                push_history=False,
+                reset_scroll=True,
+            )
             return
+
+    _prepare_route_exit(
+        page,
+        target_subtab=effective_subtab,
+        keep_voucher=has_incoming_voucher,
+        keep_drill=has_incoming_drill,
+    )
 
     # 查找是否已有该页面的 tab
     existing_idx = None
@@ -272,12 +488,15 @@ def navigate(page):
 
     state.current_page = page
 
-    # 仅在导航到与凭证无关的页面时清理选中凭证
-    if page not in _PAGES_KEEPING_VOUCHER:
-        state.selected_voucher_no = None
-
-    # 先同步 sidebar / bottom-nav active 状态并收起移动抽屉（避免 _rebuild_tabs 清理触发源导致脚本丢弃）
-    _sync_shell_after_nav(page, close_drawer=True)
+    # 先同步 sidebar / bottom-nav active 状态、归零滚动条、更新浏览器 URL 并收起移动抽屉
+    _sync_shell_after_nav(
+        page,
+        close_drawer=True,
+        resize_charts=True,
+        subtab=effective_subtab,
+        push_history=push_history,
+        reset_scroll=True,
+    )
 
     # 同步即时重建 tab 栏与内容区（不再在按钮 slot 内创建泄漏的 ui.timer）
     _rebuild_tabs()
@@ -360,10 +579,14 @@ def do_inline_search(search_input):
                     def make_click(vno=vno):
                         """构造凭证搜索结果行的点击跳转回调。"""
                         def handler(_e=None):
-                            """关闭搜索弹窗并跳转到指定凭证详情页。"""
-                            dialog.close()
+                            """关闭搜索弹窗、清空搜索框并跳转至凭证中心列表定位该凭证详情。"""
+                            try:
+                                search_input.set_value("")
+                            except Exception:
+                                pass
+                            _close_prev_search_dialog()
                             state.selected_voucher_no = vno
-                            navigate("voucher_detail")
+                            _schedule_safe_nav(lambda _v=vno: (setattr(state, "selected_voucher_no", _v), navigate("journal", subtab="list", _keep_voucher=True)))
                         return handler
 
                     with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
@@ -383,10 +606,14 @@ def do_inline_search(search_input):
                     def make_acct_click(c=code):
                         """构造科目搜索结果行的点击跳转回调。"""
                         def handler(_e=None):
-                            """关闭搜索弹窗并钻取到指定科目明细账。"""
-                            dialog.close()
+                            """关闭搜索弹窗、清空搜索框并钻取到指定科目明细账。"""
+                            try:
+                                search_input.set_value("")
+                            except Exception:
+                                pass
+                            _close_prev_search_dialog()
                             state.drill_down_account_code = c
-                            navigate("account_ledger")
+                            _schedule_safe_nav(lambda _c=c: (setattr(state, "drill_down_account_code", _c), navigate("general_ledger", subtab="detail", _keep_drill=True)))
                         return handler
 
                     with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
@@ -446,11 +673,10 @@ def open_global_search():
                         def make_click(vno=vno):
                             """构造全局搜索凭证行的点击跳转回调。"""
                             def handler(_e=None):
-                                """关闭全局搜索弹窗并跳转到凭证中心定位指定凭证。"""
-                                dialog.close()
+                                """关闭全局搜索弹窗并跳转到凭证中心列表定位指定凭证详情。"""
+                                _close_prev_search_dialog()
                                 state.selected_voucher_no = vno
-                                state.drill_down_voucher_no = vno
-                                navigate("journal")
+                                _schedule_safe_nav(lambda _v=vno: (setattr(state, "selected_voucher_no", _v), navigate("journal", subtab="list", _keep_voucher=True)))
                             return handler
 
                         with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
@@ -471,10 +697,10 @@ def open_global_search():
                         def make_acct_click(c=code):
                             """构造全局搜索科目行的点击跳转回调。"""
                             def handler(_e=None):
-                                """关闭全局搜索弹窗并钻取到账簿查询页筛选指定科目。"""
-                                dialog.close()
+                                """关闭全局搜索弹窗并钻取到账簿查询「科目明细账」筛选指定科目。"""
+                                _close_prev_search_dialog()
                                 state.drill_down_account_code = c
-                                navigate("general_ledger")
+                                _schedule_safe_nav(lambda _c=c: (setattr(state, "drill_down_account_code", _c), navigate("general_ledger", subtab="detail", _keep_drill=True)))
                             return handler
 
                         with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
@@ -569,7 +795,8 @@ def _rebuild_tab_bar():
 
 
 def _rebuild_tab_content():
-    """重渲染当前 tab 的内容区（先快照容器再 clear，杜绝触发源槽位失效致白屏；异常经 friendly_error 脱敏）。"""
+    """重渲染当前 tab 的内容区（先对齐壳层选择器再快照容器清空，杜绝触发源槽位失效致白屏；异常经 friendly_error 脱敏）。"""
+    sync_shell_selectors()
     container = state.tab_contents
     if container is None:
         return
@@ -593,37 +820,71 @@ def _rebuild_tab_content():
 
 
 def switch_tab(idx):
-    """切换到指定索引的 tab（先发送壳层同步 JS 再重建内容区，避免点击源槽位被销毁）。"""
+    """切换到指定索引的 tab（退出清理弹窗与跨页脏态、同步 URL 与滚位，再重建内容区）。"""
     if idx < 0 or idx >= len(state.tabs):
         return
     if idx == state.active_tab_idx:
         return
     target_page = state.tabs[idx]["key"]
+    target_subtab = (getattr(state, "_hub_tabs", None) or {}).get(target_page)
+    _prepare_route_exit(
+        target_page,
+        target_subtab=target_subtab,
+        keep_voucher=(target_page in _PAGES_KEEPING_VOUCHER and bool(state.selected_voucher_no)),
+    )
     state.active_tab_idx = idx
     state.current_page = target_page
-    _sync_shell_after_nav(target_page, close_drawer=False)
+    _sync_shell_after_nav(
+        target_page,
+        close_drawer=False,
+        resize_charts=True,
+        subtab=target_subtab,
+        push_history=True,
+        reset_scroll=True,
+    )
     _rebuild_tabs()
 
 
 def close_tab(idx):
-    """关闭指定索引的 tab（先发送壳层同步 JS 再重建标签栏与内容区，避免关闭按钮槽位被销毁）。"""
+    """关闭指定索引的 tab（关闭非激活 tab 仅重绘标签栏绝不清空当前页表单；关闭激活 tab 则安全切换邻近页）。"""
     tabs = state.tabs
     if idx < 0 or idx >= len(tabs):
         return
+    closing_active = (idx == state.active_tab_idx)
+    closed_key = tabs[idx]["key"]
     tabs.pop(idx)
+
+    # 清理已关闭工作台的陈旧子标签记忆，防止下次重新打开粘滞旧子页
+    hub_tabs = getattr(state, "_hub_tabs", None)
+    if isinstance(hub_tabs, dict):
+        hub_tabs.pop(closed_key, None)
+
+    if not closing_active:
+        if idx < state.active_tab_idx:
+            state.active_tab_idx -= 1
+        _rebuild_tab_bar()
+        return
+
     if len(tabs) == 0:
         state.tabs = [{"key": "dashboard", "label": state.get_tab_label("dashboard")}]
         state.active_tab_idx = 0
         state.current_page = "dashboard"
     else:
-        if idx == state.active_tab_idx:
-            new_idx = max(0, idx - 1)
-            state.active_tab_idx = new_idx
-            state.current_page = tabs[new_idx]["key"]
-        elif idx < state.active_tab_idx:
-            state.active_tab_idx -= 1
+        new_idx = max(0, idx - 1)
+        state.active_tab_idx = new_idx
+        state.current_page = tabs[new_idx]["key"]
+
     target_page = state.current_page
-    _sync_shell_after_nav(target_page, close_drawer=False)
+    target_subtab = (getattr(state, "_hub_tabs", None) or {}).get(target_page)
+    _prepare_route_exit(target_page, target_subtab=target_subtab)
+    _sync_shell_after_nav(
+        target_page,
+        close_drawer=False,
+        resize_charts=True,
+        subtab=target_subtab,
+        push_history=True,
+        reset_scroll=True,
+    )
     _rebuild_tabs()
 
 
@@ -672,8 +933,11 @@ def _get_shell_sync():
             "ledger_selects": [],
             "year_selects": [],
             "month_selects": [],
+            "notif_badges": [],
         }
         state._shell_sync = sync
+    else:
+        sync.setdefault("notif_badges", [])
     return sync
 
 
@@ -746,8 +1010,89 @@ def _sync_select_list(selects, target_val):
     selects[:] = alive
 
 
+def sync_shell_selectors():
+    """幂等对齐桌面顶栏与手机上下文条中的账套、年份与月份下拉控件，消除子页改期间后的显示撕裂。"""
+    if getattr(state, "_syncing_shell", False):
+        return
+    sync = getattr(state, "_shell_sync", None)
+    if not isinstance(sync, dict):
+        return
+    state._syncing_shell = True
+    try:
+        if state.selected_ledger_id is not None:
+            _sync_select_list(sync.get("ledger_selects", []), state.selected_ledger_id)
+        y, m = _clamp_period(state.selected_year, state.selected_month)
+        _sync_select_list(sync.get("year_selects", []), y)
+        _sync_select_list(sync.get("month_selects", []), m)
+    finally:
+        state._syncing_shell = False
+
+
+def refresh_notif_badge(count=None) -> int:
+    """实时重算并更新桌面顶栏待办红点角标（切账套、开待办中心与建账套后同步调用）。"""
+    sync = _get_shell_sync()
+    badges = sync.get("notif_badges", [])
+    cnt = count
+    if cnt is None:
+        cnt = 0
+        try:
+            lid = state.selected_ledger_id
+            if lid and state.current_user:
+                from app.services import PortalService as _PortalSvc
+                cnt = int((_PortalSvc.get_accountant_notifications(int(lid)) or {}).get("total_badge") or 0)
+        except Exception:
+            cnt = 0
+    cnt = max(0, int(cnt or 0))
+    label = "99+" if cnt > 99 else str(cnt)
+    alive = []
+    for badge in badges:
+        try:
+            _ = badge.client
+            badge.set_text(label)
+            badge.set_visibility(cnt > 0)
+            alive.append(badge)
+        except Exception:
+            continue
+    badges[:] = alive
+    return cnt
+
+
+def refresh_ledger_selector(select_ledger_id=None):
+    """重新加载授权账套列表并同步刷新顶栏与手机上下文条的账套下拉选项及待办角标。"""
+    sync = _get_shell_sync()
+    sync.pop("ledgers_cache", None)
+    ledgers = _resolve_authorized_ledgers(use_session_cache=False)
+    ledger_options = {l["id"]: l["name"] for l in ledgers}
+    if select_ledger_id is not None and select_ledger_id in ledger_options:
+        state.selected_ledger_id = select_ledger_id
+    elif state.selected_ledger_id not in ledger_options and ledgers:
+        state.selected_ledger_id = ledgers[0]["id"]
+    state._syncing_shell = True
+    try:
+        alive = []
+        for sel in sync.get("ledger_selects", []):
+            try:
+                _ = sel.client
+                if hasattr(sel, "set_options"):
+                    sel.set_options(ledger_options, value=state.selected_ledger_id)
+                else:
+                    sel.options = ledger_options
+                    sel.set_value(state.selected_ledger_id)
+                    sel.update()
+                alive.append(sel)
+            except Exception:
+                continue
+        sync["ledger_selects"][:] = alive
+        y, m = _clamp_period(state.selected_year, state.selected_month)
+        _sync_select_list(sync.get("year_selects", []), y)
+        _sync_select_list(sync.get("month_selects", []), m)
+    finally:
+        state._syncing_shell = False
+    refresh_notif_badge()
+
+
 def _apply_ledger_change(new_ledger_id):
-    """统一处理账套切换：校验权限、自动定位最新有数据期间并同步桌面顶栏与手机上下文条。"""
+    """统一处理账套切换：校验权限、清空跨账套脏态与弹窗、重算期间与待办红点并刷新当前页。"""
     if getattr(state, "_syncing_shell", False):
         return
     _cur = state.current_user if isinstance(state.current_user, dict) else None
@@ -755,33 +1100,42 @@ def _apply_ledger_change(new_ledger_id):
         return
     if new_ledger_id == state.selected_ledger_id:
         return
+    _close_shell_dialogs()
     sync = _get_shell_sync()
     state._syncing_shell = True
     try:
+        state.clear_ledger_scoped()
         state.selected_ledger_id = new_ledger_id
-        state._dashboard_cache = None
         _auto_set_period(new_ledger_id)
         _sync_select_list(sync["ledger_selects"], state.selected_ledger_id)
         _sync_select_list(sync["year_selects"], state.selected_year)
         _sync_select_list(sync["month_selects"], state.selected_month)
     finally:
         state._syncing_shell = False
-    refresh_main()
+    refresh_notif_badge()
+    if state.current_page == "voucher_detail":
+        navigate("journal", subtab="list", push_history=True)
+    else:
+        refresh_main()
 
 
 def _apply_period_shift(delta):
-    """按月步进切换会计期间（±1月，钳制在 2020-01 至 2030-12），并双向同步桌面顶栏与手机上下文条选择器。"""
+    """按月步进切换会计期间（±1月，钳制在 2020-01 至 2030-12），清理旧月选中凭证并双向同步选择器。"""
     if getattr(state, "_syncing_shell", False):
         return
     y, m = _clamp_period(state.selected_year, state.selected_month + int(delta))
     if y == state.selected_year and m == state.selected_month:
         return
+    _close_prev_search_dialog()
     sync = _get_shell_sync()
     state._syncing_shell = True
     try:
         state.selected_year = y
         state.selected_month = m
+        state.selected_voucher_no = None
         state._dashboard_cache = None
+        state._dashboard_cache_key = None
+        state.bump_nav_generation()
         _sync_select_list(sync["year_selects"], y)
         _sync_select_list(sync["month_selects"], m)
     finally:
@@ -790,17 +1144,21 @@ def _apply_period_shift(delta):
 
 
 def _apply_year_change(new_year):
-    """统一处理年份下拉变更并双向同步桌面顶栏与手机上下文条。"""
+    """统一处理年份下拉变更，清理旧期选中凭证并双向同步桌面顶栏与手机上下文条。"""
     if getattr(state, "_syncing_shell", False) or new_year is None:
         return
     y = max(_PERIOD_MIN_YEAR, min(_PERIOD_MAX_YEAR, int(new_year)))
     if y == state.selected_year:
         return
+    _close_prev_search_dialog()
     sync = _get_shell_sync()
     state._syncing_shell = True
     try:
         state.selected_year = y
+        state.selected_voucher_no = None
         state._dashboard_cache = None
+        state._dashboard_cache_key = None
+        state.bump_nav_generation()
         _sync_select_list(sync["year_selects"], y)
     finally:
         state._syncing_shell = False
@@ -808,17 +1166,21 @@ def _apply_year_change(new_year):
 
 
 def _apply_month_change(new_month):
-    """统一处理月份下拉变更并双向同步桌面顶栏与手机上下文条。"""
+    """统一处理月份下拉变更，清理旧期选中凭证并双向同步桌面顶栏与手机上下文条。"""
     if getattr(state, "_syncing_shell", False) or new_month is None:
         return
     m = max(1, min(12, int(new_month)))
     if m == state.selected_month:
         return
+    _close_prev_search_dialog()
     sync = _get_shell_sync()
     state._syncing_shell = True
     try:
         state.selected_month = m
+        state.selected_voucher_no = None
         state._dashboard_cache = None
+        state._dashboard_cache_key = None
+        state.bump_nav_generation()
         _sync_select_list(sync["month_selects"], m)
     finally:
         state._syncing_shell = False
@@ -844,6 +1206,7 @@ def _open_notification_center():
     except Exception as e:
         show_toast(friendly_error(e, "加载待办提醒", logger_obj=_logger), "error")
         return
+    refresh_notif_badge(data.get("total_badge", 0))
     counts = data.get("counts") or {}
     items = data.get("items") or []
 
@@ -851,11 +1214,14 @@ def _open_notification_center():
     state._notif_dialog = dlg
 
     def _close_dlg():
-        """关闭当前待办提醒弹窗。"""
+        """关闭并销毁当前待办提醒弹窗并清空状态引用。"""
         try:
             dlg.close()
+            dlg.delete()
         except Exception:
             pass
+        if getattr(state, "_notif_dialog", None) is dlg:
+            state._notif_dialog = None
 
     with dlg, ui.card().classes("w-[520px] max-w-full"):
         with ui.card_section().classes("row items-center justify-between pb-2"):
@@ -882,12 +1248,9 @@ def _open_notification_center():
                     sev_col = {"negative": "negative", "warning": "orange", "info": "blue"}.get(it.get("severity"), "primary")
 
                     def _jump(_e=None, pg=it["page"], st=it["subtab"]):
-                        """点击待办条目后定位对应工作台子标签并关闭待办弹窗。"""
-                        if getattr(state, "_hub_tabs", None) is None:
-                            state._hub_tabs = {}
-                        state._hub_tabs[pg] = st
-                        dlg.close()
-                        navigate(pg)
+                        """点击待办条目后先关窗再延迟安全切换至对应工作台子标签。"""
+                        _close_dlg()
+                        _schedule_safe_nav(lambda _p=pg, _s=st: navigate(_p, subtab=_s))
 
                     with ui.row().classes("w-full items-center justify-between p-2.5 rounded border cursor-pointer hover:bg-grey-1").style("border-color:#E2E8F0").on("click", _jump):
                         with ui.column().classes("gap-0 flex-1 min-w-0"):
@@ -898,19 +1261,13 @@ def _open_notification_center():
             with ui.row().classes("gap-1"):
                 def _go_aging():
                     """快捷跳转至客户与往来的账龄分析及催收子标签页。"""
-                    if getattr(state, "_hub_tabs", None) is None:
-                        state._hub_tabs = {}
-                    state._hub_tabs["counterparties"] = "aging"
-                    dlg.close()
-                    navigate("counterparties")
+                    _close_dlg()
+                    _schedule_safe_nav(lambda: navigate("counterparties", subtab="aging"))
 
                 def _go_portal_tab():
                     """快捷跳转至客户与往来的客户自助协同子标签页。"""
-                    if getattr(state, "_hub_tabs", None) is None:
-                        state._hub_tabs = {}
-                    state._hub_tabs["counterparties"] = "portal"
-                    dlg.close()
-                    navigate("counterparties")
+                    _close_dlg()
+                    _schedule_safe_nav(lambda: navigate("counterparties", subtab="portal"))
 
                 ui.button("账龄与催收", on_click=_go_aging).props("flat dense no-caps size=sm color=primary")
                 ui.button("客户自助协同", on_click=_go_portal_tab).props("flat dense no-caps size=sm color=primary")
@@ -919,16 +1276,27 @@ def _open_notification_center():
 
 
 def _do_shell_logout():
-    """执行统一登出并收起移动端抽屉。"""
+    """执行统一登出：关壳层弹窗、清理 AI 用户对话缓存、全量重置客户端状态、收抽屉并清除服务端会话。"""
     from app.pages.auth import do_logout
-    ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
+    uid = state.current_user.get("id") if isinstance(state.current_user, dict) else None
+    _close_shell_dialogs()
+    try:
+        from app.pages import ai_assistant as _ai_mod
+        _clear_ai = getattr(_ai_mod, "clear_user_chat_cache", None)
+        if callable(_clear_ai):
+            _clear_ai(uid)
+    except Exception:
+        pass
+    _run_js_safe("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
+    state.reset_current()
     do_logout()
 
 
 def _auto_set_period(ledger_id):
-    """切换账套时自动设置到有数据的年月"""
+    """切换账套时自动定位该账套最新有已过账凭证的年月；若为空账套则回落当前自然年月。"""
     conn = None
     try:
+        from datetime import datetime as _dt
         import sqlite3
         from database.connection import DB_PATH
         conn = sqlite3.connect(DB_PATH)
@@ -942,6 +1310,9 @@ def _auto_set_period(ledger_id):
         row = c.fetchone()
         if row:
             state.selected_year, state.selected_month = _clamp_period(int(row[0]), int(row[1]))
+        else:
+            now = _dt.now()
+            state.selected_year, state.selected_month = _clamp_period(now.year, now.month)
     except Exception:
         pass
     finally:
@@ -1027,9 +1398,10 @@ def render_header():
                     with ui.element("div").classes("header-notif-wrapper"):
                         ui.button(icon="notifications", color=None, on_click=_open_notification_center) \
                             .props('flat dense round aria-label="实时待办提醒"').classes("header-icon-btn").tooltip("实时待办与催收提醒中心")
-                        if _notif_cnt > 0:
-                            lbl_cnt = "99+" if _notif_cnt > 99 else str(_notif_cnt)
-                            ui.badge(lbl_cnt, color="negative").props("floating rounded").classes("text-[10px]")
+                        lbl_cnt = "99+" if _notif_cnt > 99 else str(_notif_cnt)
+                        notif_badge = ui.badge(lbl_cnt, color="negative").props("floating rounded").classes("text-[10px]")
+                        notif_badge.set_visibility(_notif_cnt > 0)
+                        sync["notif_badges"].append(notif_badge)
 
                     _username = state.current_user.get("username", "") if state.current_user else ""
                     first_letter = _username[0].upper() if _username else "U"
@@ -1246,18 +1618,30 @@ def _get_item_svg(key: str) -> str:
     return _ITEM_SVGS.get(key, _svg('<circle cx="12" cy="12" r="3"/>', 14, 1.8))
 
 
+def _canonical_sidebar_page(page_key: str) -> str:
+    """将任意页面标识（含合并别名与非菜单子页）归一化为侧边栏与底部导航对应主菜单标识。"""
+    alias = _MERGED_PAGE_ALIASES.get(page_key)
+    canonical = alias[0] if alias else page_key
+    return _SUBPAGE_SIDEBAR_MAP.get(canonical, canonical)
+
+
 def _find_owner_group(page_key: str) -> str:
-    """查找页面所属的一级分组键，默认返回 work。"""
+    """查找页面（含合并别名与子页映射）所属的一级侧边栏分组键，默认返回 work。"""
+    canonical = _canonical_sidebar_page(page_key)
     for group in _nav_groups:
         for k, _label, _icon in group["items"]:
-            if k == page_key:
+            if k == canonical:
                 return group["key"]
     return "work"
 
 
 def _build_sidebar_content(sidebar_el):
     """构建稳定、免重建的语义化侧边栏 DOM（桌面手风琴 + 平板/手机抽屉品牌头与账号快捷操作区）"""
-    active_group = _find_owner_group(state.current_page)
+    canonical_page = _canonical_sidebar_page(state.current_page)
+    active_group = _find_owner_group(canonical_page)
+    sync = _get_shell_sync()
+    sb_btns = {}
+    sync["sidebar_buttons"] = sb_btns
     from app.version import BRAND_NAME, VERSION_NAME
 
     # ── 移动端/竖屏平板抽屉顶部品牌栏（桌面端隐藏） ──
@@ -1287,7 +1671,7 @@ def _build_sidebar_content(sidebar_el):
                 items = group["items"]
                 group_svg = _GROUP_SVGS.get(gkey, _svg('<circle cx="12" cy="12" r="6"/>'))
                 is_expanded = bool(state.sidebar_group_expanded.get(gkey, gkey == active_group))
-                has_active_child = any(k == state.current_page for k, _, _ in items)
+                has_active_child = any(k == canonical_page for k, _, _ in items)
 
                 block_cls = "sidebar-group-block"
                 if is_expanded:
@@ -1317,13 +1701,15 @@ def _build_sidebar_content(sidebar_el):
                     with ui.element("div").classes("sidebar-group-body"):
                         with ui.element("div").props(f'data-group-items="{gkey}"').classes("sidebar-group-body-inner"):
                             for key, label, _item_icon in items:
-                                is_active = state.current_page == key
+                                is_active = canonical_page == key
                                 btn_classes = "sidebar-menu-item" + (" sidebar-menu-active" if is_active else "")
                                 _p = (
                                     f'flat no-caps align="left" draggable="true" '
                                     f'data-page="{key}" data-label="{label}" data-group="{gkey}"'
                                 )
-                                with ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes):
+                                btn = ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes)
+                                sb_btns[key] = btn
+                                with btn:
                                     ui.html(
                                         f'<span class="sidebar-item-grip" title="拖拽排序菜单" aria-hidden="true">{_GRIP_SVG}</span>'
                                         f'<span class="sidebar-item-icon" aria-hidden="true">{_get_item_svg(key)}</span>'
@@ -1336,13 +1722,15 @@ def _build_sidebar_content(sidebar_el):
             ui.html('<div class="sidebar-group-divider sidebar-bottom-divider" aria-hidden="true"></div>', sanitize=False).classes("sidebar-contents")
             with ui.element("div").props('id="sidebarUtilityList"').classes("sidebar-utility-list"):
                 for key, label, _item_icon in _bottom_items:
-                    is_active = state.current_page == key
+                    is_active = canonical_page == key
                     btn_classes = "sidebar-menu-item sidebar-utility-item" + (" sidebar-menu-active" if is_active else "")
                     _p = (
                         f'flat no-caps align="left" draggable="true" '
                         f'data-page="{key}" data-label="{label}" data-utility="true"'
                     )
-                    with ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes):
+                    btn = ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes)
+                    sb_btns[key] = btn
+                    with btn:
                         ui.html(
                             f'<span class="sidebar-item-grip" title="拖拽排序" aria-hidden="true">{_GRIP_SVG}</span>'
                             f'<span class="sidebar-item-icon sidebar-utility-icon" aria-hidden="true">{_get_item_svg(key)}</span>'
@@ -1358,12 +1746,12 @@ def _build_sidebar_content(sidebar_el):
 
                 def _drawer_open_search():
                     """收起抽屉后打开全局搜索弹窗。"""
-                    ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
+                    _run_js_safe("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
                     open_global_search()
 
                 def _drawer_open_notif():
                     """收起抽屉后打开实时待办中心。"""
-                    ui.run_javascript("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
+                    _run_js_safe("window.sidebarCtrl&&window.sidebarCtrl.closeDrawer()")
                     _open_notification_center()
 
                 with ui.element("div").classes("sidebar-drawer-account"):
@@ -1447,7 +1835,10 @@ def render_mobile_shell():
         ("ai_assistant", "AI"),
         last_item,
     ]
-    cur_page = state.current_page
+    cur_page = _canonical_sidebar_page(state.current_page)
+    sync = _get_shell_sync()
+    bn_btns = {}
+    sync["bottom_nav_buttons"] = bn_btns
     with ui.element("nav").props('id="bottomNav" role="navigation" aria-label="移动端快捷导航"').classes("bottom-nav"):
         for key, label in bottom_entries:
             is_active = (cur_page == key)
@@ -1456,6 +1847,7 @@ def render_mobile_shell():
             btn = ui.element("button").props(
                 f'type="button" data-page="{key}" aria-label="{label}"{aria_cur}'
             ).classes(item_cls)
+            bn_btns[key] = btn
             btn.on("click", lambda _e=None, k=key: navigate(k))
             with btn:
                 icon_svg = _BOTTOM_NAV_SVGS.get(key, _get_item_svg(key))

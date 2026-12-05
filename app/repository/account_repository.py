@@ -1,10 +1,11 @@
 """科目与资金账户仓储 — 管理会计科目、银行账户、银行对账单与辅助核算项目。"""
+from collections import Counter
 from sqlalchemy import case, select, and_, func, text
 from app.models.account import Account
 from app.models.voucher import Voucher, JournalEntry
 from app.models.bank_account import BankAccount, BankStatement
 from app.models.auxiliary import AuxiliaryCategory, VoucherEntryAuxiliary
-from app.models.base import get_db as _default_get_db, get_db, get_read_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db, get_write_db
 from .base import BaseRepository
 
 
@@ -247,31 +248,73 @@ class BankAccountRepository(BaseRepository):
             return stmt
 
     async def import_statements(self, bank_account_id: int, rows: list) -> int:
-        """导入规范化银行流水，金额统一以分存储。"""
+        """在串行写事务内导入规范化银行流水（以分存储），按特征频次比对防重拦截连点与重复导入。"""
         imported = 0
-        async with get_db() as session:
+        normalized_rows = []
+        for row in (rows or []):
+            if "amount" in row and "direction" in row:
+                amount = int(round(float(row.get("amount") or 0) * 100))
+                direction = row.get("direction")
+                debit = amount if direction == "credit" else 0
+                credit = amount if direction == "debit" else 0
+                transaction_date = str(row.get("date") or "").strip()
+            else:
+                debit = int(row.get("debit") or 0)
+                credit = int(row.get("credit") or 0)
+                transaction_date = str(row.get("transaction_date") or "").strip()
+            stmt_date = str(row.get("statement_date") or transaction_date or "").strip()
+            summary = str(row.get("summary") or "").strip()
+            ref_no = str(row.get("reference_no") or "").strip()
+            normalized_rows.append((stmt_date, transaction_date, summary, debit, credit, ref_no))
+
+        if not normalized_rows:
+            return 0
+
+        async with get_write_db() as session:
             bank_account = await session.get(BankAccount, bank_account_id)
             if bank_account is None:
                 raise ValueError("银行账户不存在")
-            for row in rows:
-                if "amount" in row and "direction" in row:
-                    amount = int(round(float(row.get("amount") or 0) * 100))
-                    direction = row.get("direction")
-                    debit = amount if direction == "credit" else 0
-                    credit = amount if direction == "debit" else 0
-                    transaction_date = row.get("date")
-                else:
-                    debit = int(row.get("debit") or 0)
-                    credit = int(row.get("credit") or 0)
-                    transaction_date = row.get("transaction_date")
+
+            # 按日期窗口加载已有流水频次，拦截连点与重复文件导入同时保留单文件内真实同日等额多笔业务
+            tx_dates = list({r[1] for r in normalized_rows if r[1]})
+            existing_counts: Counter = Counter()
+            if tx_dates:
+                ex_res = await session.execute(
+                    select(
+                        BankStatement.transaction_date,
+                        BankStatement.debit,
+                        BankStatement.credit,
+                        BankStatement.summary,
+                        BankStatement.reference_no,
+                    ).where(
+                        BankStatement.bank_account_id == bank_account_id,
+                        BankStatement.transaction_date.in_(tx_dates),
+                    )
+                )
+                for ex_date, ex_dr, ex_cr, ex_sum, ex_ref in ex_res.all():
+                    fp = (
+                        str(ex_date or "").strip(),
+                        int(ex_dr or 0),
+                        int(ex_cr or 0),
+                        str(ex_sum or "").strip(),
+                        str(ex_ref or "").strip(),
+                    )
+                    existing_counts[fp] += 1
+
+            seen_in_batch: Counter = Counter()
+            for stmt_date, transaction_date, summary, debit, credit, ref_no in normalized_rows:
+                fp = (transaction_date, debit, credit, summary, ref_no)
+                seen_in_batch[fp] += 1
+                if seen_in_batch[fp] <= existing_counts[fp]:
+                    continue
                 stmt = BankStatement(
                     bank_account_id=bank_account_id,
-                    statement_date=row.get("statement_date") or transaction_date,
+                    statement_date=stmt_date or transaction_date,
                     transaction_date=transaction_date,
-                    summary=row.get("summary", ""),
+                    summary=summary,
                     debit=debit,
                     credit=credit,
-                    reference_no=row.get("reference_no", ""),
+                    reference_no=ref_no,
                 )
                 session.add(stmt)
                 imported += 1

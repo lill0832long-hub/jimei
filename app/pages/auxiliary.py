@@ -1,8 +1,8 @@
 """辅助核算"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
-from app.services import LedgerService, AccountService
+from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
+from app.services import AccountService
 from app.repository.ai_repository import AiRepository
 from app.utils.error_messages import friendly_error
 
@@ -135,11 +135,9 @@ def _do_query_multi_dim(cust_sel, prod_sel, region_sel, result_table):
 
 def render_auxiliary():
     """辅助核算 — 自定义维度+多维度组合查询+维度余额表"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
+    if not lid:
+        return
 
     # 加载辅助核算数据
     aux_data = {}

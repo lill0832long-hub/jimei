@@ -1001,39 +1001,39 @@ def add_scheduled_voucher(ledger_id: int, name: str, cron_expression: str, templ
     clear_query_cache()
 
 def run_scheduled_voucher(scheduled_id: int) -> str:
-    """执行定时凭证任务，生成实际凭证"""
+    """执行定时凭证任务：先读取并关闭读连接，再校验结账锁并经统一凭证服务生成草稿凭证。"""
     from datetime import datetime
+    from app.services.voucher_service import VoucherService
+
     conn = get_conn()
     try:
         sv = conn.execute("SELECT * FROM scheduled_vouchers WHERE id = ?", (scheduled_id,)).fetchone()
         if not sv:
-            conn.close()
             raise ValueError("定时任务不存在")
-
-        entries = []
-        if sv["template_id"]:
-            tpl = conn.execute("SELECT entries FROM voucher_templates WHERE id = ?", (sv["template_id"],)).fetchone()
-            if tpl:
-                entries = json.loads(tpl["entries"])
-        else:
-            conn.close()
+        if not sv["template_id"]:
             raise ValueError("定时任务未关联凭证模板")
-
+        tpl = conn.execute("SELECT entries FROM voucher_templates WHERE id = ?", (sv["template_id"],)).fetchone()
+        entries = json.loads(tpl["entries"]) if tpl and tpl["entries"] else []
         if not entries:
-            conn.close()
             raise ValueError("凭证模板分录为空")
-
-        today = datetime.now().strftime("%Y-%m-%d")
-        vn = create_voucher(sv["ledger_id"], today, f"[自动]{sv['name']}", entries, status="draft")
-
-        # 更新最后执行时间
-        conn.execute(
-            "UPDATE scheduled_vouchers SET last_run_at = datetime('now','localtime'), updated_at = datetime('now','localtime') WHERE id = ?",
-            (scheduled_id,)
-        )
-        conn.commit()
+        ledger_id = int(sv["ledger_id"])
+        task_name = str(sv["name"] or "定时凭证")
     finally:
         conn.close()
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    created = VoucherService.create(ledger_id, today, f"[自动]{task_name}", entries, status="draft")
+    vn = getattr(created, "voucher_no", str(created))
+
+    conn2 = get_conn()
+    try:
+        conn2.execute(
+            "UPDATE scheduled_vouchers SET last_run_at = datetime('now','localtime'), updated_at = datetime('now','localtime') WHERE id = ?",
+            (scheduled_id,),
+        )
+        conn2.commit()
+    finally:
+        conn2.close()
     clear_query_cache()
     return vn
 

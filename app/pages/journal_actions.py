@@ -1,9 +1,11 @@
 """凭证操作 — 过账/冲销/删除/审核"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
+from app.components.ui_helpers import show_toast, refresh_main, navigate
 from app.services import VoucherService
 from app.utils.error_messages import friendly_error
+
+_IN_FLIGHT_ACTIONS: set = set()
 
 
 def _get_user_id():
@@ -16,66 +18,138 @@ def _invalidate_dashboard_cache():
     state._dashboard_cache = None
 
 
-def do_submit_review(voucher_no):
-    """将指定凭证提交进入待审核状态并刷新界面。"""
+def _navigate_journal_list_safe():
+    """通过短延时安全返回凭证列表子页，避免详情页删单后滞留空屏。"""
+    def _go():
+        """执行延迟切换至凭证中心列表页签。"""
+        try:
+            navigate("journal", subtab="list")
+        except TypeError:
+            navigate("journal_list")
+    ui.timer(0.05, _go, once=True)
+
+
+def do_submit_review(voucher_no, on_done=None):
+    """将指定凭证提交进入待审核状态并刷新界面（内置并发防连点锁）。"""
+    lid = state.selected_ledger_id
+    lock_key = ("submit", lid, str(voucher_no))
+    if lock_key in _IN_FLIGHT_ACTIONS:
+        return False
+    _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        lid = state.selected_ledger_id
         VoucherService.submit_for_review(lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已提交审核", "info")
+        if callable(on_done):
+            on_done()
         refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "提交凭证审核"), "error")
+        return False
+    finally:
+        _IN_FLIGHT_ACTIONS.discard(lock_key)
 
 
-def do_approve_voucher(voucher_no):
-    """审核通过指定凭证并刷新界面状态。"""
+def do_approve_voucher(voucher_no, on_done=None):
+    """审核通过指定凭证并刷新界面状态（内置并发防连点锁）。"""
+    lid = state.selected_ledger_id
+    lock_key = ("approve", lid, str(voucher_no))
+    if lock_key in _IN_FLIGHT_ACTIONS:
+        return False
+    _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        lid = state.selected_ledger_id
         VoucherService.approve(lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已审核通过，请点击「过账」完成入账", "success")
+        if callable(on_done):
+            on_done()
         refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "审核凭证"), "error")
+        return False
+    finally:
+        _IN_FLIGHT_ACTIONS.discard(lock_key)
 
 
-def do_direct_post_voucher(voucher_no):
-    """草稿/待审核凭证直接审核并过账"""
+def do_direct_post_voucher(voucher_no, on_done=None):
+    """草稿/待审核凭证直接审核并过账（内置并发防连点锁）。"""
+    lid = state.selected_ledger_id
+    lock_key = ("direct_post", lid, str(voucher_no))
+    if lock_key in _IN_FLIGHT_ACTIONS:
+        return False
+    _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        lid = state.selected_ledger_id
         VoucherService.approve_and_post(lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"✅ 凭证 {voucher_no} 已审核并过账", "success")
+        if callable(on_done):
+            on_done()
         refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "直接过账凭证"), "error")
+        return False
+    finally:
+        _IN_FLIGHT_ACTIONS.discard(lock_key)
 
 
-def do_reject_voucher(voucher_no, reason="审核拒绝"):
-    """驳回指定凭证审核并记录驳回原因。"""
+def do_reject_voucher(voucher_no, reason="审核拒绝", *, auto_refresh: bool = True):
+    """驳回指定凭证审核并记录驳回原因，返回是否成功供弹窗控制关闭时序。"""
+    lid = state.selected_ledger_id
+    lock_key = ("reject", lid, str(voucher_no))
+    if lock_key in _IN_FLIGHT_ACTIONS:
+        return False
+    _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        lid = state.selected_ledger_id
         VoucherService.reject(lid, voucher_no, reason=reason, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已退回草稿", "warning")
-        refresh_main()
+        if auto_refresh:
+            refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "驳回凭证"), "error")
+        return False
+    finally:
+        _IN_FLIGHT_ACTIONS.discard(lock_key)
 
 
-def show_reject_dialog(voucher_no):
-    """驳回对话框（带原因输入）"""
+def show_reject_dialog(voucher_no, on_done=None):
+    """驳回对话框（带原因输入，仅成功提交后先关窗再刷新且带防连点锁）。"""
     d = ui.dialog()
+    busy = {"active": False}
     with d, ui.card().classes("w-96 max-w-[95vw]"):
         with ui.card_section():
-            ui.label(f"❌ 驳回凭证 {voucher_no}").classes("text-lg font-bold").style("color:var(--c-danger)")
+            ui.label(f"驳回凭证 {voucher_no}").classes("text-lg font-bold").style("color:var(--c-danger)")
             reason_input = ui.input("驳回原因", placeholder="请输入驳回原因").props("outlined").classes("w-full mt-2")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("确认驳回", color="red",
-                          on_click=lambda: (do_reject_voucher(voucher_no, reason_input.value), d.close()))
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                confirm_btn = ui.button("确认驳回", color="red").props("no-caps")
+
+                def _on_confirm():
+                    """执行驳回提交，仅在成功后关闭对话框并刷新页面。"""
+                    if busy["active"]:
+                        return
+                    busy["active"] = True
+                    confirm_btn.disable()
+                    ok = False
+                    try:
+                        ok = do_reject_voucher(voucher_no, reason_input.value or "审核拒绝", auto_refresh=False)
+                        if ok:
+                            d.close()
+                            if callable(on_done):
+                                on_done()
+                            refresh_main()
+                    finally:
+                        if not ok:
+                            busy["active"] = False
+                            if not getattr(confirm_btn, "is_deleted", False):
+                                confirm_btn.enable()
+
+                confirm_btn.on_click(_on_confirm)
     d.open()
 
 
@@ -93,50 +167,95 @@ def _extract_voucher_no(result, fallback: str) -> str:
     return str(fallback or "")
 
 
-def do_post_voucher(voucher_no):
-    """将已审核凭证正式过账记入总账并刷新缓存。"""
+def do_post_voucher(voucher_no, on_done=None):
+    """将已审核凭证正式过账记入总账并刷新缓存（内置并发防连点锁）。"""
+    lid = state.selected_ledger_id
+    lock_key = ("post", lid, str(voucher_no))
+    if lock_key in _IN_FLIGHT_ACTIONS:
+        return False
+    _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        lid = state.selected_ledger_id
         VoucherService.post(lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已过账", "success")
+        if callable(on_done):
+            on_done()
         refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "凭证过账"), "error")
+        return False
+    finally:
+        _IN_FLIGHT_ACTIONS.discard(lock_key)
 
 
-def do_delete_voucher(voucher_no):
-    """删除指定草稿或未过账凭证并刷新凭证列表。"""
+def do_delete_voucher(voucher_no, on_done=None):
+    """删除指定草稿或未过账凭证；若位于独立详情页则自动退回凭证列表。"""
+    lid = state.selected_ledger_id
+    lock_key = ("delete", lid, str(voucher_no))
+    if lock_key in _IN_FLIGHT_ACTIONS:
+        return False
+    _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        lid = state.selected_ledger_id
         VoucherService.delete(voucher_no, ledger_id=lid, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"✅ 凭证 {voucher_no} 已删除", "success")
         state.selected_voucher_no = None
-        refresh_main()
+        if callable(on_done):
+            on_done()
+        if state.current_page == "voucher_detail":
+            _navigate_journal_list_safe()
+        else:
+            refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "删除凭证"), "error")
+        return False
+    finally:
+        _IN_FLIGHT_ACTIONS.discard(lock_key)
 
 
-def show_reverse_dialog(voucher_no):
-    """弹出红字冲销已过账凭证的原因录入对话框。"""
+def show_reverse_dialog(voucher_no, on_done=None):
+    """弹出红字冲销已过账凭证的原因录入对话框（含防连点锁与安全关窗时序）。"""
     d = ui.dialog()
+    busy = {"active": False}
     with d, ui.card().classes("w-96 max-w-[95vw]"):
         with ui.card_section():
-            ui.label(f"🔄 冲销凭证 {voucher_no}").classes("text-lg font-bold")
+            ui.label(f"冲销凭证 {voucher_no}").classes("text-lg font-bold")
             ui.label("冲销后该凭证将标记为已冲销，其发生额将从账簿与报表中自动回退").style("color:var(--c-text-secondary)")
             reason_input = ui.input("冲销原因", placeholder="选填").props("outlined").classes("w-full mt-2")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("确认冲销", color="red", on_click=lambda: _do_reverse(d, voucher_no, reason_input.value))
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                confirm_btn = ui.button("确认冲销", color="red").props("no-caps")
+
+                def _on_confirm():
+                    """执行防连点红字冲销提交。"""
+                    if busy["active"]:
+                        return
+                    busy["active"] = True
+                    confirm_btn.disable()
+                    ok = False
+                    try:
+                        ok = _do_reverse(d, voucher_no, reason_input.value, on_done=on_done)
+                    finally:
+                        if not ok:
+                            busy["active"] = False
+                            if not getattr(confirm_btn, "is_deleted", False):
+                                confirm_btn.enable()
+
+                confirm_btn.on_click(_on_confirm)
     d.open()
 
 
-def _do_reverse(d, voucher_no, reason):
-    """执行凭证红字冲销并严格按当前账套与操作人落库，完成后刷新页面。"""
+def _do_reverse(d, voucher_no, reason, on_done=None):
+    """执行凭证红字冲销并严格按当前账套与操作人落库，完成后关闭弹窗并刷新。"""
+    lid = state.selected_ledger_id
+    lock_key = ("reverse", lid, str(voucher_no))
+    if lock_key in _IN_FLIGHT_ACTIONS:
+        return False
+    _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        lid = state.selected_ledger_id
         res = VoucherService.reverse(
             voucher_no,
             reason or "",
@@ -150,6 +269,12 @@ def _do_reverse(d, voucher_no, reason):
         else:
             show_toast(f"✅ 凭证 {voucher_no} 已冲销", "success")
         d.close()
+        if callable(on_done):
+            on_done()
         refresh_main()
+        return True
     except Exception as e:
         show_toast(friendly_error(e, "冲销凭证"), "error")
+        return False
+    finally:
+        _IN_FLIGHT_ACTIONS.discard(lock_key)

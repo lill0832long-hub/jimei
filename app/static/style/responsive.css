@@ -543,9 +543,9 @@ body.ios-keyboard-open .bottom-nav {
 @media (max-height: 720px) {
     body .ai-chat-col .chat-messages,
     body .ai-chat-messages {
-        min-height: 150px;
-        max-height: calc(100vh - 300px);
-        max-height: calc(100dvh - 300px);
+        min-height: 130px;
+        max-height: calc(100vh - 348px);
+        max-height: calc(100dvh - 348px);
     }
 }
 

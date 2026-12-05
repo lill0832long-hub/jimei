@@ -40,10 +40,14 @@ class _PayloadTooLargeError(HTTPException, OSError):
 
 
 def _apply_security_headers(request: Request, response):
-    """为 HTTP 响应统一注入防嗅探、防点击劫持、Referrer 策略及 HTTPS HSTS 安全头。"""
+    """为 HTTP 响应统一注入防嗅探、防点击劫持、Referrer 策略、HTTPS HSTS 及非静态资源的防后退缓存头。"""
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    path = str(getattr(getattr(request, "url", None), "path", "") or "")
+    if not path.startswith("/static/"):
+        response.headers.setdefault("Cache-Control", "no-store, no-cache, must-revalidate")
+        response.headers.setdefault("Pragma", "no-cache")
     if is_secure_request(request):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response

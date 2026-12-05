@@ -5,8 +5,9 @@ import html as html_mod
 from nicegui import ui
 from app.components.ui_components import EmptyState
 from app.components.state import state
+from app.components import ui_helpers as _ui_helpers
 from app.components.ui_helpers import show_toast, format_amount, refresh_main
-from app.services import LedgerService, AccountService
+from app.services import AccountService
 from app.services.ocr_engine import extract_bank_statement_table
 from app.utils.error_messages import friendly_error
 
@@ -186,8 +187,10 @@ def _show_scan_bank_statement_dialog(ledger_id: int, bank_account_id: int, bank_
 
                 import_btn.text = f"一键导入对账单（{len(sel_rows)} 条）" if sel_rows else "一键导入对账单"
 
+            snap_gen = getattr(state, "nav_generation", 0)
+
             async def _on_upload_scan(event):
-                """异步读取上传的扫描版银行流水 PDF/图片并在后台线程执行表格 OCR 抽取。"""
+                """异步读取上传的扫描版银行流水 PDF/图片并在后台线程执行表格 OCR 抽取（含账套与代数守卫）。"""
                 if in_flight["busy"]:
                     return
                 in_flight["busy"] = True
@@ -201,12 +204,23 @@ def _show_scan_bank_statement_dialog(ledger_id: int, bank_account_id: int, bank_
                         fname = getattr(event, "name", "bank_statement.pdf")
                         raw_bytes = event.content.read()
 
+                    if (
+                        getattr(dialog, "is_deleted", False)
+                        or state.selected_ledger_id != ledger_id
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
+                        return
+
                     if not getattr(dialog, "is_deleted", False):
                         loading_lbl.text = f"正在离线识别银行流水「{html_mod.escape(fname)}」（本地表格聚类推理）..."
                         loading_bar.set_visibility(True)
 
                     res = await asyncio.to_thread(extract_bank_statement_table, fname, raw_bytes)
-                    if getattr(dialog, "is_deleted", False):
+                    if (
+                        getattr(dialog, "is_deleted", False)
+                        or state.selected_ledger_id != ledger_id
+                        or getattr(state, "nav_generation", 0) != snap_gen
+                    ):
                         return
 
                     extracted = []
@@ -246,20 +260,36 @@ def _show_scan_bank_statement_dialog(ledger_id: int, bank_account_id: int, bank_
         ):
             ui.button("取消", on_click=dialog.close).props("flat no-caps")
 
+            commit_busy = {"active": False}
+
             def _do_commit_import():
-                """将已核对勾选的扫描银行流水行批量导入目标银行账户对账单。"""
+                """将已核对勾选的扫描银行流水行批量导入目标银行账户对账单（内置防连点锁与账套校验）。"""
+                if commit_busy["active"]:
+                    return
+                if state.selected_ledger_id != ledger_id:
+                    show_toast("账套已切换，已取消导入银行流水", "warning")
+                    return
                 import_rows = _build_bank_import_rows(scan_state["rows"])
                 if not import_rows:
                     show_toast("请先上传识别并勾选至少一条有效收支流水", "warning")
                     return
+                commit_busy["active"] = True
+                import_btn.disable()
+                ok = False
                 try:
                     count = AccountService.import_bank_statement(ledger_id, bank_account_id, import_rows)
                     state._dashboard_cache = None
                     show_toast(f"成功从扫描流水导入 {count} 条银行对账单记录", "success")
                     dialog.close()
                     refresh_main()
+                    ok = True
                 except Exception as exc:
                     show_toast(friendly_error(exc, "导入扫描银行流水"), "error")
+                finally:
+                    if not ok:
+                        commit_busy["active"] = False
+                        if not getattr(import_btn, "is_deleted", False):
+                            import_btn.enable()
 
             import_btn = ui.button(
                 "一键导入对账单",
@@ -274,11 +304,7 @@ def _show_scan_bank_statement_dialog(ledger_id: int, bank_account_id: int, bank_
 
 def render_bank_reconciliation():
     """银行对账 — 银行账号选择+CSV/扫描流水OCR导入+自动匹配+手动匹配+余额调节表+未达账项"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = _ui_helpers.resolve_active_ledger_id()
     if not lid:
         return
 
@@ -289,16 +315,24 @@ def render_bank_reconciliation():
         bank_accounts = []
 
     # 内部函数
+    br_snap_gen = getattr(state, "nav_generation", 0)
+    csv_busy = {"active": False}
+
     def _do_import_csv(bank_id):
-        """弹出银行对账单 CSV 文件上传导入对话框。"""
+        """构造带防连点与账套代数守卫的银行对账单 CSV 文件异步导入回调。"""
         async def _on_upload(e):
             """异步读取并解析上传的银行对账单 CSV 数据写入数据库。"""
             import csv, io
+            if csv_busy["active"]:
+                return
+            csv_busy["active"] = True
             try:
                 if hasattr(e, "file") and e.file is not None:
                     raw_bytes = await e.file.read()
                 else:
                     raw_bytes = e.content.read()
+                if state.selected_ledger_id != lid or getattr(state, "nav_generation", 0) != br_snap_gen:
+                    return
                 text = raw_bytes.decode("utf-8-sig")
                 reader = csv.DictReader(io.StringIO(text))
                 def _parse_amount(val):
@@ -320,12 +354,15 @@ def render_bank_reconciliation():
                     })
                 if rows:
                     count = AccountService.import_bank_statement(lid, bank_id, rows)
+                    state._dashboard_cache = None
                     show_toast(f"成功导入 {count} 条银行对账单", "success")
                     refresh_main()
                 else:
                     show_toast("CSV 文件为空或格式不正确", "warning")
             except Exception as ex:
                 show_toast(friendly_error(ex, "导入银行对账单"), "error")
+            finally:
+                csv_busy["active"] = False
         return _on_upload
 
     def _do_auto_match(bank_id):
@@ -444,10 +481,13 @@ def render_bank_reconciliation():
                         ).props("dense unelevated no-caps")
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     def _on_br_period():
-                        """切换银行对账会计期间并刷新页面数据。"""
+                        """切换银行对账会计期间并同步顶栏与手机上下文条选择器。"""
                         state.selected_year = int(br_year_sel.value)
                         state.selected_month = int(br_month_sel.value)
                         state._dashboard_cache = None
+                        sync_fn = getattr(_ui_helpers, "sync_shell_selectors", None)
+                        if callable(sync_fn):
+                            sync_fn()
                         refresh_main()
 
                     br_year_sel = ui.select(

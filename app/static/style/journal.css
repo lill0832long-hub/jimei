@@ -440,13 +440,13 @@
 @media (max-width: 1024px) {
     .journal-split-row {
         flex-direction: column;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         gap: 12px;
     }
     .journal-list-col,
     .journal-detail-col {
         width: 100%;
-        flex: 0 0 100%;
+        flex: 0 0 auto;
         max-width: 100%;
     }
     .vcheader .nicegui-row {
@@ -841,6 +841,27 @@
 }
 
 /* ── 手机端凭证列表原生卡片流（≤767px 显示，桌面/平板保留双栏表格）── */
+.journal-desktop-table table {
+    table-layout: fixed;
+    width: 100%;
+}
+.journal-desktop-table td,
+.journal-desktop-table th {
+    padding: 5px 5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.journal-desktop-table .q-btn {
+    padding: 2px 4px;
+    min-height: 28px;
+}
+.journal-desc-cell {
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .journal-mobile-cards {
     display: none;
     flex-direction: column;

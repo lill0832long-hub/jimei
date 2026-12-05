@@ -1,7 +1,7 @@
 """固定资产"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, refresh_main
+from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
 from app.components.ui_components import KpiCard, EmptyState, SectionHeader, StatusBadge
 from app.services.fixed_asset_service import FixedAssetService
 from app.utils.error_messages import friendly_error
@@ -9,15 +9,9 @@ from app.utils.error_messages import friendly_error
 
 def render_fixed_assets():
     """固定资产 — 资产卡片+折旧计提+处置流程"""
-    if not state.selected_ledger_id:
-        from app.services import LedgerService
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    if not state.selected_ledger_id:
+    lid = resolve_active_ledger_id()
+    if not lid:
         return
-
-    lid = state.selected_ledger_id
 
     def _build_cards():
         """清空并重新渲染固定资产卡片列表或空状态提示。"""
@@ -81,8 +75,13 @@ def render_fixed_assets():
                     ui.button("折旧", icon="calculate", on_click=lambda a=asset: _do_depreciate(a)).props("dense no-caps color=blue-grey-8").classes("text-xs")
                     ui.button("处置", icon="delete_outline", on_click=lambda a=asset: _do_dispose(a)).props("dense no-caps color=negative").classes("text-xs")
 
+    fa_busy = {"dep": set()}
+
     def _do_depreciate(asset):
-        """对指定固定资产计提当期折旧并失效仪表盘缓存。"""
+        """对指定固定资产计提当期折旧并失效仪表盘缓存（内置防连点锁）。"""
+        if asset.id in fa_busy["dep"]:
+            return
+        fa_busy["dep"].add(asset.id)
         try:
             amount = FixedAssetService.calculate_depreciation(asset.id, state.selected_year, state.selected_month)
             if amount > 0:
@@ -93,11 +92,14 @@ def render_fixed_assets():
                 show_toast("该资产本期无需计提折旧", "info")
         except Exception as e:
             show_toast(friendly_error(e, "计提固定资产折旧"), "error")
+        finally:
+            fa_busy["dep"].discard(asset.id)
 
     def _do_dispose(asset):
-        """弹出指定固定资产的处置方式与收入录入对话框。"""
+        """弹出指定固定资产的处置方式与收入录入对话框（含防连点锁）。"""
+        disp_busy = {"active": False}
         with ui.dialog() as dlg, ui.card().classes("w-[400px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
-            ui.label("🗑 资产处置").classes("text-lg font-bold mb-3")
+            ui.label("资产处置").classes("text-lg font-bold mb-3")
             nv = asset.net_value / 100 if isinstance(asset.net_value, int) else (asset.net_value or 0)
             ui.label(f"资产：{asset.asset_name}（{asset.asset_code}）").classes("text-sm")
             ui.label(f"当前净值：¥{nv:,.2f}").classes("text-sm").style("color:var(--c-success)")
@@ -108,17 +110,32 @@ def render_fixed_assets():
                 ).props("outlined dense").classes("w-full")
                 proceeds = ui.number(label="处置收入（元）", value=0, format="%.2f").props("outlined dense").classes("w-full")
             with ui.row().classes("justify-end gap-2 mt-4"):
-                ui.button("取消", on_click=dlg.close)
-                ui.button("✅ 确认处置", color="red", on_click=lambda: _confirm_dispose(
-                    asset, dlg, dispose_type.value, float(proceeds.value or 0)
-                ))
+                ui.button("取消", on_click=dlg.close).props("flat no-caps")
+                disp_btn = ui.button("确认处置", icon="check", color="red").props("no-caps")
+
+                def _on_disp():
+                    """防连点提交固定资产处置操作。"""
+                    if disp_busy["active"]:
+                        return
+                    disp_busy["active"] = True
+                    disp_btn.disable()
+                    ok = False
+                    try:
+                        ok = _confirm_dispose(asset, dlg, dispose_type.value, float(proceeds.value or 0))
+                    finally:
+                        if not ok:
+                            disp_busy["active"] = False
+                            if not getattr(disp_btn, "is_deleted", False):
+                                disp_btn.enable()
+
+                disp_btn.on_click(_on_disp)
         dlg.open()
 
     def _confirm_dispose(asset, dlg, dtype, proceeds_yuan):
-        """校验处置收入并执行固定资产处置流程。"""
+        """校验处置收入并执行固定资产处置流程，返回是否成功。"""
         if proceeds_yuan < 0:
             show_toast("处置收入不能为负数", "warning")
-            return
+            return False
         try:
             proceeds_fen = int(round(proceeds_yuan * 100))
             result = FixedAssetService.dispose(asset.id, dtype, proceeds_fen)
@@ -128,15 +145,19 @@ def render_fixed_assets():
                 show_toast(f"✅ {msg}", "success")
                 dlg.close()
                 refresh_main()
+                return True
             else:
                 show_toast("资产不存在", "error")
+                return False
         except Exception as e:
             show_toast(friendly_error(e, "处置固定资产"), "error")
+            return False
 
     def _show_add_dialog():
-        """弹出新增固定资产卡片录入对话框。"""
+        """弹出新增固定资产卡片录入对话框（含防连点锁）。"""
+        add_busy = {"active": False}
         with ui.dialog() as dlg, ui.card().classes("w-[450px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
-            ui.label("➕ 新增固定资产").classes("text-lg font-bold mb-3")
+            ui.label("新增固定资产").classes("text-lg font-bold mb-3")
             with ui.column().classes("gap-2"):
                 code = ui.input("资产编码", placeholder="如：FA-001").props("outlined dense").classes("w-full")
                 name = ui.input("资产名称", placeholder="如：戴尔服务器").props("outlined dense").classes("w-full")
@@ -152,32 +173,49 @@ def render_fixed_assets():
                     value="straight_line", label="折旧方法"
                 ).props("outlined dense").classes("w-full")
             with ui.row().classes("justify-end gap-2 mt-4"):
-                ui.button("取消", on_click=dlg.close)
-                ui.button("✅ 添加", color="green", on_click=lambda: _do_add(
-                    dlg, code.value, name.value,
-                    float(original_value.value if original_value.value is not None else 0),
-                    int(useful_life.value if useful_life.value is not None else 36),
-                    float(residual_rate.value if residual_rate.value is not None else 0.05),
-                    dept.value, location.value, method.value
-                ))
+                ui.button("取消", on_click=dlg.close).props("flat no-caps")
+                add_btn = ui.button("添加", icon="add", color="green").props("no-caps")
+
+                def _on_add():
+                    """防连点提交新增固定资产卡片。"""
+                    if add_busy["active"]:
+                        return
+                    add_busy["active"] = True
+                    add_btn.disable()
+                    ok = False
+                    try:
+                        ok = _do_add(
+                            dlg, code.value, name.value,
+                            float(original_value.value if original_value.value is not None else 0),
+                            int(useful_life.value if useful_life.value is not None else 36),
+                            float(residual_rate.value if residual_rate.value is not None else 0.05),
+                            dept.value, location.value, method.value
+                        )
+                    finally:
+                        if not ok:
+                            add_busy["active"] = False
+                            if not getattr(add_btn, "is_deleted", False):
+                                add_btn.enable()
+
+                add_btn.on_click(_on_add)
         dlg.open()
 
     def _do_add(dlg, code, name, ov, life, rr, dept, loc, method):
-        """校验资产编码、名称与参数后创建固定资产记录。"""
+        """校验资产编码、名称与参数后创建固定资产记录，返回是否成功。"""
         code = (code or "").strip()
         name = (name or "").strip()
         if not code or not name:
             show_toast("请填写资产编码和名称", "warning")
-            return
+            return False
         if ov <= 0:
             show_toast("原值必须大于 0", "warning")
-            return
+            return False
         if life <= 0:
             show_toast("使用年限（月）必须大于 0", "warning")
-            return
+            return False
         if rr < 0 or rr >= 1:
             show_toast("残值率必须在 0 到 1 之间（例如 5% 请填 0.05）", "warning")
-            return
+            return False
         try:
             ov_fen = int(round(ov * 100))
             FixedAssetService.create(
@@ -188,8 +226,10 @@ def render_fixed_assets():
             show_toast(f"✅ 资产 {code} 添加成功", "success")
             dlg.close()
             refresh_main()
+            return True
         except Exception as e:
             show_toast(friendly_error(e, "新增固定资产"), "error")
+            return False
 
     # ── 主界面 ──
     assets = FixedAssetService.get_all(lid) or []

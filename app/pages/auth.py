@@ -7,10 +7,27 @@ from app.version import APP_TITLE, BRAND_NAME, VERSION_NAME
 from app.utils.error_messages import friendly_error
 
 
+def _reset_session_state():
+    """在登录切换或登出时全量重置当前客户端会话状态并清理用户级 AI 对话缓存。"""
+    uid = (state.current_user or {}).get("id") if isinstance(state.current_user, dict) else None
+    try:
+        from app.pages.ai_assistant import clear_user_chat_cache
+        clear_user_chat_cache(uid)
+    except Exception:
+        pass
+    reset_fn = getattr(state, "reset_current", None)
+    if callable(reset_fn):
+        reset_fn(keep_period=False)
+    else:
+        state.current_user = None
+        state.current_page = "dashboard"
+        state.selected_voucher_no = None
+        state._dashboard_cache = None
+
+
 def do_logout():
-    """统一登出（服务端清除 HttpOnly 会话 Cookie 并写入 JWT 黑名单）"""
-    state.current_user = None
-    state.current_page = "dashboard"
+    """统一登出（全量重置客户端状态、清理 AI 缓存并清除 HttpOnly 会话 Cookie 写入 JWT 黑名单）。"""
+    _reset_session_state()
     ui.run_javascript(
         "document.cookie='sess=;path=/;max-age=0';"
         "fetch('/api/v1/auth/logout',{method:'POST',credentials:'same-origin'})"
@@ -285,6 +302,7 @@ def do_login(username, password, login_btn, remember, username_input):
         else:
             ui.run_javascript("localStorage.removeItem('remembered_username')")
 
+        _reset_session_state()
         state.current_user = user
         state.current_page = "dashboard"
         if user.get("role") == "admin":
@@ -336,7 +354,8 @@ def _show_unified_register_dialog(init_invite: str = ""):
     default_tab = "invite" if init_invite else "saas"
 
     def _finish_login_cookie(user: dict, ledger_id=None, ok_msg: str = "注册成功，正在进入系统…"):
-        """注册成功后写入会话状态与安全认证 Cookie 并跳转系统主页。"""
+        """注册成功后全量重置旧会话状态、写入安全认证 Cookie 并跳转系统主页。"""
+        _reset_session_state()
         state.current_user = user
         if ledger_id is not None:
             state.selected_ledger_id = ledger_id

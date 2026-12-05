@@ -1,17 +1,13 @@
 """凭证模板管理 — 常用分录模板维护、搜索筛选与一键带入凭证录入表单。"""
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, navigate, refresh_main
-from app.services import LedgerService, VoucherService, AccountService
+from app.components.ui_helpers import show_toast, navigate, refresh_main, resolve_active_ledger_id
+from app.services import VoucherService, AccountService
 from app.utils.error_messages import friendly_error
 
 def render_voucher_template():
     """凭证模板管理 — 列表+新增/编辑/删除/启用禁用/从模板生成凭证"""
-    if not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
         return
 

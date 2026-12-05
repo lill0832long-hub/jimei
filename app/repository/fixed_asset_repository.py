@@ -2,7 +2,7 @@
 from sqlalchemy import select, and_, func
 from app.models.fixed_asset import FixedAsset, FaChange
 from app.models.fa_category import FaCategory
-from app.models.base import get_db as _default_get_db, get_db, get_read_db
+from app.models.base import get_db as _default_get_db, get_db, get_read_db, get_write_db
 from .base import BaseRepository
 
 
@@ -74,12 +74,16 @@ class FixedAssetRepository(BaseRepository):
             await session.refresh(asset)
             return asset
 
-    async def dispose(self, asset_id: int, dispose_type: str, proceeds: int = 0):
-        """执行固定资产报废或出售处置并写入资产变动记录。"""
-        async with get_db() as session:
+    async def dispose(self, asset_id: int, dispose_type: str, proceeds: int = 0, ledger_id: int = None):
+        """在串行写事务内执行固定资产报废或出售处置，严禁重复处置与跨账套越权。"""
+        async with get_write_db() as session:
             asset = await session.get(FixedAsset, asset_id)
             if not asset:
                 return None
+            if ledger_id is not None and int(asset.ledger_id) != int(ledger_id):
+                raise PermissionError("固定资产不属于当前账套，禁止执行处置操作")
+            if asset.status == "disposed":
+                raise ValueError("该固定资产已处置，请勿重复操作")
             net_value = asset.original_value - asset.accumulated_depreciation
             gain_loss = proceeds - net_value
             asset.status = "disposed"
@@ -156,9 +160,9 @@ class FixedAssetRepository(BaseRepository):
             } for row in result]
 
     async def calculate_depreciation(self, asset_id: int, year: int, month: int, apply_change: bool = True) -> int:
-        """按直线法计提单台固定资产指定月份折旧并防重。"""
+        """在串行写事务内按直线/加速法计提单台固定资产指定月份折旧并严格防重。"""
         period_key = f"depreciation_{int(year):04d}-{int(month):02d}"
-        async with get_db() as session:
+        async with get_write_db() as session:
             asset = await session.get(FixedAsset, asset_id)
             if not asset or asset.status != "in_use":
                 return 0
