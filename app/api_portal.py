@@ -1,6 +1,7 @@
 """二期外部客户自助门户 REST API（/api/v1/portal/*）— 严守 client_portal 行级隔离与会计协同鉴权"""
 import asyncio
 import json
+import logging
 import re
 import urllib.parse
 from typing import Optional
@@ -8,6 +9,8 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
+
+from app.utils.error_messages import friendly_error
 
 from app.security import (
     ACCESS_TOKEN_TTL,
@@ -33,7 +36,14 @@ from app.services.portal_service import PortalService
 from app.services.storage_service import MAX_FILE_BYTES, StorageService
 
 portal_router = APIRouter(prefix="/api/v1/portal", tags=["Client Self-Service Portal v1"])
+logger = logging.getLogger(__name__)
 _UPLOAD_CHUNK_BYTES = 64 * 1024
+
+
+def _enforce_portal_write_access(user: dict, ledger_id: int) -> None:
+    """校验客户门户写操作权限：外部客户放行其行级范围，内部只读角色（老板/只读顾问等）强制拒绝写操作。"""
+    if user.get("role") != "client_portal":
+        enforce_permission(user, "manage_arap", ledger_id=int(ledger_id))
 
 
 async def _read_upload_bounded(upload: UploadFile, max_bytes: int = MAX_FILE_BYTES) -> bytes:
@@ -174,7 +184,7 @@ class DunningRequest(BaseModel):
 
 
 def _map_err(exc: Exception) -> HTTPException:
-    """将门户业务层异常统一转换为规范的 HTTPException 响应。"""
+    """将门户业务层异常统一转换为规范的 HTTPException 响应（500 脱敏不泄露内部细节）。"""
     if isinstance(exc, HTTPException):
         return exc
     if isinstance(exc, (FileNotFoundError, LookupError)):
@@ -183,7 +193,7 @@ def _map_err(exc: Exception) -> HTTPException:
         return HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, ValueError):
         return HTTPException(status_code=400, detail=str(exc))
-    return HTTPException(status_code=500, detail=f"门户服务异常: {exc}")
+    return HTTPException(status_code=500, detail=friendly_error(exc, "门户服务", logger_obj=logger))
 
 
 # ── 1) 门户专用登录 / 退出（独立 nivo_portal_sess Cookie，不覆盖会计端登录态） ──
@@ -332,6 +342,7 @@ async def portal_upload_document(
 ):
     """客户上传票据文件接口：流式限流 10MB 与魔数校验后落盘入库。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, counterparty_id)
+    _enforce_portal_write_access(user, lid)
     try:
         raw = await _read_upload_bounded(file, MAX_FILE_BYTES)
         doc = await asyncio.to_thread(
@@ -475,6 +486,7 @@ def portal_confirm_bill(
 ):
     """由客户在门户对单笔账单点击在线确认。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, None)
+    _enforce_portal_write_access(user, lid)
     try:
         bill = PortalService.confirm_bill(lid, bill_id, user_id=int(user.get("id") or 0), counterparty_id=cp_id)
         return {"success": True, "data": bill}
@@ -514,6 +526,7 @@ def portal_confirm_statement(
         ledger_id if ledger_id is not None else body.ledger_id,
         body.counterparty_id,
     )
+    _enforce_portal_write_access(user, lid)
     if cp_id is None:
         raise HTTPException(status_code=400, detail="签认往来对账单必须绑定往来单位")
     try:
@@ -564,6 +577,7 @@ def portal_create_ticket(
         ledger_id if ledger_id is not None else body.ledger_id,
         body.counterparty_id,
     )
+    _enforce_portal_write_access(user, lid)
     try:
         ticket = PortalService.create_ticket(
             ledger_id=lid,
@@ -606,6 +620,7 @@ def portal_post_message(
 ):
     """在指定协同工单下发送纯文本回复消息。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id if ledger_id is not None else body.ledger_id, None)
+    _enforce_portal_write_access(user, lid)
     try:
         msg = PortalService.post_message(
             ledger_id=lid,
@@ -630,6 +645,7 @@ def portal_update_ticket_status(
 ):
     """更新协同工单处理状态（待受理/处理中/已解决/已关闭）。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id if ledger_id is not None else body.ledger_id, None)
+    _enforce_portal_write_access(user, lid)
     try:
         res = PortalService.update_ticket_status(lid, ticket_id, body.status, counterparty_id=cp_id)
         return {"success": True, "data": res}
@@ -647,6 +663,7 @@ async def portal_post_message_upload(
 ):
     """在协同工单中发送附带文件附件的对话消息（含流式体积校验）。"""
     lid, cp_id = enforce_portal_scope(user, ledger_id, None)
+    _enforce_portal_write_access(user, lid)
     try:
         raw = await _read_upload_bounded(file, MAX_FILE_BYTES) if file is not None else None
         fname = file.filename if file is not None else None

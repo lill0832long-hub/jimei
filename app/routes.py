@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 
 # 上传请求体上限：单个附件最大 10MB + 256KB multipart 表单边界余量
 _MAX_UPLOAD_HTTP_BYTES = MAX_FILE_BYTES + 256 * 1024
+# 全局非上传 HTTP 写请求体上限：20MB（防大包 JSON/表单流式打爆低内存云服务器 OOM）
+_MAX_GLOBAL_HTTP_BYTES = 20 * 1024 * 1024
 
 
 class _PayloadTooLargeError(HTTPException, OSError):
@@ -54,10 +56,11 @@ def _apply_security_headers(request: Request, response):
 
 
 def _match_body_size_limit(method: str, path: str):
-    """匹配需要早期/流式体积拦截的上传路由，返回 `(上限字节数, 错误文案)` 或 `None`。"""
-    if (method or "").upper() != "POST":
+    """匹配需要早期/流式体积拦截的 HTTP 写路由，返回 `(上限字节数, 错误文案)` 或 `None`。"""
+    upper_method = (method or "").upper()
+    if upper_method not in ("POST", "PUT", "PATCH"):
         return None
-    if (
+    if upper_method == "POST" and (
         path == "/api/v1/portal/documents"
         or (
             path.startswith("/api/v1/portal/tickets/")
@@ -65,7 +68,7 @@ def _match_body_size_limit(method: str, path: str):
         )
     ):
         return _MAX_UPLOAD_HTTP_BYTES, f"上传请求体超出 {MAX_FILE_BYTES // (1024 * 1024)}MB 上限"
-    return None
+    return _MAX_GLOBAL_HTTP_BYTES, f"请求体超出 {_MAX_GLOBAL_HTTP_BYTES // (1024 * 1024)}MB 全局上限"
 
 
 def _extract_payload_too_large(exc: BaseException):

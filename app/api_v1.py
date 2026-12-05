@@ -1,11 +1,14 @@
 """标准 REST API v1 — 认证、往来单位主档与应收应付（AR/AP）业财闭环"""
 import asyncio
 import json
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+
+from app.utils.error_messages import friendly_error
 
 from app.security import (
     ACCESS_TOKEN_TTL,
@@ -179,8 +182,11 @@ def _resolve_ledger_id(user: dict, query_ledger_id: Optional[int], body_ledger_i
     return lid
 
 
+logger = logging.getLogger(__name__)
+
+
 def _map_domain_error(exc: Exception) -> HTTPException:
-    """将业务层领域异常统一映射为标准 FastAPI HTTPException 状态码。"""
+    """将业务层领域异常统一映射为标准 FastAPI HTTPException 状态码（500 脱敏不泄露内部细节）。"""
     if isinstance(exc, HTTPException):
         return exc
     if isinstance(exc, LookupError) or isinstance(exc, FileNotFoundError):
@@ -189,7 +195,7 @@ def _map_domain_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, ValueError):
         return HTTPException(status_code=400, detail=str(exc))
-    return HTTPException(status_code=500, detail=f"服务内部异常: {exc}")
+    return HTTPException(status_code=500, detail=friendly_error(exc, "财务接口服务", logger_obj=logger))
 
 
 # ── 路由定义 ──

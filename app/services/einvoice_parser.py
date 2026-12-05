@@ -41,6 +41,7 @@ from app.services.ocr_engine import (
     parse_receipt_bytes,
     run_ocr_on_image_bytes,
     run_ocr_on_pdf_bytes,
+    shrink_pymupdf_store,
 )
 from app.services.voucher_service import VoucherService
 from app.utils.error_messages import friendly_error
@@ -393,6 +394,8 @@ def _parse_einvoice_pdf_bytes(content: bytes) -> tuple[dict, str, str]:
                 full_text = fitz_text
         except Exception:
             pass
+        finally:
+            shrink_pymupdf_store()
 
     if len(full_text) >= 25:
         parsed_text = _parse_chinese_invoice_text(full_text)
@@ -430,6 +433,8 @@ def _parse_einvoice_pdf_bytes(content: bytes) -> tuple[dict, str, str]:
                                     )
                     except Exception as v_exc:
                         logger.debug("扫描 PDF VLM 融合回落离线结果: %s", v_exc)
+                    finally:
+                        shrink_pymupdf_store()
                 pct = int(round(float(spatial.get("ocr_confidence") or 0.0) * 100))
                 engine_lbl = spatial.get("ocr_engine") or "PaddleOCR"
                 return (
@@ -467,8 +472,31 @@ def _parse_einvoice_pdf_bytes(content: bytes) -> tuple[dict, str, str]:
     )
 
 
+def _validate_ofd_member_name(raw_name: str) -> str:
+    """校验 OFD 压缩包条目路径合法性，彻底阻断 Zip-Slip 路径穿越、绝对路径与驱动器前缀。"""
+    if not raw_name or "\x00" in raw_name:
+        raise ValueError("OFD 压缩包包含非法空字节路径条目")
+    norm = raw_name.replace("\\", "/")
+    if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+        raise ValueError("OFD 压缩包禁止包含绝对路径条目")
+    parts = [seg for seg in norm.split("/") if seg]
+    if any(seg == ".." for seg in parts):
+        raise ValueError("OFD 压缩包禁止包含上级目录穿越路径（Zip-Slip）")
+    return norm
+
+
+def _read_ofd_member_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
+    """以有界流式方式读取 OFD 压缩包内单个成员，防御伪造 ZIP 头部解压体积的炸弹攻击。"""
+    cap = max(1, int(max_bytes))
+    with zf.open(info, "r") as stream:
+        data = stream.read(cap + 1)
+    if len(data) > cap:
+        raise ValueError("OFD 文件实际解压体积超过安全限制")
+    return data
+
+
 def _parse_einvoice_ofd_bytes(content: bytes) -> dict:
-    """使用纯标准库 zipfile + 防 XXE XML 解析数电票 OFD（优先读取内嵌 XML 附件，其次还原页面坐标文本）。"""
+    """使用纯标准库 zipfile + 防 XXE / 防 Zip-Slip / 防解压炸弹校验解析数电票 OFD。"""
     if not content.startswith(b"PK\x03\x04"):
         raise ValueError("上传文件不是有效的 OFD 压缩包格式")
     try:
@@ -480,8 +508,14 @@ def _parse_einvoice_ofd_bytes(content: bytes) -> dict:
             if total_uncomp > _MAX_OFD_UNCOMPRESSED:
                 raise ValueError("OFD 文件解压体积超过安全限制")
 
-            names = [info.filename.replace("\\", "/") for info in infos]
-            info_map = {info.filename.replace("\\", "/"): info for info in infos}
+            names: list[str] = []
+            info_map: dict[str, zipfile.ZipInfo] = {}
+            for info in infos:
+                norm_name = _validate_ofd_member_name(info.filename)
+                names.append(norm_name)
+                info_map[norm_name] = info
+
+            remaining_budget = _MAX_OFD_UNCOMPRESSED
 
             # 1) 优先查找数电票 OFD 内嵌的原始发票 XML（Attachs/*.xml 或 original_invoice.xml）
             attach_xmls = [
@@ -492,13 +526,20 @@ def _parse_einvoice_ofd_bytes(content: bytes) -> dict:
             ]
             attach_best: Optional[dict] = None
             for ax in attach_xmls:
+                raw_ax = _read_ofd_member_bounded(zf, info_map[ax], min(_MAX_EINVOICE_BYTES, remaining_budget))
+                remaining_budget -= len(raw_ax)
                 try:
-                    root = _safe_parse_xml(zf.read(info_map[ax]), f"OFD 附件 {ax}")
+                    root = _safe_parse_xml(raw_ax, f"OFD 附件 {ax}")
                     parsed = _parse_einvoice_xml_root(root)
                     if parsed.get("invoice_no") and parsed.get("total_with_tax", 0) > 0:
                         return parsed
                     if attach_best is None and (parsed.get("invoice_no") or parsed.get("total_with_tax", 0) > 0):
                         attach_best = parsed
+                except ValueError as exc:
+                    msg = str(exc)
+                    if any(k in msg for k in ("DTD", "实体", "安全限制", "上限", "穿越")):
+                        raise
+                    continue
                 except Exception:
                     continue
 
@@ -514,7 +555,9 @@ def _parse_einvoice_ofd_bytes(content: bytes) -> dict:
 
             spans: list[tuple[float, float, str]] = []
             for cx in content_xmls[:10]:
-                root = _safe_parse_xml(zf.read(info_map[cx]), f"OFD 页面 {cx}")
+                raw_cx = _read_ofd_member_bounded(zf, info_map[cx], min(_MAX_EINVOICE_BYTES, remaining_budget))
+                remaining_budget -= len(raw_cx)
+                root = _safe_parse_xml(raw_cx, f"OFD 页面 {cx}")
                 for elem in root.iter():
                     if _local_tag(elem.tag).lower() == "textobject":
                         boundary = (elem.attrib.get("Boundary") or "0 0 0 0").split()

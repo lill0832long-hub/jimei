@@ -1,10 +1,13 @@
 """用户注册与短信验证码 REST API（SaaS 多租户公开注册 + 客户门户邀请码注册 + 自主申请待审绑定）"""
+import logging
 import os
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+
+from app.utils.error_messages import friendly_error
 
 from app.security import (
     ACCESS_TOKEN_TTL,
@@ -96,8 +99,11 @@ class PortalApplicationReviewRequest(BaseModel):
     review_note: str = Field(default="", max_length=500)
 
 
+logger = logging.getLogger(__name__)
+
+
 def _map_err(exc: Exception) -> HTTPException:
-    """将注册与短信服务层异常统一映射为 HTTP 状态码（含 429 频率受限）。"""
+    """将注册与短信服务层异常统一映射为 HTTP 状态码（含 429 频率受限与 500 脱敏）。"""
     if isinstance(exc, HTTPException):
         return exc
     if isinstance(exc, (FileNotFoundError, LookupError)):
@@ -106,7 +112,7 @@ def _map_err(exc: Exception) -> HTTPException:
         return HTTPException(status_code=429 if "频繁" in str(exc) else 403, detail=str(exc))
     if isinstance(exc, ValueError):
         return HTTPException(status_code=400, detail=str(exc))
-    return HTTPException(status_code=500, detail=f"注册服务异常: {exc}")
+    return HTTPException(status_code=500, detail=friendly_error(exc, "注册服务", logger_obj=logger))
 
 
 # ── 1) 短信验证码发送（公开接口，60s 同号冷却防刷） ──

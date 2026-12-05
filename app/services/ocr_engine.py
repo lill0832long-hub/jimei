@@ -61,6 +61,16 @@ _OCR_BACKEND_NAME: str = ""
 _OCR_INIT_ERROR: str = ""
 
 
+def shrink_pymupdf_store() -> None:
+    """立即收缩 PyMuPDF（MuPDF 默认 256MB C 级）全局渲染对象缓存，避免低内存云主机持续累积常驻内存。"""
+    try:
+        import pymupdf
+
+        pymupdf.TOOLS.store_shrink(100)
+    except Exception:
+        pass
+
+
 def _resolve_model_cache_dir() -> str:
     """解析可选的自定义离线模型缓存目录（默认使用项目 `.ocr-models` 并受 `.gitignore` 忽略）。"""
     env_dir = (os.getenv("NIVO_OCR_MODEL_DIR") or "").strip()
@@ -552,6 +562,8 @@ def run_ocr_on_pdf_bytes(content: bytes, *, max_pages: int = _MAX_PDF_OCR_PAGES,
             render_source = "pymupdf"
     except Exception as exc:
         logger.debug("PyMuPDF 渲染 PDF 回退: %s", exc)
+    finally:
+        shrink_pymupdf_store()
 
     # 2) 次选 pypdfium2
     if not page_images:
@@ -1716,11 +1728,13 @@ def detect_and_read_seal(
                 pix = doc[0].get_pixmap(matrix=pymupdf.Matrix(2.2, 2.2), alpha=False)
                 pil_img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                 del pix
+            shrink_pymupdf_store()
             try:
                 return _detect_and_read_seal_pil(pil_img, expected_seller=expected_seller, expected_tax_no=expected_tax_no)
             finally:
                 pil_img.close()
         except Exception as exc:
+            shrink_pymupdf_store()
             logger.debug("PDF 红章首帧渲染回落: %s", exc)
             return {
                 "has_seal": False,
@@ -2160,6 +2174,7 @@ def doc_to_markdown(
         finally:
             if fitz_doc is not None:
                 fitz_doc.close()
+            shrink_pymupdf_store()
             gc.collect()
 
     elif ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):

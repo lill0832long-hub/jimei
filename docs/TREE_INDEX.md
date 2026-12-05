@@ -2,14 +2,14 @@
 title: Nivo V2.1 仓库全景树图索引
 version: V2.1 (Pre-Launch Final 6-Item Cleanup & Mobile/Perf Sign-Off)
 repo: E:\ClaudeCode\my-project
-updated: 2026-12-05 15:21
+updated: 2026-12-05 16:50
 tags: [nivo, tree-index, architecture, catalog]
 ---
 
 # Nivo V2.1 仓库全景树图索引（Tree & Architecture Index）
 
 > **统一仓库路径**：`E:\ClaudeCode\my-project`（远端 `origin`: `git@github.com:lill0832long-hub/jimei.git`）  
-> **同步快照**：共收录 **294 个**仓库文件 · **108,717 行**源码/文档 · **13.54 MB**（自动生成于 `2026-12-05 15:21`，可执行 `python scripts/generate_tree_index.py` 一键刷新）  
+> **同步快照**：共收录 **296 个**仓库文件 · **110,103 行**源码/文档 · **13.62 MB**（自动生成于 `2026-12-05 16:50`，可执行 `python scripts/generate_tree_index.py` 一键刷新）  
 > **质量基线**：Codex Round 6 + 移动端/平板深度适配与全链路性能优化 + 上线前 6 项深度清理终检（0 P0 / 0 P1 · 前后端字体物理隔离零外链 · 56 标准 REST API + 2 页面入口零僵尸路由 · 后端/页面/壳层 100% 中文 docstring · SQLite `23/23` 复合索引全就绪）
 
 ---
@@ -24,8 +24,8 @@ flowchart TD
     ROOT --> APP["核心应用 app/ (178 文件)"]
     ROOT --> DB["底层账务引擎 database/ (21 文件)"]
     ROOT --> MIG["数据库迁移 migrations/ (0001~0003)"]
-    ROOT --> TESTS["自动化测试 tests/ (26 套件)"]
-    ROOT --> DOCS["设计文档与审计证据 docs/ (38 份)"]
+    ROOT --> TESTS["自动化测试 tests/ (27 套件)"]
+    ROOT --> DOCS["设计文档与审计证据 docs/ (39 份)"]
     ROOT --> OPS["部署与运维 deploy/ · scripts/"]
 
     APP --> PAGES["页面层 app/pages/ (41 页面)"]
@@ -47,7 +47,7 @@ flowchart TD
     MIG --> SQLITE
 
     DOCS --> DESIGN["设计蓝图 docs/design/ & UI设计方案"]
-    DOCS --> AUDIT["审计报告 docs/audit-reports/ (13 主报告)"]
+    DOCS --> AUDIT["审计报告 docs/audit-reports/ (14 主报告)"]
     AUDIT --> EVID["原始证据 codex_evidence/ (R1~R6 · 16 份)"]
 ```
 
@@ -77,15 +77,15 @@ flowchart LR
 | `(root)` | 9 | 1,854 | 75.1 KB | 根目录核心入口、配置与总览文档 |
 | `.claude` | 2 | 28 | 582 B | Claude Code 项目级配置 |
 | `.vscode` | 1 | 3 | 54 B | VS Code 工作区配置 |
-| `app` | 178 | 61,153 | 11.63 MB | 核心应用层（FastAPI / NiceGUI / 安全 / 路由 / MVC 分层） |
+| `app` | 178 | 61,386 | 11.64 MB | 核心应用层（FastAPI / NiceGUI / 安全 / 路由 / MVC 分层） |
 | `database` | 21 | 7,042 | 316.8 KB | 底层 SQLite WAL 连接管理、核心账务查询与报表计算引擎 |
 | `deploy` | 3 | 129 | 5.6 KB | 生产环境部署模板（Nginx / Caddy 反向代理与环境变量样例） |
-| `docs` | 38 | 24,955 | 922.2 KB | 设计方案、架构文档、树图索引与 Codex R1–R6 全量审计压测归档 |
+| `docs` | 39 | 25,071 | 941.1 KB | 设计方案、架构文档、树图索引与 Codex R1–R6 全量审计压测归档 |
 | `memory` | 7 | 444 | 21.8 KB | 项目演进与协作记忆记录 |
 | `migrations` | 4 | 292 | 13.3 KB | Alembic 数据库 Schema 与索引迁移脚本 |
 | `scripts` | 5 | 1,437 | 64.8 KB | 运维与工程自动化脚本（数据库迁移、树图索引生成） |
-| `tests` | 26 | 11,380 | 541.4 KB | 自动化单元、集成、安全、UI 与 Codex 回归测试套件 |
-| **合计** | **294** | **108,717** | **13.54 MB** | **Nivo V2.1 统一仓库本体（不含运行态 DB、依赖包与敏感配置）** |
+| `tests` | 27 | 12,417 | 592.4 KB | 自动化单元、集成、安全、UI 与 Codex 回归测试套件 |
+| **合计** | **296** | **110,103** | **13.62 MB** | **Nivo V2.1 统一仓库本体（不含运行态 DB、依赖包与敏感配置）** |
 
 ### 2.2 核心二级子目录明细
 
@@ -96,10 +96,10 @@ flowchart LR
 | `app/models/` | 35 | 1,450 | 64.3 KB | SQLAlchemy ORM 数据模型与数据库 Schema 自动升级定义 |
 | `app/pages/` | 41 | 18,247 | 972.2 KB | NiceGUI 业务页面模块（总账、凭证、报表、往来、门户、设置等） |
 | `app/repository/` | 22 | 10,927 | 477.3 KB | 数据访问仓储层（封装 SQL / ORM 查询、账套隔离缓存与事务操作） |
-| `app/services/` | 29 | 13,990 | 630.7 KB | 领域业务服务层（凭证过账、发票、报表、认证、AI、存储等） |
+| `app/services/` | 29 | 14,048 | 633.0 KB | 领域业务服务层（凭证过账、发票、报表、认证、AI、存储等） |
 | `app/static/` | 31 | 9,287 | 610.2 KB | 静态前端资源（模块化 CSS 样式表、ES5 交互脚本、纯矢量 SVG、8 份本地前端字体） |
 | `app/utils/` | 5 | 366 | 14.9 KB | 通用工具模块（安全 JSON 读写、PDF 导出、会计期间工具） |
-| `docs/audit-reports/` | 29 | 21,455 | 747.8 KB | Nivo V2.1 漏洞审计、功能测试与全链路压测报告归档 |
+| `docs/audit-reports/` | 30 | 21,567 | 766.0 KB | Nivo V2.1 漏洞审计、功能测试与全链路压测报告归档 |
 | `docs/deploy/` | 1 | 48 | 3.9 KB |  |
 | `docs/design/` | 1 | 170 | 11.4 KB | 后端架构蓝图与系统设计文档 |
 | `docs/integrations/` | 1 | 81 | 4.1 KB |  |
@@ -246,14 +246,14 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   │   ├── budget_service.py  # [66L] 预算服务层 — 使用 Repository 模式
 │   │   ├── counterparty_service.py  # [61L] 往来单位主档服务层（自动双向同步辅助核算）
 │   │   ├── currency_service.py  # [65L] 币种服务层 — 使用 Repository 模式
-│   │   ├── einvoice_parser.py  # [1255L] 数电票全格式真实解析与一键批量生成凭证引擎（集成 PaddleOCR 离线中文 OCR）。
+│   │   ├── einvoice_parser.py  # [1298L] 数电票全格式真实解析与一键批量生成凭证引擎（集成 PaddleOCR 离线中文 OCR）。
 │   │   ├── fixed_asset_service.py  # [130L] 固定资产服务层 — 使用 Repository 模式
 │   │   ├── idempotency_service.py  # [109L] 通用 Idempotency-Key 幂等防重服务（覆盖生单、确认、核销、开票等关键写接口）
 │   │   ├── invoice_service.py  # [403L] 发票业务工作流：本地核验、风险分析、凭证生成与关联。
 │   │   ├── knowledge_service.py  # [558L] 混合检索财务知识库服务（Hybrid RAG）— CJK BM25 + 长文档按页切片 + 可选 Embedding 融合。
 │   │   ├── ledger_service.py  # [219L] 账套服务层 — 使用 Repository 模式
 │   │   ├── llm_service.py  # [661L] 现代 LLM 与 VLM 门控网关服务 — 支持 OpenAI/DeepSeek/Qwen-VL、Anthropic Messages API 
-│   │   ├── ocr_engine.py  # [2204L] Nivo V2.1 离线中文 OCR 核心引擎与财务票据二维空间版面抽取器（Spatial KIE）。
+│   │   ├── ocr_engine.py  # [2219L] Nivo V2.1 离线中文 OCR 核心引擎与财务票据二维空间版面抽取器（Spatial KIE）。
 │   │   ├── payroll_service.py  # [103L] 工资服务层。金额统一以分存储。
 │   │   ├── portal_service.py  # [814L] 二期外部客户自助门户服务层 — 传票审核、经营与纳税简报、在线对账签认、工单协同
 │   │   ├── print_service.py  # [709L] A4 规范中国会计凭证双联套打与 A4 三栏式账簿装订打印引擎。
@@ -306,13 +306,13 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   │   ├── pdf.py  # [111L] 通用 PDF 报表导出工具（全链路使用本地随仓开源可商用中文字体，禁止嵌入商业版权字体）
 │   │   └── period.py  # [40L] 期间计算工具
 │   ├── __init__.py  # [3L] Nivo V2.1 核心应用包（页面渲染入口 `render_page` 由 `app.py` 启动时注入，避免循环导入）。
-│   ├── api_portal.py  # [826L] 客户门户 REST API 与文件安全上传/下载端点
-│   ├── api_registration.py  # [367L] 自助注册、短信验证码与账号激活 API
-│   ├── api_v1.py  # [712L] 核心财务 REST API v1 端点
+│   ├── api_portal.py  # [843L] 客户门户 REST API 与文件安全上传/下载端点
+│   ├── api_registration.py  # [373L] 自助注册、短信验证码与账号激活 API
+│   ├── api_v1.py  # [718L] 核心财务 REST API v1 端点
 │   ├── config.py  # [33L] 应用运行配置与环境变量解析
-│   ├── mcp_server.py  # [468L] Nivo V2.1 Finance MCP Server（纯标准库 JSON-RPC 2.0 over stdio）。
-│   ├── routes.py  # [207L] 全局请求体流式限流（413）、安全响应头、API 审计日志中间件与 REST v1 路由总注册
-│   ├── security.py  # [833L] 安全核心（CSP、CSRF、HMAC 令牌、速率限制、角色鉴权）
+│   ├── mcp_server.py  # [608L] Nivo V2.1 Finance MCP Server（纯标准库 JSON-RPC 2.0 over stdio）。
+│   ├── routes.py  # [210L] 全局请求体流式限流（413）、安全响应头、API 审计日志中间件与 REST v1 路由总注册
+│   ├── security.py  # [836L] 安全核心（CSP、CSRF、HMAC 令牌、速率限制、角色鉴权）
 │   └── version.py  # [6L] 系统版本号定义（V2.1 / V5.1）
 ├── database/  # 底层 SQLite WAL 连接管理、核心账务查询与报表计算引擎（21 文件）
 │   ├── __init__.py  # [25L] 底层数据库访问包 — 按业务域拆分的 SQLite 核心账务与报表查询模块。
@@ -340,8 +340,8 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   ├── .env.production.example  # [60L] 生产环境变量配置模板
 │   ├── Caddyfile  # [22L] Caddy 自动 HTTPS 反向代理配置
 │   └── nginx.conf  # [47L] Nginx 生产反向代理与安全头配置
-├── docs/  # 设计方案、架构文档、树图索引与 Codex R1–R6 全量审计压测归档（38 文件）
-│   ├── audit-reports/  # Nivo V2.1 漏洞审计、功能测试与全链路压测报告归档（29 文件）
+├── docs/  # 设计方案、架构文档、树图索引与 Codex R1–R6 全量审计压测归档（39 文件）
+│   ├── audit-reports/  # Nivo V2.1 漏洞审计、功能测试与全链路压测报告归档（30 文件）
 │   │   ├── codex_evidence/  # Codex Round 1–6 原始独立审计报告与 JSON 实测证据（16 份）（16 文件）
 │   │   │   ├── R1_cleanliness.json  # [26L] JSON 配置 / 实测证据数据
 │   │   │   ├── R1_Codex_audit.md  # [101L] Nivo V2.1 独立质量与性能复核
@@ -366,6 +366,7 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   │   ├── 2026-12-03_Nivo_V2.1_Codex_Round6_最终签认通过报告.md  # [37L] Nivo V2.1 Codex Round 6 最终签认通过报告（VERDICT: PASS WITH NOTES）
 │   │   ├── 2026-12-03_Nivo_V2.1_全量漏洞功能与全链路压测数据总档.md  # [180L] Nivo V2.1（AI 财务系统）全量漏洞测试、功能性测试与全链路压测数据总档
 │   │   ├── brand_naming_and_trademark_dossier.md  # [64L] Nivo V2.1 商标风险检索操作指南、候选原创定名方案与更名工程评估档案
+│   │   ├── full_v21_security_compat_stress_report.md  # [112L] Nivo V2.1 上云前全维度安全攻防、多端适配与稳定性深度验证总报告
 │   │   ├── human_logic_burnin_closure_v21.md  # [137L] Nivo V2.1 人为使用逻辑全功能进入/退出高强度烧机排查与闭环总报告
 │   │   ├── nivo_ai_v2_paddleocr_upgrade.md  # [92L] Nivo V2.1 AI 板块全面升级与 PaddleOCR 深度融合落地报告（Phase 1–3）
 │   │   ├── nivo_v21_prelaunch_compliance_audit.md  # [129L] Nivo V2.1 上线前代码清理、字体物理隔离、路由盘点与商标/LOGO 合规终审报告
@@ -383,7 +384,7 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   │   ├── IPA-Font-License-v1.0-LXGWNeoXiHeiPlus.txt  # [121L]
 │   │   ├── OFL-1.1-Inter.txt  # [93L]
 │   │   └── OFL-1.1-JetBrainsMono.txt  # [93L]
-│   ├── TREE_INDEX.md  # [559L] Nivo V2.1 仓库全景树图索引
+│   ├── TREE_INDEX.md  # [563L] Nivo V2.1 仓库全景树图索引
 │   └── 量子财务UI设计方案.md  # [2134L] 量子财务 (Quantum Finance) UI 重设计方案
 ├── memory/  # 项目演进与协作记忆记录（7 文件）
 │   ├── daily/  # 每日开发与运维日志（1 文件）
@@ -407,7 +408,7 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   ├── migrate_sqlite_to_pg.py  # [275L] SQLite 到 PostgreSQL 生产数据迁移与干跑校验工具。
 │   ├── nivo_mcp_server.py  # [44L] Nivo V2.1 Finance MCP Server 独立命令行启动脚本（stdio JSON-RPC 2.0）。
 │   └── prod_readiness_drill.py  # [480L] Nivo V2.1 生产环境就绪全自动演练脚本。
-├── tests/  # 自动化单元、集成、安全、UI 与 Codex 回归测试套件（26 文件）
+├── tests/  # 自动化单元、集成、安全、UI 与 Codex 回归测试套件（27 文件）
 │   ├── __init__.py  # [0KB]
 │   ├── conftest.py  # [48L] 测试共享 fixtures 和工具函数
 │   ├── report.md  # [49L] 验证报告 — 2026-05-19 14:09:16
@@ -432,6 +433,7 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 │   ├── test_production_hardening.py  # [556L] Nivo V2.1 生产级基础设施与安全加固测试（Items 6–9）：
 │   ├── test_rbac_multiledger.py  # [526L] Nivo V2.1 完整分层权限体系与多账套 `user_ledgers` 专项回归测试套件。
 │   ├── test_render.py  # [175L] 页面渲染验证 —— 所有页面能正常渲染不报错
+│   ├── test_security_and_stress_v21.py  # [1037L] Nivo V2.1 上云前全维度安全渗透攻防与高并发竞态专项回归测试套件。
 │   ├── test_security_p0_fixes.py  # [373L] Nivo V2.1 P0-P2 安全漏洞修复与防御回归测试套件
 │   └── test_user_registration.py  # [351L] Nivo V2.1 用户注册体系全链路测试（方案 C：SaaS 企业多租户公开注册 + 方案 A：客户门户邀请码 & 自主申请审批 + 短信验证
 ├── .gitignore  # [97L] Git 忽略规则（隔离敏感配置、数据库、缓存与外部脚本）
@@ -500,6 +502,7 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 | [docs/audit-reports/codex_evidence/R5_evidence.json](audit-reports/codex_evidence/R5_evidence.json) | 17.7 KB | JSON 配置 / 实测证据数据 |
 | [docs/audit-reports/codex_evidence/R6_Codex_audit.md](audit-reports/codex_evidence/R6_Codex_audit.md) | 8.1 KB | Nivo V2.1 · Codex Round 6 最终签认复审 |
 | [docs/audit-reports/codex_evidence/R6_evidence.json](audit-reports/codex_evidence/R6_evidence.json) | 64.7 KB | JSON 配置 / 实测证据数据 |
+| [docs/audit-reports/full_v21_security_compat_stress_report.md](audit-reports/full_v21_security_compat_stress_report.md) | 18.2 KB | Nivo V2.1 上云前全维度安全攻防、多端适配与稳定性深度验证总报告 |
 | [docs/audit-reports/human_logic_burnin_closure_v21.md](audit-reports/human_logic_burnin_closure_v21.md) | 24.6 KB | Nivo V2.1 人为使用逻辑全功能进入/退出高强度烧机排查与闭环总报告 |
 | [docs/audit-reports/nivo_ai_v2_paddleocr_upgrade.md](audit-reports/nivo_ai_v2_paddleocr_upgrade.md) | 12.0 KB | Nivo V2.1 AI 板块全面升级与 PaddleOCR 深度融合落地报告（Phase 1–3） |
 | [docs/audit-reports/nivo_v21_prelaunch_compliance_audit.md](audit-reports/nivo_v21_prelaunch_compliance_audit.md) | 16.2 KB | Nivo V2.1 上线前代码清理、字体物理隔离、路由盘点与商标/LOGO 合规终审报告 |
@@ -513,7 +516,7 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 | [docs/licenses/IPA-Font-License-v1.0-LXGWNeoXiHeiPlus.txt](licenses/IPA-Font-License-v1.0-LXGWNeoXiHeiPlus.txt) | 20.2 KB | 项目文档/审计证据 |
 | [docs/licenses/OFL-1.1-Inter.txt](licenses/OFL-1.1-Inter.txt) | 4.3 KB | 项目文档/审计证据 |
 | [docs/licenses/OFL-1.1-JetBrainsMono.txt](licenses/OFL-1.1-JetBrainsMono.txt) | 4.3 KB | 项目文档/审计证据 |
-| [docs/TREE_INDEX.md](TREE_INDEX.md) | 54.2 KB | Nivo V2.1 仓库全景树图索引 |
+| [docs/TREE_INDEX.md](TREE_INDEX.md) | 54.9 KB | Nivo V2.1 仓库全景树图索引 |
 | [docs/量子财务UI设计方案.md](量子财务UI设计方案.md) | 60.6 KB | 量子财务 (Quantum Finance) UI 重设计方案 |
 
 ---
@@ -545,6 +548,7 @@ Nivo-V2.1 (E:\ClaudeCode\my-project)/
 | [`tests/test_production_hardening.py`](../tests/test_production_hardening.py) | 556 | Nivo V2.1 生产级基础设施与安全加固测试（Items 6–9）： |
 | [`tests/test_rbac_multiledger.py`](../tests/test_rbac_multiledger.py) | 526 | Nivo V2.1 完整分层权限体系与多账套 `user_ledgers` 专项回归测试套件。 |
 | [`tests/test_render.py`](../tests/test_render.py) | 175 | 页面渲染验证 —— 所有页面能正常渲染不报错 |
+| [`tests/test_security_and_stress_v21.py`](../tests/test_security_and_stress_v21.py) | 1037 | Nivo V2.1 上云前全维度安全渗透攻防与高并发竞态专项回归测试套件。 |
 | [`tests/test_security_p0_fixes.py`](../tests/test_security_p0_fixes.py) | 373 | Nivo V2.1 P0-P2 安全漏洞修复与防御回归测试套件 |
 | [`tests/test_user_registration.py`](../tests/test_user_registration.py) | 351 | Nivo V2.1 用户注册体系全链路测试（方案 C：SaaS 企业多租户公开注册 + 方案 A：客户门户邀请码 & 自主申请审批 + 短信验证 |
 

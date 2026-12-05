@@ -346,19 +346,22 @@ def encode_jwt(payload: dict, ttl_seconds: int = ACCESS_TOKEN_TTL, token_type: s
 
 
 def decode_jwt(token: str, expected_type: Optional[str] = "access") -> dict:
-    """验签并解析 JWT 令牌，同时校验有效期、令牌类型与吊销黑名单。"""
+    """验签并解析 JWT 令牌，严格强制 HS256 算法白名单（阻断 alg:none）、ASCII 编码安全、有效期与令牌类型校验。"""
     if not token or not isinstance(token, str):
         raise PermissionError("缺少身份令牌")
     parts = token.strip().split(".")
     if len(parts) != 3:
         raise PermissionError("无效的令牌格式")
     h_seg, p_seg, s_seg = parts
-    signing_input = f"{h_seg}.{p_seg}".encode("ascii")
-    expected_sig = hmac.new(_get_secret(), signing_input, hashlib.sha256).digest()
     try:
+        signing_input = f"{h_seg}.{p_seg}".encode("ascii")
+        header = json.loads(_b64url_decode(h_seg).decode("utf-8"))
         actual_sig = _b64url_decode(s_seg)
     except Exception as exc:
-        raise PermissionError("令牌签名编码无效") from exc
+        raise PermissionError("令牌编码或头部格式无效") from exc
+    if not isinstance(header, dict) or str(header.get("alg") or "").upper() != "HS256":
+        raise PermissionError("不支持的令牌签名算法")
+    expected_sig = hmac.new(_get_secret(), signing_input, hashlib.sha256).digest()
     if not hmac.compare_digest(expected_sig, actual_sig):
         raise PermissionError("令牌签名校验失败")
     try:

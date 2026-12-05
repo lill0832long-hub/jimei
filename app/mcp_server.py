@@ -41,6 +41,17 @@ logger = logging.getLogger(__name__)
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "nivo-finance-mcp"
+_MAX_MCP_DOCUMENT_BYTES = 20 * 1024 * 1024
+_MAX_MCP_BASE64_CHARS = (_MAX_MCP_DOCUMENT_BYTES * 4) // 3 + 16
+_ALLOWED_MCP_DOC_EXTS = frozenset({
+    ".xml", ".ofd", ".pdf", ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".md", ".txt",
+})
+_BLOCKED_MCP_FILENAMES = frozenset({
+    ".env", ".nivo_secret", "finance_v2.db", "finance_v2.db-wal", "finance_v2.db-shm",
+})
+_BLOCKED_MCP_SUFFIXES = frozenset({
+    ".env", ".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".pem", ".key", ".py", ".pyc", ".sh", ".ps1",
+})
 
 _READONLY_TOOL_DEFS: list[dict] = [
     {
@@ -165,17 +176,140 @@ def is_draft_write_enabled() -> bool:
     return (os.getenv("NIVO_MCP_ALLOW_DRAFT_WRITE") or "0").strip().lower() in ("1", "true", "yes")
 
 
+def _parse_allowed_ledger_ids() -> Optional[list[int]]:
+    """解析环境变量 `NIVO_MCP_LEDGER_ID` 与 `NIVO_MCP_ALLOWED_LEDGER_IDS` 构成的授权账套白名单。"""
+    single_env = (os.getenv("NIVO_MCP_LEDGER_ID") or "").strip()
+    multi_env = (os.getenv("NIVO_MCP_ALLOWED_LEDGER_IDS") or "").strip()
+    if not single_env and not multi_env:
+        return None
+
+    allowed_sets: list[list[int]] = []
+    if single_env:
+        try:
+            lid = int(single_env)
+        except ValueError as exc:
+            raise PermissionError("账套隔离配置无效：NIVO_MCP_LEDGER_ID 必须为正整数") from exc
+        if lid <= 0:
+            raise PermissionError("账套隔离配置无效：NIVO_MCP_LEDGER_ID 必须为正整数")
+        allowed_sets.append([lid])
+
+    if multi_env:
+        parsed_multi: list[int] = []
+        for token in multi_env.split(","):
+            item = token.strip()
+            if not item:
+                continue
+            try:
+                lid = int(item)
+            except ValueError as exc:
+                raise PermissionError("账套隔离配置无效：NIVO_MCP_ALLOWED_LEDGER_IDS 必须为正整数列表") from exc
+            if lid <= 0:
+                raise PermissionError("账套隔离配置无效：NIVO_MCP_ALLOWED_LEDGER_IDS 仅允许正整数")
+            if lid not in parsed_multi:
+                parsed_multi.append(lid)
+        if not parsed_multi:
+            raise PermissionError("账套隔离配置无效：NIVO_MCP_ALLOWED_LEDGER_IDS 不能为空")
+        allowed_sets.append(parsed_multi)
+
+    if len(allowed_sets) == 1:
+        return allowed_sets[0]
+    inter = [lid for lid in allowed_sets[0] if lid in set(allowed_sets[1])]
+    if not inter:
+        raise PermissionError("账套隔离拦截：NIVO_MCP_LEDGER_ID 与 NIVO_MCP_ALLOWED_LEDGER_IDS 无交集")
+    return inter
+
+
+def _resolve_mcp_allowed_dirs() -> list[Path]:
+    """解析允许 `nivo_ocr_parse_document` 读取本地 `file_path` 的沙箱目录白名单。"""
+    raw_dirs = (os.getenv("NIVO_MCP_ALLOWED_DIRS") or "").strip()
+    roots: list[Path] = []
+    if raw_dirs:
+        for seg in raw_dirs.split(os.pathsep):
+            clean = seg.strip()
+            if clean:
+                roots.append(Path(clean).resolve())
+    if not roots:
+        upload_env = (os.getenv("NIVO_UPLOAD_DIR") or "").strip()
+        if upload_env:
+            roots.append(Path(upload_env).resolve())
+        else:
+            repo_root = Path(__file__).resolve().parent.parent
+            roots.append((repo_root / "data" / "portal_uploads").resolve())
+    return roots
+
+
+def _validate_mcp_filename(filename: str) -> str:
+    """校验并清洗 MCP 文档解析请求中的文件名与扩展名白名单，拦截敏感文件伪装。"""
+    raw_name = str(filename or "").strip()
+    if not raw_name or "\x00" in raw_name:
+        raise ValueError("待解析文件名无效")
+    base = os.path.basename(raw_name.replace("\\", "/")).strip()
+    low = base.lower()
+    if not base or base in (".", "..") or low in _BLOCKED_MCP_FILENAMES or low.startswith(".env"):
+        raise PermissionError("安全策略拦截：禁止解析系统配置或敏感文件")
+    ext = Path(base).suffix.lower()
+    if ext in _BLOCKED_MCP_SUFFIXES or ext not in _ALLOWED_MCP_DOC_EXTS:
+        raise PermissionError("安全策略拦截：不支持该文档扩展名")
+    return base
+
+
+def _validate_mcp_file_path(raw_path: str, safe_filename: str) -> Path:
+    """将 MCP `file_path` 严格限制在沙箱白名单目录内，彻底阻断路径穿越与敏感文件窃取。"""
+    s_path = str(raw_path or "").strip()
+    if not s_path or "\x00" in s_path:
+        raise PermissionError("安全策略拦截：非法的文件路径参数")
+    parts = [seg for seg in s_path.replace("\\", "/").split("/") if seg]
+    if any(seg == ".." for seg in parts):
+        raise PermissionError("安全策略拦截：禁止使用上级目录路径穿越访问本地文件")
+
+    resolved = Path(s_path).resolve()
+    name_low = resolved.name.lower()
+    suffix_low = resolved.suffix.lower()
+    if (
+        name_low in _BLOCKED_MCP_FILENAMES
+        or name_low.startswith(".env")
+        or suffix_low in _BLOCKED_MCP_SUFFIXES
+        or suffix_low not in _ALLOWED_MCP_DOC_EXTS
+    ):
+        raise PermissionError("安全策略拦截：禁止读取非授权类型或系统敏感文件")
+
+    allowed_dirs = _resolve_mcp_allowed_dirs()
+    in_sandbox = False
+    for root in allowed_dirs:
+        try:
+            if os.path.commonpath([str(root), str(resolved)]) == str(root) and resolved != root:
+                in_sandbox = True
+                break
+        except ValueError:
+            continue
+    if not in_sandbox:
+        raise PermissionError("安全策略拦截：仅允许读取授权上传沙箱目录内的票据文档")
+
+    if not resolved.is_file():
+        raise FileNotFoundError(f"指定待解析文件不存在: {safe_filename}")
+    if resolved.stat().st_size > _MAX_MCP_DOCUMENT_BYTES:
+        raise ValueError("待解析文件体积超过 20 MB 安全上限")
+    return resolved
+
+
 def resolve_authorized_ledger_id(requested_ledger_id: Optional[int] = None) -> int:
-    """按严格账套隔离策略校验并解析当前 MCP 调用允许操作的账套 ID。"""
-    locked_env = (os.getenv("NIVO_MCP_LEDGER_ID") or "").strip()
-    if locked_env:
-        locked_id = int(locked_env)
-        if requested_ledger_id is not None and int(requested_ledger_id) != locked_id:
-            raise PermissionError(f"账套隔离拦截：当前 MCP 会话仅授权访问账套 {locked_id}，禁止跨账套访问 {requested_ledger_id}")
-        return locked_id
+    """按严格账套隔离策略校验并解析当前 MCP 调用允许操作的账套 ID（支持单账套与逗号白名单）。"""
+    allowed_lids = _parse_allowed_ledger_ids()
+    if allowed_lids is not None:
+        if requested_ledger_id is not None:
+            req_int = int(requested_ledger_id)
+            if req_int not in allowed_lids:
+                raise PermissionError(
+                    f"账套隔离拦截：当前 MCP 会话仅授权访问账套 {allowed_lids}，禁止跨账套访问 {req_int}"
+                )
+            return req_int
+        return allowed_lids[0]
 
     if requested_ledger_id is not None:
-        return int(requested_ledger_id)
+        req_int = int(requested_ledger_id)
+        if req_int <= 0:
+            raise ValueError("账套 ID 必须为正整数")
+        return req_int
 
     ledgers = LedgerService.get_all() or []
     if not ledgers:
@@ -209,15 +343,21 @@ def execute_mcp_tool(tool_name: str, arguments: Optional[dict] = None) -> dict:
     lid = resolve_authorized_ledger_id(int(req_lid) if req_lid is not None else None)
 
     if tool_name == "nivo_ocr_parse_document":
-        fname = str(args.get("filename") or "document")
+        fname = _validate_mcp_filename(str(args.get("filename") or ""))
         b64 = args.get("content_base64")
         fpath = args.get("file_path")
         if b64:
-            content = base64.b64decode(str(b64))
+            b64_str = str(b64).strip()
+            if len(b64_str) > _MAX_MCP_BASE64_CHARS:
+                raise ValueError("待解析文件体积超过 20 MB 安全上限")
+            try:
+                content = base64.b64decode(b64_str, validate=True)
+            except Exception as exc:
+                raise ValueError("content_base64 编码格式无效") from exc
+            if len(content) > _MAX_MCP_DOCUMENT_BYTES:
+                raise ValueError("待解析文件体积超过 20 MB 安全上限")
         elif fpath:
-            p = Path(str(fpath)).resolve()
-            if not p.is_file():
-                raise FileNotFoundError(f"指定待解析文件不存在: {fname}")
+            p = _validate_mcp_file_path(str(fpath), fname)
             content = p.read_bytes()
         else:
             raise ValueError("必须提供 content_base64 或 file_path 参数")
