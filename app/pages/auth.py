@@ -312,10 +312,14 @@ def do_login(username, password, login_btn, remember, username_input):
                 ledgers = LedgerService.get_all()
                 if ledgers and not state.selected_ledger_id:
                     state.selected_ledger_id = ledgers[0].get("id")
-        elif user.get("ledger_id") is not None:
-            state.selected_ledger_id = int(user.get("ledger_id"))
         else:
-            state.selected_ledger_id = None
+            auth_lids = AuthService.get_authorized_ledger_ids(user) if hasattr(AuthService, "get_authorized_ledger_ids") else []
+            if user.get("ledger_id") is not None and (not auth_lids or int(user.get("ledger_id")) in auth_lids):
+                state.selected_ledger_id = int(user.get("ledger_id"))
+            elif auth_lids:
+                state.selected_ledger_id = int(auth_lids[0])
+            else:
+                state.selected_ledger_id = None
         welcome_tip = (
             f"✅ 欢迎，{user.get('username', '')}！正在进入客户自助工作台…"
             if user.get("role") == "client_portal"
@@ -399,52 +403,264 @@ def _show_unified_register_dialog(init_invite: str = ""):
             ui.tab("apply", label="申请客户账号", icon="how_to_reg").props("no-caps")
 
         with ui.tab_panels(reg_tabs, value=default_tab).classes("w-full"):
-            # ── 1. 新企业开账套（SaaS 多租户独立隔离账套） ──
+            # ── 1. 新企业开账套（支持灵活单一/多账套配置与身份角色选择，严禁自注册 admin） ──
             with ui.tab_panel("saas").classes("gap-2.5"):
-                comp_inp = ui.input("企业名称 *", placeholder="例如：星海智能科技有限公司").props("outlined dense").classes("w-full")
+                import inspect as _inspect
+                from app.services.auth_service import (
+                    ROLE_BOSS,
+                    ROLE_TENANT_ADMIN,
+                    ROLE_FINANCE_MANAGER,
+                    ROLE_ACCOUNTANT_CASHIER,
+                    ROLE_DESCRIPTIONS,
+                )
+
+                _REG_ROLE_OPTS = {
+                    ROLE_TENANT_ADMIN: "老板兼全能财务（小微单人推荐）",
+                    ROLE_BOSS: "老板 / 企业负责人（经营与成员管理）",
+                    ROLE_FINANCE_MANAGER: "财务主管 / 主办会计（做账审过结账）",
+                    ROLE_ACCOUNTANT_CASHIER: "记账会计 · 出纳一体（制单票据对账）",
+                }
+                _REG_ROLE_ICONS = {
+                    ROLE_TENANT_ADMIN: "workspace_premium",
+                    ROLE_BOSS: "supervisor_account",
+                    ROLE_FINANCE_MANAGER: "verified_user",
+                    ROLE_ACCOUNTANT_CASHIER: "receipt_long",
+                }
+                _STD_OPTS = {
+                    "small_business": "小企业会计准则",
+                    "enterprise": "企业会计准则",
+                }
+
+                reg_state = {
+                    "account_mode": "single",
+                    "account_role": ROLE_TENANT_ADMIN,
+                    "multi_rows": [
+                        {"company_name": "", "ledger_name": "", "accounting_standard": "small_business"},
+                        {"company_name": "", "ledger_name": "", "accounting_standard": "small_business"},
+                    ],
+                    "busy": False,
+                }
+
+                # ① 账套模式切换：单一账套 vs 多账套
+                with ui.column().classes("w-full gap-1"):
+                    ui.label("第一步：选择账套模式").classes("text-xs font-bold text-grey-8")
+                    mode_toggle = ui.toggle(
+                        {"single": "单一账套（单公司）", "multi": "多账套（多公司 / 集团 / 代账）"},
+                        value="single",
+                    ).props("unelevated dense no-caps spread toggle-color=primary color=grey-2 text-color=grey-9").classes("w-full")
+
+                # 单一/多账套动态表单区
+                ledger_cfg_box = ui.column().classes("w-full gap-2")
+                single_refs = {"comp": None, "ledger": None, "std": None}
+
+                def _render_ledger_cfg():
+                    """按单账套或多账套模式动态渲染企业与账套配置输入区。"""
+                    ledger_cfg_box.clear()
+                    with ledger_cfg_box:
+                        if reg_state["account_mode"] == "single":
+                            single_refs["comp"] = ui.input(
+                                "企业名称 *",
+                                placeholder="例如：星海智能科技有限公司",
+                            ).props("outlined dense").classes("w-full")
+                            with ui.row().classes("w-full gap-2 flex-wrap"):
+                                single_refs["ledger"] = ui.input(
+                                    "账套名称（选填）",
+                                    placeholder="默认自动生成「企业名-主账套」",
+                                ).props("outlined dense").classes("flex-1 min-w-[160px]")
+                                single_refs["std"] = ui.select(
+                                    options=_STD_OPTS,
+                                    value="small_business",
+                                    label="默认会计准则",
+                                ).props("outlined dense").classes("flex-1 min-w-[150px]")
+                        else:
+                            rows_list = reg_state["multi_rows"]
+                            with ui.row().classes("w-full items-center justify-between gap-2"):
+                                ui.label(f"多账套清单（已配置 {len(rows_list)} 套 · 支持 1–10 套，首套为默认账套）").classes("text-xs font-semibold text-primary")
+
+                                def _add_ledger_row():
+                                    """在多账套注册模式下新增一套企业账套配置行。"""
+                                    if len(reg_state["multi_rows"]) >= 10:
+                                        show_toast("单次注册最多同时开通 10 套账套", "warning")
+                                        return
+                                    reg_state["multi_rows"].append(
+                                        {"company_name": "", "ledger_name": "", "accounting_standard": "small_business"}
+                                    )
+                                    _render_ledger_cfg()
+
+                                ui.button("新增一套账套", icon="add", color="primary", on_click=_add_ledger_row).props("flat dense no-caps size=sm")
+
+                            for idx, ritem in enumerate(rows_list):
+                                with ui.element("div").classes("w-full p-2.5 rounded-lg").style(
+                                    "border:1px solid #DCE2EB;background:#F8FAFC;"
+                                ):
+                                    with ui.row().classes("w-full items-center justify-between mb-1.5"):
+                                        badge_txt = f"账套 #{idx + 1}" + ("（默认主账套）" if idx == 0 else "")
+                                        ui.label(badge_txt).classes("text-xs font-bold text-grey-8")
+                                        if len(rows_list) > 1:
+                                            def _rm_row(rm_idx=idx):
+                                                """移除多账套配置清单中的指定账套行。"""
+                                                if len(reg_state["multi_rows"]) > 1:
+                                                    reg_state["multi_rows"].pop(rm_idx)
+                                                    _render_ledger_cfg()
+                                            ui.button(icon="delete_outline", color="grey-7", on_click=_rm_row).props("flat round dense size=sm")
+                                    with ui.row().classes("w-full gap-2 flex-wrap"):
+                                        ui.input(
+                                            "企业名称 *",
+                                            value=ritem.get("company_name", ""),
+                                            placeholder=f"第 {idx + 1} 家公司名称",
+                                            on_change=lambda e, d=ritem: d.__setitem__("company_name", (e.value or "").strip()),
+                                        ).props("outlined dense").classes("flex-1 min-w-[160px]")
+                                        ui.input(
+                                            "账套名称（选填）",
+                                            value=ritem.get("ledger_name", ""),
+                                            placeholder="留空自动命名",
+                                            on_change=lambda e, d=ritem: d.__setitem__("ledger_name", (e.value or "").strip()),
+                                        ).props("outlined dense").classes("flex-1 min-w-[140px]")
+                                        ui.select(
+                                            options=_STD_OPTS,
+                                            value=ritem.get("accounting_standard", "small_business"),
+                                            label="会计准则",
+                                            on_change=lambda e, d=ritem: d.__setitem__("accounting_standard", e.value or "small_business"),
+                                        ).props("outlined dense").classes("w-36 min-w-[130px]")
+
+                def _on_mode_change(e):
+                    """响应单账套与多账套模式切换并重绘配置表单。"""
+                    reg_state["account_mode"] = e.value or "single"
+                    _render_ledger_cfg()
+
+                mode_toggle.on_value_change(_on_mode_change)
+                _render_ledger_cfg()
+
+                # ② 账户身份类型选择（严格白名单，附一句话职责说明）
+                with ui.column().classes("w-full gap-1"):
+                    ui.label("第二步：选择您的账户身份类型").classes("text-xs font-bold text-grey-8")
+                    role_sel = ui.select(
+                        options=_REG_ROLE_OPTS,
+                        value=ROLE_TENANT_ADMIN,
+                        label="账户身份类型 *",
+                    ).props("outlined dense").classes("w-full")
+                    role_desc_box = ui.row().classes("w-full items-start gap-2 px-2.5 py-2 rounded-lg").style(
+                        "background:#F8FAFC;border:1px solid #E2E8F0;"
+                    )
+
+                    def _render_role_desc():
+                        """按所选账户身份刷新职责权限说明卡片。"""
+                        role_desc_box.clear()
+                        rkey = reg_state["account_role"]
+                        with role_desc_box:
+                            ui.icon(_REG_ROLE_ICONS.get(rkey, "badge"), size="18px", color="primary").classes("mt-0.5 shrink-0")
+                            ui.label(ROLE_DESCRIPTIONS.get(rkey, "")).classes("text-xs text-grey-8 flex-1")
+
+                    def _on_role_change(e):
+                        """更新所选注册身份并同步展示职责说明。"""
+                        reg_state["account_role"] = e.value or ROLE_TENANT_ADMIN
+                        _render_role_desc()
+
+                    role_sel.on_value_change(_on_role_change)
+                    _render_role_desc()
+
+                # ③ 短信校验与账号密码
                 with ui.row().classes("w-full gap-2 items-center flex-wrap"):
                     phone_inp = ui.input("手机号（11位）*", placeholder="用于接收短信验证码").props("outlined dense").classes("flex-1 min-w-[160px]")
-                    ui.button("获取验证码", color="primary", on_click=lambda: _send_sms_helper(phone_inp.value, "saas_register")).props("dense outline no-caps")
+                    ui.button("获取验证码", icon="sms", color="primary", on_click=lambda: _send_sms_helper(phone_inp.value, "saas_register")).props("dense outline no-caps")
                 with ui.row().classes("w-full gap-2 flex-wrap"):
                     sms_inp = ui.input("短信验证码（6位）*", placeholder="6 位数字").props("outlined dense").classes("w-40 flex-1 min-w-[130px]")
-                    std_sel = ui.select(
-                        options={"small_business": "小企业会计准则", "enterprise": "企业会计准则"},
-                        value="small_business",
-                        label="默认会计准则",
-                    ).props("outlined dense").classes("flex-1 min-w-[160px]")
-                user_inp = ui.input("管理员账号 *", placeholder="3-40 位字母、数字或下划线").props("outlined dense").classes("w-full")
+                    user_inp = ui.input("登录账号 *", placeholder="3-40 位字母、数字或下划线").props("outlined dense").classes("flex-1 min-w-[160px]")
                 with ui.row().classes("w-full gap-2 flex-wrap"):
                     pwd_inp = ui.input("设置密码（≥8位含字母数字）*", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1 min-w-[160px]")
                     pwd2_inp = ui.input("确认密码 *", password=True, password_toggle_button=True).props("outlined dense").classes("flex-1 min-w-[160px]")
 
                 def _do_saas():
-                    """提交企业自助开通注册表单并创建初始账套与管理员账号。"""
+                    """提交灵活单/多账套与角色注册表单并自动登录带出全部新账套。"""
+                    if reg_state["busy"]:
+                        return
                     if _os.getenv("NIVO_ALLOW_PUBLIC_SAAS_REGISTER", "true").strip().lower() not in ("1", "true", "yes"):
                         show_toast("当前实例已关闭公开企业自助注册，请联系系统管理员开通账号", "error")
                         return
                     if (pwd_inp.value or "") != (pwd2_inp.value or ""):
                         show_toast("两次输入的密码不一致", "warning")
                         return
+
+                    acc_mode = reg_state["account_mode"]
+                    acc_role = reg_state["account_role"]
+                    ledgers_payload = None
+                    if acc_mode == "multi":
+                        cleaned_rows = []
+                        for idx, row in enumerate(reg_state["multi_rows"], 1):
+                            cname = (row.get("company_name") or "").strip()
+                            if not cname:
+                                show_toast(f"请填写第 {idx} 套账套的企业名称", "warning")
+                                return
+                            cleaned_rows.append({
+                                "company_name": cname,
+                                "ledger_name": (row.get("ledger_name") or "").strip() or f"{cname}-主账套",
+                                "accounting_standard": row.get("accounting_standard") or "small_business",
+                            })
+                        if not cleaned_rows:
+                            show_toast("多账套模式至少需要填写 1 套企业账套", "warning")
+                            return
+                        first_comp = cleaned_rows[0]["company_name"]
+                        first_std = cleaned_rows[0]["accounting_standard"]
+                        ledgers_payload = cleaned_rows
+                    else:
+                        first_comp = ((single_refs["comp"].value if single_refs["comp"] else "") or "").strip()
+                        if not first_comp:
+                            show_toast("请填写企业名称", "warning")
+                            return
+                        first_std = (single_refs["std"].value if single_refs["std"] else "small_business") or "small_business"
+                        custom_lname = ((single_refs["ledger"].value if single_refs["ledger"] else "") or "").strip()
+                        if custom_lname:
+                            ledgers_payload = [{
+                                "company_name": first_comp,
+                                "ledger_name": custom_lname,
+                                "accounting_standard": first_std,
+                            }]
+
+                    reg_state["busy"] = True
+                    saas_btn.disable()
+                    ok = False
                     try:
-                        res = RegistrationService.register_saas_enterprise(
-                            company_name=(comp_inp.value or "").strip(),
-                            username=(user_inp.value or "").strip(),
-                            password=pwd_inp.value or "",
-                            phone=(phone_inp.value or "").strip(),
-                            sms_code=(sms_inp.value or "").strip(),
-                            accounting_standard=std_sel.value or "small_business",
-                        )
+                        kwargs = {
+                            "company_name": first_comp,
+                            "username": (user_inp.value or "").strip(),
+                            "password": pwd_inp.value or "",
+                            "phone": (phone_inp.value or "").strip(),
+                            "sms_code": (sms_inp.value or "").strip(),
+                            "accounting_standard": first_std,
+                        }
+                        try:
+                            sig = _inspect.signature(RegistrationService.register_saas_enterprise)
+                            if "account_mode" in sig.parameters:
+                                kwargs["account_mode"] = acc_mode
+                            if "account_role" in sig.parameters:
+                                kwargs["account_role"] = acc_role
+                            if "ledgers" in sig.parameters and ledgers_payload:
+                                kwargs["ledgers"] = ledgers_payload
+                        except Exception:
+                            pass
+                        res = RegistrationService.register_saas_enterprise(**kwargs)
+                        created_list = res.get("ledgers") or ([res["ledger"]] if res.get("ledger") else [])
+                        if len(created_list) > 1:
+                            msg = f"已开通 {len(created_list)} 套企业账套，正在进入工作台…"
+                        else:
+                            msg = f"企业账套「{res['ledger']['name']}」创建成功，正在进入工作台…"
                         _finish_login_cookie(
                             res["user"],
                             ledger_id=res["ledger"]["id"],
-                            ok_msg=f"企业账套「{res['ledger']['name']}」创建成功，正在进入工作台…",
+                            ok_msg=msg,
                         )
+                        ok = True
                     except Exception as exc:
                         show_toast(friendly_error(exc, "企业自助注册"), "error")
+                    finally:
+                        if not ok:
+                            reg_state["busy"] = False
+                            if not getattr(saas_btn, "is_deleted", False):
+                                saas_btn.enable()
 
                 with ui.row().classes("w-full justify-end gap-2 mt-2"):
                     ui.button("取消", on_click=dlg.close).props("flat no-caps")
-                    ui.button("注册并创建独立账套", color="primary", on_click=_do_saas).props("no-caps")
+                    saas_btn = ui.button("注册并开通工作台", icon="check_circle", color="primary", on_click=_do_saas).props("unelevated no-caps")
 
             # ── 2. 客户邀请码自助设密注册 ──
             with ui.tab_panel("invite").classes("gap-2.5"):

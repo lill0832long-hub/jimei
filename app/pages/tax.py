@@ -3,15 +3,16 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
 from app.components.ui_components import SectionHeader
-from app.services import TaxService
+from app.services import AuthService, TaxService
 from app.utils.error_messages import friendly_error
 
 
 def render_tax():
-    """增值税管理主页面"""
+    """增值税管理主页面（按 RBAC 权限控制税率与纳税人配置写操作）"""
     lid = resolve_active_ledger_id()
     if not lid:
         return
+    can_manage_tax = AuthService.check_permission(state.current_user, "manage_tax", ledger_id=lid)
 
     year, month = state.selected_year, state.selected_month
 
@@ -19,22 +20,34 @@ def render_tax():
     with ui.element("div").classes("panel-grid-2"):
         with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-                SectionHeader("纳税人信息", icon="receipt", action=lambda: _save_tax_config(lid, tp_type.value, tp_rate.value), action_icon="保存")
+                SectionHeader(
+                    "纳税人信息",
+                    icon="receipt",
+                    action=(lambda: _save_tax_config(lid, tp_type.value, tp_rate.value)) if can_manage_tax else None,
+                    action_icon="保存" if can_manage_tax else None,
+                )
             with ui.card_section().classes("py-2 px-3"):
                 config = TaxService.get_config(lid)
+                ro_prop = "" if can_manage_tax else " readonly"
                 with ui.row().classes("gap-3 flex-wrap"):
                     tp_type = ui.select(
                         options={"general": "一般纳税人", "small": "小规模纳税人"},
                         label="纳税人类型", value=config.get("taxpayer_type","general") if config else "general"
-                    ).props("outlined dense").classes("w-48 max-w-full")
+                    ).props(f"outlined dense{ro_prop}").classes("w-48 max-w-full")
                     tp_rate = ui.number(
                         label="默认税率 (0-1)", value=config.get("default_tax_rate", 0.13) if config else 0.13,
                         min=0, max=1, format="%.2f", step=0.01
-                    ).props("outlined dense").classes("w-36")
+                    ).props(f"outlined dense{ro_prop}").classes("w-36")
 
         with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-                SectionHeader("税率设置", icon="percent", action=lambda: _show_add_rate_dialog(lid), action_icon="添加", action_color="blue")
+                SectionHeader(
+                    "税率设置",
+                    icon="percent",
+                    action=(lambda: _show_add_rate_dialog(lid)) if can_manage_tax else None,
+                    action_icon="添加" if can_manage_tax else None,
+                    action_color="blue",
+                )
             with ui.card_section().classes("py-2 px-3"):
                 rates = TaxService.get_rates(lid)
                 if rates:
@@ -46,7 +59,9 @@ def render_tax():
                                 outline=True
                             ).props("dense")
                 else:
-                    ui.label("暂无税率，点击「添加」设置常用税率").classes("text-xs").style("color:var(--c-text-muted)")
+                    ui.label(
+                        "暂无税率，点击「添加」设置常用税率" if can_manage_tax else "暂无自定义税率"
+                    ).classes("text-xs").style("color:var(--c-text-muted)")
 
     # ── 中部：增值税汇总 + 申报表 ──
     summary = TaxService.get_summary(lid, year, month)
@@ -160,8 +175,8 @@ def _show_add_rate_dialog(ledger_id):
             rate_desc = ui.input("说明", placeholder="选填").props("outlined dense").classes("w-full")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("✅ 添加", color="primary", on_click=lambda: _do_add_rate(d, ledger_id, rate_name.value, rate_val.value, rate_desc.value or ""))
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                ui.button("添加", icon="add", color="primary", on_click=lambda: _do_add_rate(d, ledger_id, rate_name.value, rate_val.value, rate_desc.value or "")).props("no-caps")
     d.open()
 
 

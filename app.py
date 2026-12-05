@@ -322,10 +322,21 @@ def index():
                     if _verified_user:
                         break
             if _verified_user and _verify_live_user(_verified_user):
+                from app.services.auth_service import AuthService as _AuthSvc
+                _live_uid = int(_verified_user.get("id") or 0)
+                _live_u = _AuthSvc.get_by_id(_live_uid) if _live_uid > 0 else None
+                if _live_u:
+                    _verified_user = {**_verified_user, **_live_u}
                 state.current_user = _verified_user
                 if _verified_user.get("role") != "admin":
-                    _ulid = _verified_user.get("ledger_id")
-                    state.selected_ledger_id = int(_ulid) if _ulid is not None else None
+                    _auth_lids = _AuthSvc.get_authorized_ledger_ids(_verified_user)
+                    if not _auth_lids:
+                        state.selected_ledger_id = None
+                    elif state.selected_ledger_id not in _auth_lids:
+                        _def_lid = _verified_user.get("ledger_id")
+                        state.selected_ledger_id = (
+                            int(_def_lid) if (_def_lid in _auth_lids) else int(_auth_lids[0])
+                        )
             else:
                 _reset_fn = getattr(state, "reset_current", None)
                 if callable(_reset_fn):
@@ -351,10 +362,17 @@ def index():
             _subtab_param = (_qp_nav.get("subtab") or "").strip() if _qp_nav else ""
             if _page_param:
                 from app.components.ui_helpers import _MERGED_PAGE_ALIASES
+                def _allow_restored(pg: str, sub: str | None) -> bool:
+                    """兼容校验首屏 URL 恢复目标页与子页签权限（优先传入活动账套 ID）。"""
+                    try:
+                        return _can_access_page(state.current_user, pg, subtab=sub, ledger_id=state.selected_ledger_id)
+                    except TypeError:
+                        return _can_access_page(state.current_user, pg, subtab=sub)
+
                 _alias = _MERGED_PAGE_ALIASES.get(_page_param)
                 if _alias:
                     _target_page, _target_sub = _alias[0], (_subtab_param or _alias[1])
-                    if get_page_render(_target_page) is not None and _can_access_page(state.current_user, _target_page, subtab=_target_sub):
+                    if get_page_render(_target_page) is not None and _allow_restored(_target_page, _target_sub):
                         state.current_page = _target_page
                         if getattr(state, "_hub_tabs", None) is None:
                             state._hub_tabs = {}
@@ -362,7 +380,7 @@ def index():
                         _restored_subtab = _target_sub
                     else:
                         state.current_page = "dashboard"
-                elif get_page_render(_page_param) is not None and _can_access_page(state.current_user, _page_param, subtab=_subtab_param or None):
+                elif get_page_render(_page_param) is not None and _allow_restored(_page_param, _subtab_param or None):
                     state.current_page = _page_param
                     if _subtab_param:
                         if getattr(state, "_hub_tabs", None) is None:

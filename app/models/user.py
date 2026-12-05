@@ -20,6 +20,8 @@ class User(Base, TimestampMixin, SoftDeleteMixin):
     phone = Column(Text, nullable=True)
     # 生产安全加固：令牌版本（改密/重置/停用时递增，即时作废历史 JWT）
     token_version = Column(Integer, default=1)
+    # 账套模式：'single'（单一账套）或 'multi'（多账套管理）
+    account_mode = Column(Text, default="single")
 
     # Relationships
     ledger = relationship("Ledger", back_populates="users")

@@ -273,15 +273,22 @@ class State:
 
     @property
     def ledger(self):
-        """解析当前用户有效账套对象（非全局管理员强制锁定其绑定账套）。"""
+        """解析当前用户有效账套对象（支持多账套授权切换，非管理员严守已授权账套集合硬隔离）。"""
         user = self.current_user if isinstance(self.current_user, dict) else None
         if user and user.get("role") != "admin":
-            bound_lid = user.get("ledger_id")
-            if bound_lid is None:
+            from app.services.auth_service import AuthService
+            auth_ids = AuthService.get_authorized_ledger_ids(user)
+            if not auth_ids:
                 self.selected_ledger_id = None
                 return None
-            self.selected_ledger_id = int(bound_lid)
-            return _get_ledger(int(bound_lid))
+            cur_lid = self.selected_ledger_id
+            if cur_lid not in (None, "") and int(cur_lid) in auth_ids:
+                chosen = int(cur_lid)
+            else:
+                primary_lid = user.get("ledger_id")
+                chosen = int(primary_lid) if (primary_lid not in (None, "") and int(primary_lid) in auth_ids) else int(auth_ids[0])
+            self.selected_ledger_id = chosen
+            return _get_ledger(chosen)
         if self.selected_ledger_id:
             return _get_ledger(self.selected_ledger_id)
         ledgers = _get_ledgers()

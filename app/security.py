@@ -381,6 +381,7 @@ def _user_claims(user: dict) -> dict:
     lid = user.get("ledger_id")
     cp_id = user.get("counterparty_id")
     tv = user.get("token_version")
+    am = str(user.get("account_mode") or "single").strip().lower()
     return {
         "sub": str(uid) if uid is not None else "",
         "id": int(uid) if uid not in (None, "") else 0,
@@ -388,6 +389,7 @@ def _user_claims(user: dict) -> dict:
         "role": str(user.get("role") or "viewer"),
         "ledger_id": int(lid) if lid not in (None, "") else None,
         "counterparty_id": int(cp_id) if cp_id not in (None, "") else None,
+        "am": "multi" if am == "multi" else "single",
         "tv": int(tv) if tv not in (None, "") else 1,
     }
 
@@ -432,6 +434,7 @@ def consume_cookie_exchange_token(token: str) -> dict:
         "username": claims.get("username", ""),
         "role": claims.get("role", "viewer"),
         "ledger_id": claims.get("ledger_id"),
+        "account_mode": claims.get("am", "single"),
         "counterparty_id": claims.get("counterparty_id"),
         "token_version": claims.get("tv", 1),
     }
@@ -490,35 +493,33 @@ async def _consume_refresh_token_async(claims: dict, reason: str) -> dict:
     async with get_write_db() as session:
         await session.execute(delete(RevokedToken).where(RevokedToken.expires_at < now))
 
+        if uid <= 0:
+            raise PermissionError("令牌缺少有效用户标识，请重新登录")
+        user = (await session.execute(select(User).where(User.id == uid))).scalar_one_or_none()
+        if user is None:
+            raise PermissionError("账号不存在或已被删除，请重新登录")
+        claim_uname = str(claims.get("username") or "").strip()
+        if claim_uname and str(user.username) != claim_uname:
+            raise PermissionError("账号身份已变更，请重新登录")
+        if hasattr(user, "is_active") and not user.is_active:
+            raise PermissionError("账号已停用")
+        cur_tv = int(getattr(user, "token_version", None) or 1)
+        if tv is not None and int(tv) != cur_tv:
+            raise PermissionError("账号密码或权限已变更，请重新登录")
         user_payload = {
-            "id": uid,
-            "username": claims.get("username", ""),
-            "role": claims.get("role", "viewer"),
-            "ledger_id": claims.get("ledger_id"),
-            "counterparty_id": claims.get("counterparty_id"),
-            "token_version": int(tv) if tv not in (None, "") else 1,
+            "id": user.id,
+            "username": user.username,
+            "role": user.role,
+            "ledger_id": user.ledger_id,
+            "account_mode": getattr(user, "account_mode", "single") or "single",
+            "counterparty_id": getattr(user, "counterparty_id", None),
+            "display_name": getattr(user, "display_name", None),
+            "phone": getattr(user, "phone", None),
+            "token_version": cur_tv,
+            "is_active": user.is_active if hasattr(user, "is_active") else 1,
         }
-        if uid > 0:
-            user = (await session.execute(select(User).where(User.id == uid))).scalar_one_or_none()
-            if user is not None:
-                if hasattr(user, "is_active") and not user.is_active:
-                    raise PermissionError("账号已停用")
-                cur_tv = int(getattr(user, "token_version", None) or 1)
-                if tv is not None and int(tv) != cur_tv:
-                    raise PermissionError("账号密码或权限已变更，请重新登录")
-                user_payload = {
-                    "id": user.id,
-                    "username": user.username,
-                    "role": user.role,
-                    "ledger_id": user.ledger_id,
-                    "counterparty_id": getattr(user, "counterparty_id", None),
-                    "display_name": getattr(user, "display_name", None),
-                    "phone": getattr(user, "phone", None),
-                    "token_version": cur_tv,
-                    "is_active": user.is_active if hasattr(user, "is_active") else 1,
-                }
 
-        inserted = await _atomic_insert_revoked_jti(session, jti, uid if uid > 0 else None, exp, reason)
+        inserted = await _atomic_insert_revoked_jti(session, jti, uid, exp, reason)
         if not inserted:
             raise PermissionError("该刷新令牌已被使用或撤销，请重新登录")
 
@@ -550,8 +551,13 @@ def consume_refresh_token(token: str, reason: str = "refresh_rotate") -> dict:
     return user_payload
 
 
-async def _check_token_live_async(jti: Optional[str], user_id: int, token_version: Optional[int]) -> Optional[str]:
-    """返回失效原因字符串；返回 None 表示令牌实时有效。"""
+async def _check_token_live_async(
+    jti: Optional[str],
+    user_id: int,
+    token_version: Optional[int],
+    username: Optional[str] = None,
+) -> Optional[str]:
+    """实时核验令牌黑名单、账号存在性、用户名一致性、启停状态与 token_version；返回 None 表示有效。"""
     from sqlalchemy import select
     from app.models.base import get_read_db
     from app.models.revoked_token import RevokedToken
@@ -562,14 +568,19 @@ async def _check_token_live_async(jti: Optional[str], user_id: int, token_versio
             rev = (await session.execute(select(RevokedToken.id).where(RevokedToken.jti == jti))).scalar_one_or_none()
             if rev is not None:
                 return "该登录令牌已退出或被撤销，请重新登录"
-        if user_id and int(user_id) > 0:
-            user = (await session.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
-            if user is not None:
-                if hasattr(user, "is_active") and not user.is_active:
-                    return "账号已被停用，当前会话已即时失效"
-                cur_tv = int(getattr(user, "token_version", None) or 1)
-                if token_version is not None and int(token_version) != cur_tv:
-                    return "账号密码或权限已变更，请重新登录"
+        if not user_id or int(user_id) <= 0:
+            return "令牌缺少有效用户标识，请重新登录"
+        user = (await session.execute(select(User).where(User.id == int(user_id)))).scalar_one_or_none()
+        if user is None:
+            return "账号不存在或已被删除，请重新登录"
+        claim_uname = str(username or "").strip()
+        if claim_uname and str(user.username) != claim_uname:
+            return "账号身份已变更，请重新登录"
+        if hasattr(user, "is_active") and not user.is_active:
+            return "账号已被停用，当前会话已即时失效"
+        cur_tv = int(getattr(user, "token_version", None) or 1)
+        if token_version is not None and int(token_version) != cur_tv:
+            return "账号密码或权限已变更，请重新登录"
     return None
 
 
@@ -619,6 +630,7 @@ def _verify_live_claims(claims: dict) -> None:
                 claims.get("jti"),
                 int(claims.get("id") or 0),
                 claims.get("tv"),
+                claims.get("username"),
             )
         )
     except Exception as exc:
@@ -663,6 +675,7 @@ def verify_session_cookie(cookie_value: str) -> Optional[dict]:
             "username": claims.get("username", ""),
             "role": claims.get("role", "viewer"),
             "ledger_id": claims.get("ledger_id"),
+            "account_mode": claims.get("am", "single"),
             "counterparty_id": claims.get("counterparty_id"),
             "tv": claims.get("tv", 1),
             "jti": claims.get("jti"),
@@ -687,6 +700,7 @@ def verify_portal_cookie(cookie_value: str) -> Optional[dict]:
             "username": claims.get("username", ""),
             "role": claims.get("role", "client_portal"),
             "ledger_id": claims.get("ledger_id"),
+            "account_mode": claims.get("am", "single"),
             "counterparty_id": claims.get("counterparty_id"),
             "tv": claims.get("tv", 1),
             "jti": claims.get("jti"),
@@ -731,6 +745,7 @@ def _claims_to_user_dict(claims: dict) -> dict:
         "username": claims.get("username", ""),
         "role": claims.get("role", "viewer"),
         "ledger_id": claims.get("ledger_id"),
+        "account_mode": claims.get("am", "single"),
         "counterparty_id": claims.get("counterparty_id"),
     }
 
@@ -783,13 +798,17 @@ def enforce_portal_scope(
 
     lid = requested_ledger_id if requested_ledger_id is not None else user.get("ledger_id")
     if lid is None:
+        from app.services.auth_service import AuthService
+        auth_lids = AuthService.get_authorized_ledger_ids(user)
+        lid = auth_lids[0] if auth_lids else None
+    if lid is None:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
     return int(lid), (int(requested_counterparty_id) if requested_counterparty_id is not None else None)
 
 
 def enforce_ledger_access(user: dict, ledger_id: Optional[int], allow_portal: bool = False) -> None:
-    """TenantGuard：强校验账套行级归属与内外角色边界，杜绝 IDOR 跨账套越权（未绑定账套的非管理员默认拒绝）。"""
+    """TenantGuard：强校验多账套 `user_ledgers` 归属与内外角色边界，杜绝 IDOR 跨未授权账套越权。"""
     if not user:
         raise HTTPException(status_code=401, detail="未登录")
     role = user.get("role", "viewer")
@@ -797,15 +816,18 @@ def enforce_ledger_access(user: dict, ledger_id: Optional[int], allow_portal: bo
         raise HTTPException(status_code=403, detail="外部客户账号无权访问内部财务接口")
     if role == "admin":
         return
-    user_ledger_id = user.get("ledger_id")
-    if user_ledger_id is None:
-        raise HTTPException(status_code=403, detail="当前账号未绑定账套，无权访问账套数据")
-    if ledger_id is not None and int(user_ledger_id) != int(ledger_id):
-        raise HTTPException(status_code=403, detail="无权访问其他账套的数据")
 
-
-def enforce_permission(user: dict, permission: str) -> None:
-    """校验 RBAC 细粒度权限。"""
     from app.services.auth_service import AuthService
-    if not AuthService.check_permission(user, permission):
+
+    auth_lids = AuthService.get_authorized_ledger_ids(user)
+    if not auth_lids:
+        raise HTTPException(status_code=403, detail="当前账号未绑定账套，无权访问账套数据")
+    if ledger_id is not None and not AuthService.can_access_ledger(user, int(ledger_id)):
+        raise HTTPException(status_code=403, detail="无权访问未授权的其他企业账套数据")
+
+
+def enforce_permission(user: dict, permission: str, ledger_id: Optional[int] = None) -> None:
+    """依据多层 RBAC 权限矩阵与目标账套生效角色强校验细粒度业务权限。"""
+    from app.services.auth_service import AuthService
+    if not AuthService.check_permission(user, permission, ledger_id=ledger_id):
         raise HTTPException(status_code=403, detail=f"当前角色缺少权限：{permission}")

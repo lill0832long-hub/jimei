@@ -2,15 +2,25 @@
 import os, tempfile
 from datetime import datetime
 from nicegui import ui
-from app.components.ui_components import SectionHeader
+from app.components.ui_components import EmptyState, SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
-from app.services import VoucherService, ReportService
+from app.services import AuthService, VoucherService, ReportService
 from app.utils.error_messages import friendly_error
 
 def render_import():
-    """渲染凭证批量导入页面，支持模板下载与 Excel 上传导入。"""
+    """渲染凭证批量导入页面，按 RBAC 校验导入权限并支持模板下载与 Excel 上传导入。"""
     lid = resolve_active_ledger_id()
+    if not lid:
+        return
+    if not AuthService.check_permission(state.current_user, "import_data", ledger_id=lid):
+        with ui.card().classes("w-full"):
+            EmptyState(
+                icon="lock",
+                message="当前角色无权批量导入凭证",
+                hint="仅具备制单权限的会计、财务主管或全能企业主可使用批量导入功能，您可在「数据导出」页签导出财务数据",
+            )
+        return
     with ui.element("div").classes("panel-grid-2"):
         # 左侧：上传 + 模板下载
         with ui.column().classes("gap-3"):
@@ -33,8 +43,8 @@ def render_import():
                 with ui.card_section().classes("py-2 px-3"):
                     SectionHeader("Excel 模板", icon="table_chart")
                 with ui.card_section().classes("py-1 px-3"):
-                    ui.button("⬇️ 下载模板文件", color="blue",
-                              on_click=lambda: ui.download(_generate_template())).props("dense")
+                    ui.button("下载模板文件", icon="download", color="blue",
+                              on_click=lambda: ui.download(_generate_template())).props("dense no-caps")
 
         # 右侧：导入结果
         with ui.column().classes("gap-3"):
@@ -65,10 +75,13 @@ def _get_export_dir() -> str:
 
 
 async def do_import(upload_event):
-    """异步读取上传的 Excel 文件并批量导入记账凭证数据（含防连点与账套代数守卫）。"""
+    """异步读取上传的 Excel 文件并批量导入记账凭证数据（含权限校验、防连点与账套代数守卫）。"""
     lid = state.selected_ledger_id
     if not lid:
         show_toast("请先选择账套", "warning")
+        return
+    if not AuthService.check_permission(state.current_user, "import_data", ledger_id=lid):
+        show_toast("当前角色无权批量导入凭证", "warning")
         return
     snap_gen = getattr(state, "nav_generation", 0)
     if lid in _IMPORT_IN_FLIGHT:

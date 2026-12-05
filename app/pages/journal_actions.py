@@ -1,16 +1,35 @@
-"""凭证操作 — 过账/冲销/删除/审核"""
+"""凭证操作 — 过账/冲销/删除/审核（严格校验细粒度 RBAC 与制单≠审核内控）"""
+import inspect
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, navigate
-from app.services import VoucherService
+from app.services import AuthService, VoucherService
 from app.utils.error_messages import friendly_error
 
 _IN_FLIGHT_ACTIONS: set = set()
 
 
+def _get_actor():
+    """获取当前已登录操作者字典，未登录时返回 None。"""
+    return state.current_user if isinstance(state.current_user, dict) else None
+
+
 def _get_user_id():
     """获取当前登录用户的 ID，未登录时返回 None。"""
     return state.current_user.get("id") if state.current_user else None
+
+
+def _call_with_actor(fn, *args, **kwargs):
+    """兼容透传 actor 参数调用凭证服务层方法，自动适配服务端 RBAC 与制单≠审核校验。"""
+    actor = _get_actor()
+    if actor is not None:
+        try:
+            sig = inspect.signature(fn)
+            if "actor" in sig.parameters:
+                kwargs["actor"] = actor
+        except Exception:
+            pass
+    return fn(*args, **kwargs)
 
 
 def _invalidate_dashboard_cache():
@@ -30,14 +49,17 @@ def _navigate_journal_list_safe():
 
 
 def do_submit_review(voucher_no, on_done=None):
-    """将指定凭证提交进入待审核状态并刷新界面（内置并发防连点锁）。"""
+    """将指定凭证提交进入待审核状态并刷新界面（内置并发防连点锁与权限校验）。"""
     lid = state.selected_ledger_id
+    if not AuthService.check_permission(_get_actor(), "submit_review", ledger_id=lid):
+        show_toast("当前角色无权提交凭证审核", "error")
+        return False
     lock_key = ("submit", lid, str(voucher_no))
     if lock_key in _IN_FLIGHT_ACTIONS:
         return False
     _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        VoucherService.submit_for_review(lid, voucher_no, user_id=_get_user_id())
+        _call_with_actor(VoucherService.submit_for_review, lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已提交审核", "info")
         if callable(on_done):
@@ -52,14 +74,17 @@ def do_submit_review(voucher_no, on_done=None):
 
 
 def do_approve_voucher(voucher_no, on_done=None):
-    """审核通过指定凭证并刷新界面状态（内置并发防连点锁）。"""
+    """审核通过指定凭证并刷新界面状态（内置并发防连点锁与制单≠审核校验）。"""
     lid = state.selected_ledger_id
+    if not AuthService.check_permission(_get_actor(), "approve_voucher", ledger_id=lid):
+        show_toast("当前角色无权审核凭证", "error")
+        return False
     lock_key = ("approve", lid, str(voucher_no))
     if lock_key in _IN_FLIGHT_ACTIONS:
         return False
     _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        VoucherService.approve(lid, voucher_no, user_id=_get_user_id())
+        _call_with_actor(VoucherService.approve, lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已审核通过，请点击「过账」完成入账", "success")
         if callable(on_done):
@@ -74,16 +99,23 @@ def do_approve_voucher(voucher_no, on_done=None):
 
 
 def do_direct_post_voucher(voucher_no, on_done=None):
-    """草稿/待审核凭证直接审核并过账（内置并发防连点锁）。"""
+    """草稿/待审核凭证直接审核并过账（内置并发防连点锁与制单≠审核校验）。"""
     lid = state.selected_ledger_id
+    actor = _get_actor()
+    if not (
+        AuthService.check_permission(actor, "approve_voucher", ledger_id=lid)
+        and AuthService.check_permission(actor, "post_voucher", ledger_id=lid)
+    ):
+        show_toast("当前角色无权直接审核并过账凭证，请点击「提交审核」交由财务主管审批", "error")
+        return False
     lock_key = ("direct_post", lid, str(voucher_no))
     if lock_key in _IN_FLIGHT_ACTIONS:
         return False
     _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        VoucherService.approve_and_post(lid, voucher_no, user_id=_get_user_id())
+        _call_with_actor(VoucherService.approve_and_post, lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
-        show_toast(f"✅ 凭证 {voucher_no} 已审核并过账", "success")
+        show_toast(f"凭证 {voucher_no} 已审核并过账", "success")
         if callable(on_done):
             on_done()
         refresh_main()
@@ -98,12 +130,15 @@ def do_direct_post_voucher(voucher_no, on_done=None):
 def do_reject_voucher(voucher_no, reason="审核拒绝", *, auto_refresh: bool = True):
     """驳回指定凭证审核并记录驳回原因，返回是否成功供弹窗控制关闭时序。"""
     lid = state.selected_ledger_id
+    if not AuthService.check_permission(_get_actor(), "reject_voucher", ledger_id=lid):
+        show_toast("当前角色无权驳回凭证", "error")
+        return False
     lock_key = ("reject", lid, str(voucher_no))
     if lock_key in _IN_FLIGHT_ACTIONS:
         return False
     _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        VoucherService.reject(lid, voucher_no, reason=reason, user_id=_get_user_id())
+        _call_with_actor(VoucherService.reject, lid, voucher_no, reason=reason, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已退回草稿", "warning")
         if auto_refresh:
@@ -168,14 +203,17 @@ def _extract_voucher_no(result, fallback: str) -> str:
 
 
 def do_post_voucher(voucher_no, on_done=None):
-    """将已审核凭证正式过账记入总账并刷新缓存（内置并发防连点锁）。"""
+    """将已审核凭证正式过账记入总账并刷新缓存（内置并发防连点锁与权限校验）。"""
     lid = state.selected_ledger_id
+    if not AuthService.check_permission(_get_actor(), "post_voucher", ledger_id=lid):
+        show_toast("当前角色无权执行凭证过账", "error")
+        return False
     lock_key = ("post", lid, str(voucher_no))
     if lock_key in _IN_FLIGHT_ACTIONS:
         return False
     _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        VoucherService.post(lid, voucher_no, user_id=_get_user_id())
+        _call_with_actor(VoucherService.post, lid, voucher_no, user_id=_get_user_id())
         _invalidate_dashboard_cache()
         show_toast(f"凭证 {voucher_no} 已过账", "success")
         if callable(on_done):
@@ -192,14 +230,17 @@ def do_post_voucher(voucher_no, on_done=None):
 def do_delete_voucher(voucher_no, on_done=None):
     """删除指定草稿或未过账凭证；若位于独立详情页则自动退回凭证列表。"""
     lid = state.selected_ledger_id
+    if not AuthService.check_permission(_get_actor(), "delete_voucher", ledger_id=lid):
+        show_toast("当前角色无权删除凭证", "error")
+        return False
     lock_key = ("delete", lid, str(voucher_no))
     if lock_key in _IN_FLIGHT_ACTIONS:
         return False
     _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        VoucherService.delete(voucher_no, ledger_id=lid, user_id=_get_user_id())
+        _call_with_actor(VoucherService.delete, voucher_no, ledger_id=lid, user_id=_get_user_id())
         _invalidate_dashboard_cache()
-        show_toast(f"✅ 凭证 {voucher_no} 已删除", "success")
+        show_toast(f"凭证 {voucher_no} 已删除", "success")
         state.selected_voucher_no = None
         if callable(on_done):
             on_done()
@@ -249,14 +290,18 @@ def show_reverse_dialog(voucher_no, on_done=None):
 
 
 def _do_reverse(d, voucher_no, reason, on_done=None):
-    """执行凭证红字冲销并严格按当前账套与操作人落库，完成后关闭弹窗并刷新。"""
+    """执行凭证红字冲销并严格按当前账套与权限校验落库，完成后关闭弹窗并刷新。"""
     lid = state.selected_ledger_id
+    if not AuthService.check_permission(_get_actor(), "reverse_voucher", ledger_id=lid):
+        show_toast("当前角色无权冲销凭证", "error")
+        return False
     lock_key = ("reverse", lid, str(voucher_no))
     if lock_key in _IN_FLIGHT_ACTIONS:
         return False
     _IN_FLIGHT_ACTIONS.add(lock_key)
     try:
-        res = VoucherService.reverse(
+        res = _call_with_actor(
+            VoucherService.reverse,
             voucher_no,
             reason or "",
             user_id=_get_user_id(),

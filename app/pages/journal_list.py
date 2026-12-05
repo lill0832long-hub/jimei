@@ -5,7 +5,7 @@ from app.components.state import state
 from app.components import ui_helpers as _ui_helpers
 from app.components.ui_helpers import refresh_main, format_amount, navigate, show_toast
 from app.components.ui_components import SectionHeader, EmptyState
-from app.services import LedgerService, VoucherService
+from app.services import AuthService, LedgerService, VoucherService
 from app.services.print_service import export_a4_vouchers_pdf
 from app.utils.error_messages import friendly_error
 from app.pages.journal_actions import (
@@ -62,10 +62,22 @@ def _download_a4_vouchers(ledger_id: int, voucher_nos=None, *, year=None, month=
         show_toast(friendly_error(exc, "生成 A4 凭证套打"), "error")
 
 
+def _has_perm(perm: str, ledger_id: int) -> bool:
+    """检查当前用户在指定账套下是否拥有指定凭证操作权限。"""
+    return AuthService.check_permission(state.current_user, perm, ledger_id=ledger_id)
+
+
 def _render_mobile_voucher_cards(rows: list, role: str, ledger_id: int):
-    """在手机与竖屏平板渲染原生凭证卡片流与大热区一键编辑/审批/详情弹窗操作栏。"""
+    """在手机与竖屏平板渲染原生凭证卡片流与按 RBAC 权限裁剪的快捷审批/编辑/详情操作栏。"""
     if not rows:
         return
+    can_edit = _has_perm("edit_voucher", ledger_id)
+    can_submit = _has_perm("submit_review", ledger_id)
+    can_approve = _has_perm("approve_voucher", ledger_id)
+    can_reject = _has_perm("reject_voucher", ledger_id)
+    can_post = _has_perm("post_voucher", ledger_id)
+    can_reverse = _has_perm("reverse_voucher", ledger_id)
+    can_direct_post = can_approve and can_post
     with ui.element("div").classes("w-full journal-mobile-cards"):
         for r in rows:
             vno = r.get("voucher_no", "")
@@ -88,16 +100,21 @@ def _render_mobile_voucher_cards(rows: list, role: str, ledger_id: int):
                     ui.label(f"借 {dr_txt}").style("color:var(--c-danger);font-weight:700")
                     ui.label(f"贷 {cr_txt}").style("color:var(--c-primary);font-weight:700")
                 with ui.element("div").classes("vc-list-card__actions"):
-                    if st in ("draft", "rejected") and role in ("admin", "accountant"):
-                        ui.button("编辑", icon="edit", color="primary", on_click=lambda n=vno: _open_edit_voucher_by_no(ledger_id, n)).props("dense outline no-caps")
-                        ui.button("提交审核", color="blue", on_click=lambda n=vno: do_submit_review(n)).props("dense outline no-caps")
-                        ui.button("直接过账", color="green", on_click=lambda n=vno: do_direct_post_voucher(n)).props("dense unelevated no-caps")
-                    elif st == "pending_review" and role in ("admin", "reviewer"):
-                        ui.button("审核通过", color="green", on_click=lambda n=vno: do_approve_voucher(n)).props("dense unelevated no-caps")
-                        ui.button("驳回", color="red", on_click=lambda n=vno: show_reject_dialog(n)).props("dense outline no-caps")
-                    elif st == "approved" and role in ("admin", "poster", "accountant"):
+                    if st in ("draft", "rejected"):
+                        if can_edit:
+                            ui.button("编辑", icon="edit", color="primary", on_click=lambda n=vno: _open_edit_voucher_by_no(ledger_id, n)).props("dense outline no-caps")
+                        if can_submit:
+                            ui.button("提交审核", color="blue", on_click=lambda n=vno: do_submit_review(n)).props("dense outline no-caps")
+                        if can_direct_post:
+                            ui.button("直接过账", color="green", on_click=lambda n=vno: do_direct_post_voucher(n)).props("dense unelevated no-caps")
+                    elif st == "pending_review":
+                        if can_approve:
+                            ui.button("审核通过", color="green", on_click=lambda n=vno: do_approve_voucher(n)).props("dense unelevated no-caps")
+                        if can_reject:
+                            ui.button("驳回", color="red", on_click=lambda n=vno: show_reject_dialog(n)).props("dense outline no-caps")
+                    elif st == "approved" and can_post:
                         ui.button("过账", color="green", on_click=lambda n=vno: do_post_voucher(n)).props("dense unelevated no-caps")
-                    elif st == "posted" and role in ("admin", "poster"):
+                    elif st == "posted" and can_reverse:
                         ui.button("冲销", color="orange", on_click=lambda n=vno: show_reverse_dialog(n)).props("dense outline no-caps")
                     ui.button("A4套打", icon="print", on_click=lambda n=vno: _download_a4_vouchers(ledger_id, voucher_nos=[n])).props("dense outline no-caps color=blue")
                     ui.button("详情", icon="chevron_right", on_click=lambda n=vno: _open_mobile_detail_modal(n)).props("dense flat no-caps color=primary")
@@ -113,10 +130,10 @@ def render_journal():
     state.drill_down_voucher_no = None
     state.drill_down_account_code = None
 
-    # 权限检查
+    # 权限检查（走统一 RBAC 权限矩阵）
     user = state.current_user
-    role = user.get("role", "viewer") if user else "viewer"
-    can_create = user and role in ("admin", "accountant")
+    role = AuthService.get_effective_role(user, ledger_id=lid)
+    can_create = _has_perm("create_voucher", lid)
 
     with ui.row().classes("w-full gap-4 items-start journal-split-row"):
         # ── 左侧：凭证列表（约 62% 宽度，平板竖屏/手机自动堆叠，右侧留足空间不裁切分录表）──
@@ -191,9 +208,12 @@ def render_journal():
                             )
 
                 if not vouchers:
-                    EmptyState(message="本月暂无凭证", hint="点击右上角「新增凭证」创建第一张凭证",
-                              action=(lambda: navigate("journal_form")) if can_create else None,
-                              action_label="新增凭证")
+                    EmptyState(
+                        message="本月暂无凭证",
+                        hint="点击右上角「新增凭证」创建第一张凭证" if can_create else "当前会计期间暂无记账凭证",
+                        action=(lambda: navigate("journal_form")) if can_create else None,
+                        action_label="新增凭证",
+                    )
 
                 status_labels = {
                     "draft": "草稿", "pending_review": "待审核", "approved": "已审核",

@@ -23,6 +23,7 @@ class Voucher(Base, TimestampMixin):
     accountant = Column(Text, default="")
     cashier = Column(Text, default="")
     reviewer = Column(Text, default="")
+    created_by = Column(Integer, nullable=True)
 
     __table_args__ = (
         Index("idx_voucher_ledger", "ledger_id"),

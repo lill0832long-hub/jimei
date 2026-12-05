@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.security import (
     ACCESS_TOKEN_TTL,
+    LEGACY_COOKIE_NAME,
     PORTAL_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     create_access_token,
@@ -34,15 +35,25 @@ class SmsSendRequest(BaseModel):
     purpose: str = Field(..., pattern="^(saas_register|portal_invite|portal_apply)$")
 
 
-class SaasRegisterRequest(BaseModel):
-    """SaaS 多租户企业公开注册请求载荷模型。"""
+class LedgerSpecItem(BaseModel):
+    """注册时单套企业账套规格模型（支持单账套与多账套批量建账）。"""
     company_name: str = Field(..., min_length=2, max_length=200)
+    ledger_name: str = Field(default="", max_length=200)
+    accounting_standard: str = Field(default="small_business", max_length=40)
+
+
+class SaasRegisterRequest(BaseModel):
+    """SaaS 多租户企业公开注册请求载荷模型（支持单一/多账套与白名单身份角色选择）。"""
+    company_name: str = Field(default="", max_length=200)
     username: str = Field(..., min_length=3, max_length=40)
     password: str = Field(..., min_length=8, max_length=128)
     phone: str = Field(..., min_length=11, max_length=20)
     sms_code: str = Field(..., min_length=6, max_length=6)
-    accounting_standard: str = Field(default="small_business", pattern="^(small_business|enterprise)$")
+    accounting_standard: str = Field(default="small_business", max_length=40)
     display_name: str = Field(default="", max_length=100)
+    account_mode: str = Field(default="single", max_length=20)
+    account_role: str = Field(default="tenant_admin", max_length=40)
+    ledgers: Optional[list[LedgerSpecItem]] = None
 
 
 class PortalInviteCreateRequest(BaseModel):
@@ -121,6 +132,7 @@ def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
     if not allow_public:
         raise HTTPException(status_code=403, detail="当前实例已关闭公开企业自助注册，请联系系统管理员开通账号")
     try:
+        ledger_items = [item.model_dump() for item in body.ledgers] if body.ledgers else None
         res = RegistrationService.register_saas_enterprise(
             company_name=body.company_name,
             username=body.username,
@@ -129,6 +141,9 @@ def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
             sms_code=body.sms_code,
             accounting_standard=body.accounting_standard,
             display_name=body.display_name,
+            account_mode=body.account_mode,
+            account_role=body.account_role,
+            ledgers=ledger_items,
         )
         user = res["user"]
         access = create_access_token(user)
@@ -142,6 +157,7 @@ def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
             "expires_in": ACCESS_TOKEN_TTL,
             "user": user,
             "ledger": res["ledger"],
+            "ledgers": res["ledgers"],
         })
         resp.set_cookie(
             key=SESSION_COOKIE_NAME,
@@ -152,6 +168,8 @@ def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
             secure=is_secure_request(request),
             samesite="lax",
         )
+        resp.delete_cookie(key=PORTAL_COOKIE_NAME, path="/")
+        resp.delete_cookie(key=LEGACY_COOKIE_NAME, path="/")
         return resp
     except Exception as exc:
         raise _map_err(exc)
@@ -250,7 +268,7 @@ def api_v1_list_invites(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=int(lid))
     items = RegistrationService.list_portal_invites(int(lid))
     return {"success": True, "data": items, "count": len(items)}
 
@@ -266,7 +284,7 @@ def api_v1_create_invite(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=int(lid))
     try:
         inv = RegistrationService.create_portal_invite(
             ledger_id=int(lid),
@@ -292,7 +310,7 @@ def api_v1_revoke_invite(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=int(lid))
     try:
         res = RegistrationService.revoke_portal_invite(int(lid), invite_id)
         return {"success": True, "data": res}
@@ -311,7 +329,7 @@ def api_v1_list_registrations(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=int(lid))
     items = RegistrationService.list_portal_applications(int(lid), status=status)
     return {"success": True, "data": items, "count": len(items)}
 
@@ -328,7 +346,7 @@ def api_v1_review_registration(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=int(lid))
     try:
         res = RegistrationService.review_portal_application(
             ledger_id=int(lid),

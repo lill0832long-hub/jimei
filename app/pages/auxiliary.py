@@ -2,7 +2,7 @@
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
-from app.services import AccountService
+from app.services import AccountService, AuthService
 from app.repository.ai_repository import AiRepository
 from app.utils.error_messages import friendly_error
 
@@ -134,10 +134,11 @@ def _do_query_multi_dim(cust_sel, prod_sel, region_sel, result_table):
 
 
 def render_auxiliary():
-    """辅助核算 — 自定义维度+多维度组合查询+维度余额表"""
+    """辅助核算 — 按 RBAC 权限控制维度维护，支持多维度组合查询与维度余额表"""
     lid = resolve_active_ledger_id()
     if not lid:
         return
+    can_manage_aux = AuthService.check_permission(state.current_user, "manage_auxiliary", ledger_id=lid)
 
     # 加载辅助核算数据
     aux_data = {}
@@ -163,20 +164,22 @@ def render_auxiliary():
                                     ui.label("📌").classes("text-sm")
                                     ui.label(atype).classes("text-sm font-semibold").style("color:var(--c-primary)")
                                     ui.label(f"({len(aux_data.get(atype, []))})").classes("text-xs").style("color:var(--c-text-muted)")
-                                with ui.row().classes("gap-1"):
-                                    ui.button(icon="add", color="green",
-                                              on_click=lambda t=atype: _do_add_dimension(t)).props("dense flat").classes("text-xs")
+                                if can_manage_aux:
+                                    with ui.row().classes("gap-1"):
+                                        ui.button(icon="add", color="green",
+                                                  on_click=lambda t=atype: _do_add_dimension(t)).props("dense flat").classes("text-xs")
                         for aux in aux_data.get(atype, []):
                             with ui.card_section().classes("py-1 px-3 pl-6").style("border-bottom:1px solid var(--c-border)"):
                                 with ui.row().classes("items-center justify-between"):
                                     with ui.row().classes("items-center gap-1"):
                                         ui.label(aux.get("code", "")).classes("text-xs font-mono").style("color:var(--c-text-muted)")
                                         ui.label(aux.get("name", "")).classes("text-sm")
-                                    with ui.row().classes("gap-0.5"):
-                                        ui.button(icon="edit", color="blue",
-                                                  on_click=lambda a=aux: _do_edit_dimension(a)).props("dense flat").classes("text-xs")
-                                        ui.button(icon="delete", color="red",
-                                                  on_click=lambda a=aux: _do_delete_dimension(a)).props("dense flat").classes("text-xs")
+                                    if can_manage_aux:
+                                        with ui.row().classes("gap-0.5"):
+                                            ui.button(icon="edit", color="blue",
+                                                      on_click=lambda a=aux: _do_edit_dimension(a)).props("dense flat").classes("text-xs")
+                                            ui.button(icon="delete", color="red",
+                                                      on_click=lambda a=aux: _do_delete_dimension(a)).props("dense flat").classes("text-xs")
 
             # 右侧：多维度查询 + 维度余额表
             with ui.column().classes("gap-3"):

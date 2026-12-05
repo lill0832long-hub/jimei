@@ -32,7 +32,6 @@ from app.services.auth_service import AuthService
 from app.services.counterparty_service import CounterpartyService
 from app.services.idempotency_service import IdempotencyService
 from app.services.invoice_service import InvoiceService
-from app.services.ledger_service import LedgerService
 
 
 # ── Pydantic v2 请求契约 ──
@@ -164,10 +163,13 @@ class BillVoidRequest(BaseModel):
 # ── 工具函数 ──
 
 def _resolve_ledger_id(user: dict, query_ledger_id: Optional[int], body_ledger_id: Optional[int] = None) -> int:
-    """解析并校验当前请求的目标账套 ID，强制执行跨账套租户边界守卫。"""
+    """解析并校验当前请求的目标账套 ID，支持多账套 `user_ledgers` 授权并强制执行跨未授权账套守卫。"""
     lid = query_ledger_id if query_ledger_id is not None else body_ledger_id
     if lid is None:
         lid = user.get("ledger_id")
+    if lid is None:
+        auth_lids = AuthService.get_authorized_ledger_ids(user)
+        lid = auth_lids[0] if auth_lids else None
     if lid is None:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     lid = int(lid)
@@ -224,7 +226,10 @@ def api_v1_login(body: LoginRequest, request: Request):
             "id": user["id"],
             "username": user["username"],
             "role": user["role"],
+            "role_label": user.get("role_label") or AuthService.get_role_label(user["role"]),
             "ledger_id": user.get("ledger_id"),
+            "account_mode": user.get("account_mode", "single"),
+            "authorized_ledger_ids": user.get("authorized_ledger_ids") or [],
             "counterparty_id": user.get("counterparty_id"),
             "display_name": user.get("display_name"),
         },
@@ -250,7 +255,20 @@ def api_v1_exchange_cookie(body: CookieExchangeRequest, request: Request):
     user = consume_cookie_exchange_token(body.token)
     sess_token = sign_session_cookie(user, ttl_seconds=86400)
     is_sec = is_secure_request(request)
-    resp = JSONResponse({"success": True, "user": {k: user[k] for k in ("id", "username", "role", "ledger_id", "counterparty_id")}})
+    auth_lids = AuthService.get_authorized_ledger_ids(user)
+    resp = JSONResponse({
+        "success": True,
+        "user": {
+            "id": user["id"],
+            "username": user["username"],
+            "role": user["role"],
+            "role_label": AuthService.get_role_label(user["role"]),
+            "ledger_id": user.get("ledger_id"),
+            "account_mode": user.get("account_mode", "single"),
+            "authorized_ledger_ids": auth_lids,
+            "counterparty_id": user.get("counterparty_id"),
+        },
+    })
     resp.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=sess_token,
@@ -323,20 +341,29 @@ async def api_v1_logout(request: Request):
 
 @router.get("/auth/me")
 def api_v1_me(user: dict = Depends(require_api_user)):
-    """查询当前已登录用户身份声明及其有权访问的账套列表。"""
-    if user.get("role") != "admin":
-        lid = user.get("ledger_id")
-        if lid is None:
-            ledgers = []
-        else:
-            own = LedgerService.get_by_id(int(lid))
-            ledgers = [own] if own else []
-    else:
-        ledgers = LedgerService.get_all() or []
+    """查询当前已登录用户身份声明及其全部有权访问的账套列表（完整支持多账套 `user_ledgers` 隔离）。"""
+    ledgers = AuthService.get_authorized_ledgers(user)
+    uid = int(user.get("id") or 0)
+    db_user = AuthService.get_by_id(uid) if uid > 0 else None
+    enriched_user = {
+        **user,
+        "role_label": AuthService.get_role_label(user.get("role", "viewer")),
+        "account_mode": (db_user.get("account_mode") if db_user else user.get("account_mode", "single")),
+        "authorized_ledger_ids": [int(l["id"]) for l in ledgers],
+    }
     return {
         "success": True,
-        "user": user,
-        "ledgers": [{"id": l["id"], "name": l.get("name", "")} for l in ledgers],
+        "user": enriched_user,
+        "ledgers": [
+            {
+                "id": l["id"],
+                "name": l.get("name", ""),
+                "company": l.get("company", ""),
+                "role_in_ledger": l.get("role_in_ledger", user.get("role")),
+                "is_default": bool(l.get("is_default", False)),
+            }
+            for l in ledgers
+        ],
     }
 
 
@@ -351,7 +378,7 @@ def api_v1_list_counterparties(
 ):
     """分页查询当前账套下的往来单位（客户/供应商）主档列表。"""
     lid = _resolve_ledger_id(user, ledger_id)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=lid)
     try:
         items = CounterpartyService.list(lid, role_type=role_type, keyword=keyword, active_only=active_only)
         return {"success": True, "data": items, "count": len(items)}
@@ -366,7 +393,7 @@ def api_v1_create_counterparty(
 ):
     """新建往来单位主档并同步维护对应辅助核算档案。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=lid)
     try:
         payload = body.model_dump(exclude={"ledger_id"})
         created = CounterpartyService.create(lid, **payload)
@@ -383,7 +410,7 @@ def api_v1_get_counterparty(
 ):
     """查询单个往来单位的完整基础信息与信用账期配置。"""
     lid = _resolve_ledger_id(user, ledger_id)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=lid)
     cp = CounterpartyService.get(lid, cp_id)
     if not cp:
         raise HTTPException(status_code=404, detail="往来单位不存在")
@@ -399,7 +426,7 @@ def api_v1_update_counterparty(
 ):
     """更新指定往来单位主档字段并同步刷新辅助核算名称。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=lid)
     try:
         updates = body.model_dump(exclude_none=True, exclude={"ledger_id"})
         updated = CounterpartyService.update(lid, cp_id, **updates)
@@ -416,7 +443,7 @@ def api_v1_delete_counterparty(
 ):
     """软删除无未清账单的往来单位主档记录。"""
     lid = _resolve_ledger_id(user, ledger_id)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=lid)
     try:
         ok = CounterpartyService.delete(lid, cp_id)
         return {"success": True, "deleted": bool(ok)}
@@ -436,7 +463,7 @@ def api_v1_list_bills(
 ):
     """按类型、状态与往来单位筛选查询应收/应付单据列表。"""
     lid = _resolve_ledger_id(user, ledger_id)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=lid)
     try:
         items = ArApService.list_bills(
             lid, bill_type=bill_type, counterparty_id=counterparty_id, status=status, limit=limit,
@@ -454,7 +481,7 @@ def api_v1_create_bill(
 ):
     """创建应收/应付单据，支持 Idempotency-Key 幂等防重复提交。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
-    enforce_permission(user, "manage_arap")
+    enforce_permission(user, "manage_arap", ledger_id=lid)
     scope = f"POST:/api/v1/arap/bills:L{lid}"
     req_dict = body.model_dump()
     try:
@@ -484,7 +511,7 @@ def api_v1_get_bill(
 ):
     """查询单笔应收/应付单据详情及其关联核销记录。"""
     lid = _resolve_ledger_id(user, ledger_id)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=lid)
     bill = ArApService.get_bill(lid, bill_id)
     if not bill:
         raise HTTPException(status_code=404, detail="单据不存在")
@@ -502,9 +529,9 @@ def api_v1_confirm_bill(
     """确认应收/应付单据并按需自动生成对应记账凭证（支持幂等键）。"""
     req = body or BillConfirmRequest()
     lid = _resolve_ledger_id(user, ledger_id, req.ledger_id)
-    enforce_permission(user, "manage_arap")
+    enforce_permission(user, "manage_arap", ledger_id=lid)
     if req.direct_post:
-        enforce_permission(user, "post_voucher")
+        enforce_permission(user, "post_voucher", ledger_id=lid)
     scope = f"POST:/api/v1/arap/bills/{bill_id}/confirm:L{lid}"
     req_dict = req.model_dump()
     try:
@@ -538,9 +565,9 @@ def api_v1_settle_bill(
 ):
     """登记应收收款或应付付款核销并自动过账资金凭证（支持幂等键）。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
-    enforce_permission(user, "manage_arap")
+    enforce_permission(user, "manage_arap", ledger_id=lid)
     if body.direct_post:
-        enforce_permission(user, "post_voucher")
+        enforce_permission(user, "post_voucher", ledger_id=lid)
     idem_key = (idempotency_key_header or body.idempotency_key or "").strip() or None
     try:
         result = ArApService.settle_bill(
@@ -571,7 +598,7 @@ def api_v1_void_bill(
     """作废未核销状态的应收/应付单据。"""
     req = body or BillVoidRequest()
     lid = _resolve_ledger_id(user, ledger_id, req.ledger_id)
-    enforce_permission(user, "manage_arap")
+    enforce_permission(user, "manage_arap", ledger_id=lid)
     try:
         bill = ArApService.void_bill(lid, bill_id)
         return {"success": True, "data": bill}
@@ -588,7 +615,7 @@ def api_v1_bill_visibility(
 ):
     """设置单笔应收/应付单据是否对外部客户自助门户展示。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
-    enforce_permission(user, "manage_arap")
+    enforce_permission(user, "manage_arap", ledger_id=lid)
     try:
         bill = ArApService.set_portal_visibility(lid, bill_id, body.portal_visible)
         return {"success": True, "data": bill}
@@ -604,7 +631,7 @@ def api_v1_create_invoice(
 ):
     """通过标准 REST API 登记发票，支持 Idempotency-Key 幂等防重。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
-    enforce_permission(user, "manage_invoice")
+    enforce_permission(user, "manage_invoice", ledger_id=lid)
     scope = f"POST:/api/v1/invoices:L{lid}"
     req_dict = body.model_dump()
     try:
@@ -647,7 +674,7 @@ def api_v1_aging_report(
 ):
     """获取当前账套应收/应付六档账龄分析与超信用预警报表。"""
     lid = _resolve_ledger_id(user, ledger_id)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=lid)
     try:
         report = ArApService.get_aging_report(lid, bill_type=bill_type, as_of_date=as_of_date)
         return {"success": True, "data": report}
@@ -666,7 +693,7 @@ def api_v1_statement(
 ):
     """获取指定往来单位在日期区间内的在线对账单汇总与明细。"""
     lid = _resolve_ledger_id(user, ledger_id)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=lid)
     try:
         stmt = ArApService.get_statement(
             lid, cp_id, bill_type=bill_type, start_date=start_date, end_date=end_date,

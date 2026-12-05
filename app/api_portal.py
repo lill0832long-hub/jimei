@@ -388,7 +388,7 @@ def portal_review_document(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "manage_arap")
+    enforce_permission(user, "manage_arap", ledger_id=int(lid))
     try:
         updated = PortalService.review_document(
             ledger_id=int(lid),
@@ -415,9 +415,9 @@ def portal_convert_document(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "manage_arap")
+    enforce_permission(user, "manage_arap", ledger_id=int(lid))
     if body.mode == "voucher" and body.direct_post:
-        enforce_permission(user, "post_voucher")
+        enforce_permission(user, "post_voucher", ledger_id=int(lid))
     try:
         if body.mode == "voucher":
             res = PortalService.convert_document_to_voucher(
@@ -707,7 +707,7 @@ def portal_list_accounts(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=int(lid))
     items = PortalService.list_accounts(int(lid))
     return {"success": True, "data": items, "count": len(items)}
 
@@ -719,7 +719,7 @@ def portal_create_account(
 ):
     """由内部会计手动创建外部客户门户账号并绑定指定往来单位。"""
     enforce_ledger_access(user, body.ledger_id, allow_portal=False)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=int(body.ledger_id))
     try:
         acc = PortalService.create_account(
             ledger_id=body.ledger_id,
@@ -746,7 +746,7 @@ def portal_toggle_account(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=int(lid))
     try:
         res = PortalService.toggle_account(int(lid), user_id, body.is_active)
         return {"success": True, "data": res}
@@ -766,7 +766,7 @@ def portal_reset_account_password(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "manage_counterparty")
+    enforce_permission(user, "manage_counterparty", ledger_id=int(lid))
     try:
         res = PortalService.reset_account_password(int(lid), user_id, body.new_password)
         return {"success": True, "data": res}
@@ -786,7 +786,7 @@ def portal_accountant_notifications(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "view_arap")
+    enforce_permission(user, "view_arap", ledger_id=int(lid))
     try:
         data = PortalService.get_accountant_notifications(int(lid))
         return {"success": True, "data": data}
@@ -807,7 +807,7 @@ def portal_send_dunning(
     if not lid:
         raise HTTPException(status_code=400, detail="缺少必填参数 ledger_id")
     enforce_ledger_access(user, int(lid), allow_portal=False)
-    enforce_permission(user, "manage_arap")
+    enforce_permission(user, "manage_arap", ledger_id=int(lid))
     try:
         res = PortalService.send_dunning_reminder(
             ledger_id=int(lid),

@@ -243,8 +243,18 @@ class VoucherRepository(BaseRepository):
             res = await session.execute(stmt)
             return [dict(r) for r in res.mappings().all()]
 
-    async def create_with_entries(self, ledger_id: int, date: str, description: str, entries: list, status: str = "draft", voucher_no: str = None):
-        """在原子事务内校验借贷平衡后创建凭证主表与分录明细。"""
+    async def create_with_entries(
+        self,
+        ledger_id: int,
+        date: str,
+        description: str,
+        entries: list,
+        status: str = "draft",
+        voucher_no: str = None,
+        user_id: int = None,
+        operator_name: str = None,
+    ):
+        """在原子事务内校验借贷平衡后创建凭证主表与分录明细（同时记录制单人 `created_by`）。"""
         if not entries or len(entries) < 2:
             raise ValueError("凭证至少需要两条分录")
         normalized_entries = []
@@ -289,6 +299,8 @@ class VoucherRepository(BaseRepository):
                 total_debit=total_debit,
                 total_credit=total_credit,
                 status=status,
+                accountant=str(operator_name or "").strip(),
+                created_by=int(user_id) if user_id not in (None, "") else None,
             )
             session.add(voucher)
             await session.flush()
@@ -321,8 +333,9 @@ class VoucherRepository(BaseRepository):
         entries: list = None,
         ledger_id: int = None,
         require_editable: bool = False,
+        owner_user_id: int = None,
     ):
-        """在校验未过账与期间未结账后更新凭证主表及全部借贷分录。"""
+        """在校验未过账、期间未结账及可选制单人归属后更新凭证主表及全部借贷分录。"""
         normalized_entries = None
         total_debit = None
         total_credit = None
@@ -369,6 +382,8 @@ class VoucherRepository(BaseRepository):
                         raise PermissionError(f"目标会计期间 {new_period} 已结账，禁止将凭证移入已结账期间，请先执行反结账")
                 if require_editable and voucher.status not in ("draft", "rejected"):
                     raise PermissionError(f"凭证当前状态为 '{voucher.status}'，只有草稿或已驳回状态的凭证才能修改")
+                if owner_user_id is not None and voucher.created_by is not None and int(voucher.created_by) != int(owner_user_id):
+                    raise PermissionError("当前角色仅可修改本人制单的草稿凭证")
                 if date is not None:
                     voucher.date = date
                 if description is not None:
@@ -392,8 +407,14 @@ class VoucherRepository(BaseRepository):
                     voucher.total_credit = total_credit
             return voucher
 
-    async def delete(self, voucher_no: str, ledger_id: int = None, only_draft: bool = False) -> bool:
-        """删除未过账草稿凭证及其关联分录明细。"""
+    async def delete(
+        self,
+        voucher_no: str,
+        ledger_id: int = None,
+        only_draft: bool = False,
+        owner_user_id: int = None,
+    ) -> bool:
+        """删除未过账草稿凭证及其关联分录明细（支持可选制单人本人校验）。"""
         async with get_write_db() as session:
             stmt = select(Voucher).where(Voucher.voucher_no == voucher_no)
             if ledger_id is not None:
@@ -408,6 +429,8 @@ class VoucherRepository(BaseRepository):
                     raise PermissionError(f"会计期间 {period_str} 已结账，禁止删除凭证，请先执行反结账")
                 if only_draft and voucher.status != "draft":
                     raise PermissionError(f"凭证当前状态为 '{voucher.status}'，只有草稿状态的凭证才能删除")
+                if owner_user_id is not None and voucher.created_by is not None and int(voucher.created_by) != int(owner_user_id):
+                    raise PermissionError("当前角色仅可删除本人制单的草稿凭证")
                 await session.delete(voucher)
                 return True
             return False
@@ -459,8 +482,10 @@ class VoucherRepository(BaseRepository):
         comment: str = "",
         auto_approve_from=None,
         mismatch_message: str = "凭证当前状态为 '{status}'，无法执行该操作",
+        enforce_sod_actor_id: int = None,
+        allow_self_approval: bool = False,
     ):
-        """单事务条件原子状态流转（CAS + 同事务写工作流日志），杜绝并发重复过账/冲销/审核。"""
+        """单事务条件原子状态流转（CAS + 制单≠审核内控校验 + 同事务写工作流日志），杜绝并发重复过账/冲销/审核。"""
         async with get_write_db() as session:
             stmt = select(Voucher).where(Voucher.voucher_no == voucher_no)
             if ledger_id is not None:
@@ -479,6 +504,28 @@ class VoucherRepository(BaseRepository):
                 raise PermissionError(
                     f"会计期间 {period_str} 已结账，禁止对已结账期间凭证执行状态变更或冲销，请先执行反结账"
                 )
+
+            # 制单≠审核内控红线校验（非 admin 且账套未开启「小微单人自审模式」时强拦截）
+            if enforce_sod_actor_id is not None and not allow_self_approval:
+                maker_id = getattr(voucher, "created_by", None)
+                if maker_id is None:
+                    maker_wf = (
+                        await session.execute(
+                            select(VoucherWorkflow.user_id)
+                            .where(
+                                VoucherWorkflow.voucher_id == voucher.id,
+                                VoucherWorkflow.action.in_(("create", "submit")),
+                                VoucherWorkflow.user_id.isnot(None),
+                            )
+                            .order_by(VoucherWorkflow.id.asc())
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    maker_id = maker_wf
+                if maker_id is not None and int(maker_id) == int(enforce_sod_actor_id):
+                    raise PermissionError(
+                        "内控红线拦截：制单人与审核/过账人不能为同一人；如需小微单人操作，请由老板在「系统设置 → 账套与企业」开启「小微单人自审模式」"
+                    )
 
             old_status = voucher.status
             if expected_statuses is not None and old_status not in expected_statuses:

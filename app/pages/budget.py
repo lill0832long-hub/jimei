@@ -3,15 +3,16 @@ from nicegui import ui
 from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
-from app.services import BudgetService, AccountService
+from app.services import AuthService, BudgetService, AccountService
 from app.utils.error_messages import friendly_error
 
 
 def render_budget():
-    """预算管理主页面"""
+    """预算管理主页面（按 RBAC 权限控制预算编制写操作）"""
     lid = resolve_active_ledger_id()
     if not lid:
         return
+    can_manage_budget = AuthService.check_permission(state.current_user, "manage_budget", ledger_id=lid)
 
     year, month = state.selected_year, state.selected_month
     summary = BudgetService.get_summary(lid, year, month) or {}
@@ -51,7 +52,11 @@ def render_budget():
     with ui.element("div").classes("panel-grid-2 mt-2"):
         with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-                SectionHeader("预算编制", icon="edit_note", action=lambda: _show_add_budget_dialog(lid, year, month))
+                SectionHeader(
+                    "预算编制",
+                    icon="edit_note",
+                    action=(lambda: _show_add_budget_dialog(lid, year, month)) if can_manage_budget else None,
+                )
 
             budgets = BudgetService.get_all(lid, year, month)
             if budgets:
@@ -64,7 +69,13 @@ def render_budget():
                 ui.table(columns=cols, rows=rows, row_key="id",
                          pagination={"rowsPerPage": 10}).classes("w-full text-sm")
             else:
-                EmptyState(icon="edit_note", message="暂无预算数据", hint="点击「添加预算科目」按钮创建", action=lambda: _show_add_budget_dialog(lid, year, month), action_label="添加预算科目")
+                EmptyState(
+                    icon="edit_note",
+                    message="暂无预算数据",
+                    hint="点击「添加预算科目」按钮创建" if can_manage_budget else "当前期间暂未编制预算",
+                    action=(lambda: _show_add_budget_dialog(lid, year, month)) if can_manage_budget else None,
+                    action_label="添加预算科目",
+                )
 
         with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
@@ -117,13 +128,13 @@ def _show_add_budget_dialog(ledger_id: int, year: int, month: int):
             ).props("outlined dense").classes("w-full")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("✅ 保存", color="primary", on_click=lambda: _do_save_budget(
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                ui.button("保存", icon="save", color="primary", on_click=lambda: _do_save_budget(
                     d, ledger_id, year, month,
                     account_options.get(acct_select.value) if acct_select.value else None,
                     float(amount_input.value if amount_input.value is not None else 0),
                     desc_input.value or ""
-                ))
+                )).props("no-caps")
     d.open()
 
 

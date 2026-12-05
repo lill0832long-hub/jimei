@@ -153,6 +153,33 @@ class VoucherService:
             )
 
     @staticmethod
+    def _enforce_actor_permission(actor, ledger_id, permission: str, deny_msg: str) -> None:
+        """当调用方传入 `actor` 时，强校验其账套访问权限与细粒度业务权限。"""
+        if actor is None:
+            return
+        from app.services.auth_service import AuthService
+
+        if ledger_id is not None and not AuthService.can_access_ledger(actor, ledger_id):
+            raise PermissionError("无权操作未授权的企业账套凭证")
+        if not AuthService.check_permission(actor, permission, ledger_id=ledger_id):
+            raise PermissionError(deny_msg)
+
+    @staticmethod
+    def _resolve_sod_flags(actor, ledger_id) -> tuple[int | None, bool]:
+        """解析制单≠审核校验参数 `(enforce_sod_actor_id, allow_self_approval)`。"""
+        if actor is None:
+            return None, True
+        from app.services.auth_service import AuthService, ROLE_ADMIN
+        from app.services.ledger_service import LedgerService
+
+        eff_role = AuthService.get_effective_role(actor, ledger_id=ledger_id)
+        if eff_role == ROLE_ADMIN:
+            return None, True
+        allow_self = LedgerService.get_self_approval_mode(ledger_id) if ledger_id is not None else False
+        actor_uid = actor.get("id")
+        return (int(actor_uid) if actor_uid not in (None, "") else None), allow_self
+
+    @staticmethod
     def create(
         ledger_id,
         date_str,
@@ -163,8 +190,22 @@ class VoucherService:
         user_id=None,
         operator_name=None,
         idempotency_key=None,
+        actor=None,
     ):
-        """创建凭证 — 校验日期、结账期间硬锁、分录方向与借贷平衡，支持可选 `idempotency_key` 单飞防连点去重并失效账套缓存。"""
+        """创建凭证 — 校验权限、日期、结账期间硬锁、分录方向与借贷平衡，记录制单人 `created_by`，支持 `idempotency_key` 单飞防连点去重并失效账套缓存。"""
+        if actor is not None:
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "create_voucher", "当前角色为只读权限，禁止新建记账凭证"
+            )
+            if str(status or "").strip().lower() == "posted":
+                VoucherService._enforce_actor_permission(
+                    actor, ledger_id, "post_voucher", "当前角色无权直接过账凭证，请先保存草稿并提交财务主管审核"
+                )
+            if user_id is None:
+                user_id = actor.get("id")
+            if not operator_name:
+                operator_name = actor.get("display_name") or actor.get("username")
+
         clean_date = VoucherService._validate_date(date_str)
         VoucherService._validate_entries(entries)
 
@@ -184,6 +225,7 @@ class VoucherService:
                     _voucher_repo.create_with_entries(
                         ledger_id=ledger_id, date=clean_date, description=description,
                         entries=entries, status=status, voucher_no=voucher_no,
+                        user_id=user_id, operator_name=operator_name,
                     ),
                     ledger_id=ledger_id,
                 )
@@ -196,6 +238,7 @@ class VoucherService:
             _voucher_repo.create_with_entries(
                 ledger_id=ledger_id, date=clean_date, description=description,
                 entries=entries, status=status, voucher_no=voucher_no,
+                user_id=user_id, operator_name=operator_name,
             ),
             ledger_id=ledger_id,
         )
@@ -210,8 +253,19 @@ class VoucherService:
         operator_name=None,
         ledger_id=None,
         require_editable=True,
+        actor=None,
     ):
-        """更新凭证 — 默认强制仅草稿/已驳回状态可修改（单事务强校验状态），如修改明细则重新校验借贷平衡并失效缓存。"""
+        """更新凭证 — 默认强制仅草稿/已驳回状态可修改，传入 `actor` 时校验编辑权及会计·出纳本人草稿归属。"""
+        owner_uid = None
+        if actor is not None:
+            from app.services.auth_service import AuthService, ROLE_ACCOUNTANT, ROLE_ACCOUNTANT_CASHIER
+
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "edit_voucher", "当前角色无权修改记账凭证"
+            )
+            eff_role = AuthService.get_effective_role(actor, ledger_id=ledger_id)
+            if eff_role in (ROLE_ACCOUNTANT_CASHIER, ROLE_ACCOUNTANT) and actor.get("id") not in (None, ""):
+                owner_uid = int(actor["id"])
         if date_str is not None:
             date_str = VoucherService._validate_date(date_str)
         if entries is not None:
@@ -223,13 +277,24 @@ class VoucherService:
                 voucher_no, date=date_str, description=description,
                 entries=entries, ledger_id=ledger_id,
                 require_editable=bool(require_editable),
+                owner_user_id=owner_uid,
             ),
             ledger_id=ledger_id,
         )
 
     @staticmethod
-    def approve_and_post(ledger_id, voucher_no, user_id=None, operator_name=None):
-        """草稿/待审核凭证一步审核并过账（单事务条件原子 CAS，防并发重复过账并失效该账套缓存）。"""
+    def approve_and_post(ledger_id, voucher_no, user_id=None, operator_name=None, actor=None):
+        """草稿/待审核凭证一步审核并过账（单事务 CAS + 传 `actor` 时强制权限与制单≠审核校验）。"""
+        if actor is not None:
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "approve_voucher", "当前角色无权审核记账凭证"
+            )
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "post_voucher", "当前角色无权过账记账凭证"
+            )
+            if user_id is None:
+                user_id = actor.get("id")
+        sod_uid, allow_self = VoucherService._resolve_sod_flags(actor, ledger_id)
         return run_async_write(
             _voucher_repo.transition_status(
                 voucher_no=voucher_no,
@@ -241,13 +306,22 @@ class VoucherService:
                 comment="",
                 auto_approve_from=("draft", "pending_review", "rejected"),
                 mismatch_message="凭证当前状态为 '{status}'，无法过账",
+                enforce_sod_actor_id=sod_uid,
+                allow_self_approval=allow_self,
             ),
             ledger_id=ledger_id,
         )
 
     @staticmethod
-    def post(ledger_id, voucher_no=None, user_id=None, operator_name=None):
-        """过账 — 仅审核通过状态的凭证可过账（单事务条件原子 CAS，并发仅允许 1 次成功并失效缓存）。"""
+    def post(ledger_id, voucher_no=None, user_id=None, operator_name=None, actor=None):
+        """过账 — 仅审核通过状态的凭证可过账（单事务 CAS + 传 `actor` 时强制过账权与制单≠审核校验）。"""
+        if actor is not None:
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "post_voucher", "当前角色无权过账记账凭证，请联系财务主管操作"
+            )
+            if user_id is None:
+                user_id = actor.get("id")
+        sod_uid, allow_self = VoucherService._resolve_sod_flags(actor, ledger_id)
         return run_async_write(
             _voucher_repo.transition_status(
                 voucher_no=voucher_no,
@@ -258,13 +332,21 @@ class VoucherService:
                 action="post",
                 comment="",
                 mismatch_message="凭证当前状态为 '{status}'，只有审核通过状态的凭证才能过账",
+                enforce_sod_actor_id=sod_uid,
+                allow_self_approval=allow_self,
             ),
             ledger_id=ledger_id,
         )
 
     @staticmethod
-    def submit_for_review(ledger_id, voucher_no, user_id=None, operator_name=None):
-        """提交审核 — 仅草稿/已驳回状态可提交（单事务条件原子 CAS 并失效缓存）。"""
+    def submit_for_review(ledger_id, voucher_no, user_id=None, operator_name=None, actor=None):
+        """提交审核 — 仅草稿/已驳回状态可提交（单事务 CAS + 可选 `actor` 权限校验）。"""
+        if actor is not None:
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "submit_review", "当前角色无权提交凭证审核"
+            )
+            if user_id is None:
+                user_id = actor.get("id")
         return run_async_write(
             _voucher_repo.transition_status(
                 voucher_no=voucher_no,
@@ -280,8 +362,15 @@ class VoucherService:
         )
 
     @staticmethod
-    def approve(ledger_id, voucher_no, user_id=None, operator_name=None):
-        """审核凭证 — 仅待审核或草稿状态的凭证可审核（单事务条件原子 CAS 并失效缓存）。"""
+    def approve(ledger_id, voucher_no, user_id=None, operator_name=None, actor=None):
+        """审核凭证 — 仅待审核或草稿状态可审核（单事务 CAS + 传 `actor` 时强制审核权与制单≠审核校验）。"""
+        if actor is not None:
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "approve_voucher", "当前角色无权审核记账凭证，请联系财务主管审核"
+            )
+            if user_id is None:
+                user_id = actor.get("id")
+        sod_uid, allow_self = VoucherService._resolve_sod_flags(actor, ledger_id)
         logger.info(f"Approving voucher {voucher_no} by user={user_id}")
         return run_async_write(
             _voucher_repo.transition_status(
@@ -293,13 +382,21 @@ class VoucherService:
                 action="approve",
                 comment="",
                 mismatch_message="凭证当前状态为 '{status}'，只有待审核或草稿状态的凭证才能审核",
+                enforce_sod_actor_id=sod_uid,
+                allow_self_approval=allow_self,
             ),
             ledger_id=ledger_id,
         )
 
     @staticmethod
-    def reject(ledger_id, voucher_no, reason="", user_id=None, operator_name=None):
-        """驳回 — 仅待审核状态的凭证可驳回（单事务条件原子 CAS 并失效缓存）。"""
+    def reject(ledger_id, voucher_no, reason="", user_id=None, operator_name=None, actor=None):
+        """驳回 — 仅待审核状态的凭证可驳回（单事务 CAS + 可选 `actor` 权限校验）。"""
+        if actor is not None:
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "reject_voucher", "当前角色无权驳回记账凭证"
+            )
+            if user_id is None:
+                user_id = actor.get("id")
         return run_async_write(
             _voucher_repo.transition_status(
                 voucher_no=voucher_no,
@@ -315,8 +412,14 @@ class VoucherService:
         )
 
     @staticmethod
-    def reverse(voucher_no, reason="", user_id=None, operator_name=None, ledger_id=None):
-        """冲销 — 仅未结账期间内已过账非结转凭证可冲销（单事务条件原子 CAS，并发仅允许 1 次成功并失效缓存）。"""
+    def reverse(voucher_no, reason="", user_id=None, operator_name=None, ledger_id=None, actor=None):
+        """冲销 — 仅未结账期间内已过账非结转凭证可冲销（单事务 CAS + 可选 `actor` 权限校验）。"""
+        if actor is not None:
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "reverse_voucher", "当前角色无权冲销记账凭证，请联系财务主管操作"
+            )
+            if user_id is None:
+                user_id = actor.get("id")
         return run_async_write(
             _voucher_repo.transition_status(
                 voucher_no=voucher_no,
@@ -332,11 +435,23 @@ class VoucherService:
         )
 
     @staticmethod
-    def delete(voucher_no, ledger_id=None, user_id=None, operator_name=None, only_draft=True):
-        """删除凭证 — 默认强制仅草稿状态的凭证可删除（单事务强校验并失效缓存）。"""
+    def delete(voucher_no, ledger_id=None, user_id=None, operator_name=None, only_draft=True, actor=None):
+        """删除凭证 — 默认强制仅草稿状态可删除，传入 `actor` 时校验删除权及会计·出纳本人草稿归属。"""
+        owner_uid = None
+        if actor is not None:
+            from app.services.auth_service import AuthService, ROLE_ACCOUNTANT, ROLE_ACCOUNTANT_CASHIER
+
+            VoucherService._enforce_actor_permission(
+                actor, ledger_id, "delete_voucher", "当前角色无权删除记账凭证"
+            )
+            eff_role = AuthService.get_effective_role(actor, ledger_id=ledger_id)
+            if eff_role in (ROLE_ACCOUNTANT_CASHIER, ROLE_ACCOUNTANT) and actor.get("id") not in (None, ""):
+                owner_uid = int(actor["id"])
         logger.info(f"Deleting voucher {voucher_no} by user={user_id}")
         return run_async_write(
-            _voucher_repo.delete(voucher_no, ledger_id=ledger_id, only_draft=bool(only_draft)),
+            _voucher_repo.delete(
+                voucher_no, ledger_id=ledger_id, only_draft=bool(only_draft), owner_user_id=owner_uid,
+            ),
             ledger_id=ledger_id,
         )
 

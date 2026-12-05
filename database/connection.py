@@ -64,8 +64,19 @@ DB_PATH, _RESOLVED_DATABASE_URL, _DB_TIMEOUT = resolve_database_settings()
 # ── 连接池配置 ──
 _pool_lock = threading.Lock()
 _template_init_lock = threading.Lock()
-_connection_pool = []
+_connection_pool: list[tuple[str, sqlite3.Connection]] = []
 _pool_max_size = 5
+
+
+def close_pooled_connections():
+    """关闭并清空连接池内全部缓存的原生 SQLite 连接（用于切换数据库路径或测试清理释放文件锁）。"""
+    with _pool_lock:
+        while _connection_pool:
+            _, conn = _connection_pool.pop()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _create_connection():
@@ -85,10 +96,17 @@ def _create_connection():
 
 
 def get_conn():
-    """从连接池获取数据库连接，池空时创建新连接"""
+    """从连接池获取数据库连接（自动校验路径一致与连接健康），池空时创建新连接。"""
+    cur_path = os.path.abspath(str(DB_PATH))
     with _pool_lock:
-        if _connection_pool:
-            conn = _connection_pool.pop()
+        while _connection_pool:
+            pooled_path, conn = _connection_pool.pop()
+            if pooled_path != cur_path:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                continue
             # 健康检查：验证连接是否可用
             try:
                 conn.execute("SELECT 1")
@@ -116,9 +134,10 @@ def release_conn(conn):
         except Exception:
             pass
         return
+    cur_path = os.path.abspath(str(DB_PATH))
     with _pool_lock:
         if len(_connection_pool) < _pool_max_size:
-            _connection_pool.append(conn)
+            _connection_pool.append((cur_path, conn))
         else:
             try:
                 conn.close()
@@ -280,12 +299,48 @@ def init_db():
             password_hash TEXT NOT NULL,
             role TEXT DEFAULT 'user',
             ledger_id INTEGER,
+            account_mode TEXT DEFAULT 'single',
             is_active INTEGER DEFAULT 1,
             created_at TEXT DEFAULT (datetime('now','localtime')),
             updated_at TEXT DEFAULT (datetime('now','localtime')),
             FOREIGN KEY (ledger_id) REFERENCES ledgers(id) ON DELETE SET NULL
         )
     """)
+    try:
+        c.execute("ALTER TABLE users ADD COLUMN account_mode TEXT DEFAULT 'single'")
+    except Exception:
+        pass
+
+    # 用户-多账套权限关联表（幂等创建并回填存量 users.ledger_id）
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS user_ledgers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            ledger_id INTEGER NOT NULL,
+            role_in_ledger TEXT,
+            is_default INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (ledger_id) REFERENCES ledgers(id) ON DELETE CASCADE,
+            UNIQUE(user_id, ledger_id)
+        )
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_user_ledgers_user ON user_ledgers(user_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_user_ledgers_ledger ON user_ledgers(ledger_id)")
+    try:
+        c.execute("""
+            INSERT INTO user_ledgers (user_id, ledger_id, role_in_ledger, is_default)
+            SELECT u.id, u.ledger_id, u.role, 1
+            FROM users u
+            INNER JOIN ledgers l ON l.id = u.ledger_id
+            WHERE u.ledger_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM user_ledgers ul
+                  WHERE ul.user_id = u.id AND ul.ledger_id = u.ledger_id
+              )
+        """)
+    except Exception:
+        pass
 
     # 汇率表（Phase 10 升级：添加 source 字段）
     c.execute("""
@@ -352,6 +407,10 @@ def init_db():
         pass
     try:
         c.execute("ALTER TABLE vouchers ADD COLUMN reviewer TEXT DEFAULT ''")
+    except Exception:
+        pass
+    try:
+        c.execute("ALTER TABLE vouchers ADD COLUMN created_by INTEGER")
     except Exception:
         pass
 

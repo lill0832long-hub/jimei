@@ -1138,19 +1138,22 @@
                 });
             }
 
-            // 滚动主体滚动时隐藏悬浮面板，避免漂浮错位
-            scrollBody.addEventListener('scroll', function() {
-                if (_flyoutEl && _flyoutEl.classList.contains('is-open')) {
-                    _hideFlyout(false);
-                }
-            }, { passive: true });
-
             // 监听手风琴展开/收起过渡结束，精准校准胶囊位置
             sidebar.addEventListener('transitionend', function(e) {
                 if (e.propertyName === 'grid-template-rows' || e.propertyName === 'width') {
                     _syncSidebarCapsule(false);
                 }
             });
+        }
+
+        // 滚动主体滚动时隐藏悬浮面板（按 scrollBody 幂等绑定，兼容多账套切角色重建侧栏 DOM）
+        if (!scrollBody.__scrollBound) {
+            scrollBody.__scrollBound = true;
+            scrollBody.addEventListener('scroll', function() {
+                if (_flyoutEl && _flyoutEl.classList.contains('is-open')) {
+                    _hideFlyout(false);
+                }
+            }, { passive: true });
         }
 
         _bindResizeHandle(sidebar);

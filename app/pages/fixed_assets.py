@@ -3,24 +3,30 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
 from app.components.ui_components import KpiCard, EmptyState, SectionHeader, StatusBadge
+from app.services import AuthService
 from app.services.fixed_asset_service import FixedAssetService
 from app.utils.error_messages import friendly_error
 
 
 def render_fixed_assets():
-    """固定资产 — 资产卡片+折旧计提+处置流程"""
+    """固定资产 — 资产卡片+折旧计提+处置流程（按 RBAC 控制写操作）"""
     lid = resolve_active_ledger_id()
     if not lid:
         return
+    can_manage_fa = AuthService.check_permission(state.current_user, "manage_fixed_asset", ledger_id=lid)
 
     def _build_cards():
         """清空并重新渲染固定资产卡片列表或空状态提示。"""
         cards_container.clear()
         if not assets:
             with cards_container:
-                EmptyState(icon="precision_manufacturing", message="暂无固定资产",
-                          hint="点击右上角「新增资产」添加第一张资产卡片",
-                          action=_show_add_dialog, action_label="新增资产")
+                EmptyState(
+                    icon="precision_manufacturing",
+                    message="暂无固定资产",
+                    hint="点击右上角「新增资产」添加第一张资产卡片" if can_manage_fa else "当前账套暂无固定资产卡片",
+                    action=_show_add_dialog if can_manage_fa else None,
+                    action_label="新增资产",
+                )
             return
         with cards_container:
             with ui.element("div").classes("asset-card-grid"):
@@ -69,8 +75,8 @@ def render_fixed_assets():
                             ui.label("使用部门").classes("text-xs").style("color:var(--c-text-muted)")
                             ui.label(asset.department).classes("text-xs").style("color:var(--c-text-secondary)")
 
-            # 操作按钮
-            if is_in_use:
+            # 操作按钮（仅具备固定资产管理权限的角色可见）
+            if is_in_use and can_manage_fa:
                 with ui.card_section().classes("py-1.5 px-3 flex gap-1.5 border-t").style("border-color: var(--c-border-light);"):
                     ui.button("折旧", icon="calculate", on_click=lambda a=asset: _do_depreciate(a)).props("dense no-caps color=blue-grey-8").classes("text-xs")
                     ui.button("处置", icon="delete_outline", on_click=lambda a=asset: _do_dispose(a)).props("dense no-caps color=negative").classes("text-xs")
@@ -298,6 +304,12 @@ def render_fixed_assets():
     # 资产卡片列表
     with ui.card().classes("w-full mt-3"):
         with ui.card_section().classes("py-2.5 px-4 border-b").style("border-color: var(--c-border-light);"):
-            SectionHeader("资产列表", icon="inventory_2", action=_show_add_dialog, action_icon="新增资产", action_color="positive")
+            SectionHeader(
+                "资产列表",
+                icon="inventory_2",
+                action=_show_add_dialog if can_manage_fa else None,
+                action_icon="新增资产" if can_manage_fa else None,
+                action_color="positive",
+            )
         cards_container = ui.card_section().classes("w-full py-3 px-4")
         _build_cards()

@@ -8,12 +8,13 @@ from nicegui import ui
 
 from app.components.state import state
 from app.components import ui_helpers as _ui_helpers
+from app.components.ui_components import EmptyState
 from app.components.ui_helpers import show_toast, navigate
-from app.services import AccountService, LedgerService, VoucherService
+from app.services import AccountService, AuthService, LedgerService, VoucherService
 from app.pages.journal_form_v2 import (
     _FormValidationError, _generate_voucher_no, _collect_entries,
     _dedupe_templates, _build_voucher_editor_html, _register_acct_opts_js,
-    _create_voucher_idempotent,
+    _create_voucher_idempotent, _update_voucher_with_actor,
 )
 from app.utils.error_messages import friendly_error
 
@@ -55,6 +56,22 @@ def render_journal_form(detail=None):
         show_toast("请先创建或绑定账套", "error")
         return
 
+    req_perm = "edit_voucher" if is_edit else "create_voucher"
+    if not AuthService.check_permission(state.current_user, req_perm, ledger_id=lid):
+        with ui.card().classes("w-full"):
+            EmptyState(
+                icon="lock",
+                message="当前角色无权录入或编辑记账凭证",
+                hint="如需制单或修改草稿凭证，请由会计或财务主管操作",
+                action=_go_journal_list_delayed,
+                action_label="返回凭证列表",
+            )
+        return
+
+    can_direct_post = (
+        AuthService.check_permission(state.current_user, "approve_voucher", ledger_id=lid)
+        and AuthService.check_permission(state.current_user, "post_voucher", ledger_id=lid)
+    )
     snap_gen = getattr(state, "nav_generation", 0)
 
     # ── 顶部操作栏（返回 + 标题）──
@@ -311,7 +328,7 @@ def render_journal_form(detail=None):
                             or getattr(state, "nav_generation", 0) != snap_gen
                         ):
                             return
-                        VoucherService.update(
+                        _update_voucher_with_actor(
                             voucher_no, date_str=date_str, description=desc,
                             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}
@@ -340,16 +357,29 @@ def render_journal_form(detail=None):
                                     pass
                 edit_save_btn.on_click(_on_edit_click)
             else:
-                draft_save_btn = ui.button("保存草稿", icon="save", color="secondary", on_click=None).props("outline no-caps")
-                post_save_btn = ui.button("直接过账", icon="flash_on", color="primary", on_click=None).props("unelevated no-caps")
+                draft_save_btn = ui.button(
+                    "保存草稿",
+                    icon="save",
+                    color="primary" if not can_direct_post else "secondary",
+                    on_click=None,
+                ).props("unelevated no-caps" if not can_direct_post else "outline no-caps")
+                post_save_btn = (
+                    ui.button("直接过账", icon="flash_on", color="primary", on_click=None).props("unelevated no-caps")
+                    if can_direct_post
+                    else None
+                )
+                action_btns = [b for b in (draft_save_btn, post_save_btn) if b is not None]
 
                 async def _submit_new_voucher(target_status: str, active_btn):
                     """以单飞防连点锁与表单幂等键收集分录并提交新建记账凭证。"""
                     if submit_lock["busy"]:
                         return
+                    if target_status == "posted" and not can_direct_post:
+                        show_toast("当前角色无权直接过账，请先保存草稿并提交财务主管审核", "warning")
+                        return
                     submit_lock["busy"] = True
-                    draft_save_btn.disable()
-                    post_save_btn.disable()
+                    for b in action_btns:
+                        b.disable()
                     active_btn.props("loading")
                     navigated = False
                     try:
@@ -390,7 +420,7 @@ def render_journal_form(detail=None):
                     finally:
                         if not navigated:
                             submit_lock["busy"] = False
-                            for b in (draft_save_btn, post_save_btn):
+                            for b in action_btns:
                                 if not getattr(b, "is_deleted", False):
                                     try:
                                         b.props(remove="loading")
@@ -399,4 +429,5 @@ def render_journal_form(detail=None):
                                         pass
 
                 draft_save_btn.on_click(lambda: _submit_new_voucher("draft", draft_save_btn))
-                post_save_btn.on_click(lambda: _submit_new_voucher("posted", post_save_btn))
+                if post_save_btn is not None:
+                    post_save_btn.on_click(lambda: _submit_new_voucher("posted", post_save_btn))

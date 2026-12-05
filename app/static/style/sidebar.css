@@ -119,9 +119,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.sidebar-drawer-user-role {
-    font-size: 11px;
-    color: var(--c-text-muted);
+.sidebar-drawer-role-row {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 2px;
 }
 .sidebar-drawer-actions {
     display: flex;

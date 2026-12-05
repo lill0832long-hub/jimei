@@ -3,15 +3,22 @@ from nicegui import ui
 from app.components.ui_components import SectionHeader, EmptyState
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
-from app.services import VoucherService, AccountService
+from app.services import AuthService, VoucherService, AccountService
 from app.utils.error_messages import friendly_error
 
 
 def render_scheduled_tasks_panel(lid: int):
-    """独立渲染定时自动凭证 + 快速模板区域（供合并后的「凭证中心 → 模板与定时」复用，消除模板列表重复）"""
+    """独立渲染定时自动凭证 + 快速模板区域（按 RBAC 权限控制写操作）"""
+    can_manage_tpl = AuthService.check_permission(state.current_user, "manage_voucher_template", ledger_id=lid)
     with ui.card().classes("w-full mt-3"):
         with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-            SectionHeader("定时自动凭证任务", icon="schedule", action=lambda: _show_schedule_dialog(lid), action_icon="新建任务", action_color="primary")
+            SectionHeader(
+                "定时自动凭证任务",
+                icon="schedule",
+                action=(lambda: _show_schedule_dialog(lid)) if can_manage_tpl else None,
+                action_icon="新建任务" if can_manage_tpl else None,
+                action_color="primary",
+            )
 
         schedules = VoucherService.get_scheduled(lid)
         if schedules:
@@ -36,17 +43,21 @@ def render_scheduled_tasks_panel(lid: int):
             ui.table(columns=cols, rows=rows, row_key="id",
                      pagination={"rowsPerPage": 10}).classes("w-full text-sm")
         else:
-            EmptyState(message="暂无定时任务", hint="点击右上角「新建任务」关联凭证模板自动生单")
+            EmptyState(
+                message="暂无定时任务",
+                hint="点击右上角「新建任务」关联凭证模板自动生单" if can_manage_tpl else "当前账套暂无定时自动凭证任务",
+            )
 
-    # ── 快速模板：租金摊销/工资计提/折旧计提 ──
-    with ui.card().classes("w-full mt-3"):
-        with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-            ui.label("⚡ 快速创建常用模板").classes("text-sm font-semibold")
-        with ui.card_section().classes("py-2 px-3"):
-            with ui.row().classes("gap-2"):
-                ui.button("🏠 租金摊销", on_click=lambda: _quick_template(lid, "rent")).props("outline dense")
-                ui.button("💰 工资计提", on_click=lambda: _quick_template(lid, "salary")).props("outline dense")
-                ui.button("📦 折旧计提", on_click=lambda: _quick_template(lid, "depreciation")).props("outline dense")
+    # ── 快速模板：租金摊销/工资计提/折旧计提（仅具模板管理权限可见）──
+    if can_manage_tpl:
+        with ui.card().classes("w-full mt-3"):
+            with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
+                SectionHeader("快速创建常用模板", icon="bolt")
+            with ui.card_section().classes("py-2 px-3"):
+                with ui.row().classes("gap-2 flex-wrap"):
+                    ui.button("租金摊销", icon="home_work", on_click=lambda: _quick_template(lid, "rent")).props("outline dense no-caps")
+                    ui.button("工资计提", icon="payments", on_click=lambda: _quick_template(lid, "salary")).props("outline dense no-caps")
+                    ui.button("折旧计提", icon="inventory_2", on_click=lambda: _quick_template(lid, "depreciation")).props("outline dense no-caps")
 
 
 def render_scheduled_vouchers():
@@ -88,17 +99,17 @@ def _show_template_dialog(ledger_id: int):
                         summary_input = ui.input("摘要").props("outlined dense").classes("flex-1")
                         entry_rows.append({"acct": acct_sel, "debit": debit_input, "credit": credit_input, "summary": summary_input})
 
-            ui.button("➕ 添加分录行", on_click=_add_entry_row).props("outline dense")
+            ui.button("添加分录行", icon="add", on_click=_add_entry_row).props("outline dense no-caps")
             _add_entry_row()
             _add_entry_row()
 
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("✅ 保存", color="primary", on_click=lambda: _do_save_template(
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                ui.button("保存", icon="save", color="primary", on_click=lambda: _do_save_template(
                     d, ledger_id, name_input.value, type_select.value,
                     desc_input.value or "", entry_rows, acct_options
-                ))
+                )).props("no-caps")
     d.open()
 
 

@@ -1,19 +1,46 @@
 """期末结转"""
+import inspect
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, refresh_main, resolve_active_ledger_id
-from app.services import LedgerService, ReportService, VoucherService
+from app.components.ui_components import EmptyState
+from app.components.ui_helpers import show_toast, format_amount, refresh_main, resolve_active_ledger_id, navigate
+from app.services import AuthService, LedgerService, ReportService, VoucherService
 from app.utils.error_messages import friendly_error
 
 
+def _call_ledger_with_actor(fn, *args, **kwargs):
+    """安全透传当前登录 actor 调用账套期末结转/反结转服务方法。"""
+    call_kwargs = dict(kwargs)
+    actor = state.current_user
+    if actor is not None:
+        try:
+            sig = inspect.signature(fn)
+            if "actor" in sig.parameters:
+                call_kwargs["actor"] = actor
+        except Exception:
+            pass
+    return fn(*args, **call_kwargs)
+
+
 def render_close_period():
-    """渲染期末结转主页面，展示损益科目汇总与结转/反结转操作。"""
+    """渲染期末结转主页面，按 RBAC 权限校验并展示损益科目汇总与结转/反结转操作。"""
     lid = resolve_active_ledger_id()
     if not lid:
         with ui.card().classes("report-card"):
             with ui.column().classes("report-empty"):
                 ui.label("🔄").classes("report-empty__icon")
                 ui.label("请先创建账套").classes("report-empty__text")
+        return
+
+    if not AuthService.check_permission(state.current_user, "close_period", ledger_id=lid):
+        with ui.card().classes("w-full report-card"):
+            EmptyState(
+                icon="lock",
+                message="当前角色无权执行期末结转与反结转",
+                hint="仅财务主管、全能企业主或超级管理员可执行期末损益结转与反结账操作",
+                action=lambda: navigate("dashboard"),
+                action_label="返回首页",
+            )
         return
 
     period = LedgerService.get_period_status(lid, state.selected_year, state.selected_month)
@@ -169,8 +196,12 @@ def show_reverse_close_confirm():
 
 def _do_reverse_close(dialog):
     """执行当前期间反结转并刷新页面状态，返回是否成功。"""
+    lid = state.selected_ledger_id
+    if not AuthService.check_permission(state.current_user, "close_period", ledger_id=lid):
+        show_toast("当前角色无权执行反结转操作", "warning")
+        return False
     try:
-        res = LedgerService.reverse_close_period(state.selected_ledger_id, state.selected_year, state.selected_month)
+        res = _call_ledger_with_actor(LedgerService.reverse_close_period, lid, state.selected_year, state.selected_month)
         if isinstance(res, dict) and not res.get("success", True):
             show_toast(res.get("message", "反结转失败"), "error")
             return False
@@ -187,6 +218,9 @@ def _do_reverse_close(dialog):
 def do_close_period(d):
     """校验当前期间损益余额并执行期末结转生成结转凭证，返回是否成功。"""
     lid = state.selected_ledger_id
+    if not AuthService.check_permission(state.current_user, "close_period", ledger_id=lid):
+        show_toast("当前角色无权执行期末结转操作", "warning")
+        return False
     try:
         balances = ReportService.get_account_balances(lid, state.selected_year, state.selected_month)
         if balances:
@@ -201,7 +235,7 @@ def do_close_period(d):
         return False
 
     try:
-        vn = LedgerService.close_period(lid, state.selected_year, state.selected_month)
+        vn = _call_ledger_with_actor(LedgerService.close_period, lid, state.selected_year, state.selected_month)
         state._dashboard_cache = None
         if vn:
             show_toast(f"✅ 损益结转成功！凭证号：{vn}", "success")

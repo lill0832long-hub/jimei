@@ -147,7 +147,8 @@ def render_counterparties_hub():
 # ═══════════════════════════════════════════════════════
 
 def _render_master_tab(ledger_id: int):
-    """渲染往来单位主档页签，包含统计卡片、筛选栏与主档列表。"""
+    """渲染往来单位主档页签，包含统计卡片、筛选栏与按 RBAC 权限裁剪的主档列表。"""
+    can_cp = AuthService.check_permission(state.current_user, "manage_counterparty", ledger_id=ledger_id)
     all_cps = CounterpartyService.list(ledger_id, active_only=False) or []
     active_cps = [c for c in all_cps if c.get("is_active", 1)]
     cust_cnt = sum(1 for c in active_cps if c.get("role_type") in ("customer", "both"))
@@ -175,12 +176,13 @@ def _render_master_tab(ledger_id: int):
                     ).props("outlined dense").classes("w-36")
                     kw_inp = ui.input(placeholder="搜索编码 / 名称 / 税号 / 联系人").props("outlined dense clearable").classes("w-60 max-w-full")
                     show_inact = ui.checkbox("含已停用", value=False).props("dense")
-                    ui.button(
-                        "新增往来",
-                        color="primary",
-                        icon="add",
-                        on_click=lambda: _show_counterparty_dialog(ledger_id, None),
-                    ).props("dense no-caps")
+                    if can_cp:
+                        ui.button(
+                            "新增往来",
+                            color="primary",
+                            icon="add",
+                            on_click=lambda: _show_counterparty_dialog(ledger_id, None),
+                        ).props("dense no-caps")
 
         table_container = ui.column().classes("w-full")
 
@@ -214,8 +216,9 @@ def _render_master_tab(ledger_id: int):
                     {"name": "credit", "label": "授信额度", "field": "credit", "align": "right", "style": "width:118px"},
                     {"name": "aux_sync", "label": "辅助同步", "field": "aux_sync", "align": "center", "style": "width:95px"},
                     {"name": "status", "label": "状态", "field": "status", "align": "center", "style": "width:76px"},
-                    {"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:140px"},
                 ]
+                if can_cp:
+                    columns.append({"name": "actions", "label": "操作", "field": "actions", "align": "center", "style": "width:140px"})
                 rows = []
                 for cp in rows_src:
                     rlabel, rcolor = _ROLE_META.get(cp.get("role_type"), ("其他", "grey"))
@@ -260,18 +263,19 @@ def _render_master_tab(ledger_id: int):
                         <q-badge :color="props.row.status_color" :label="props.row.status" />
                     </q-td>
                 """)
-                tbl.add_slot("body-cell-actions", r"""
-                    <q-td key="actions" :props="props">
-                        <div class="row items-center justify-center gap-1 no-wrap">
-                            <q-btn flat dense no-caps size="sm" color="primary" icon="edit" label="编辑"
-                                   @click="$parent.$emit('edit', props.row.id)" />
-                            <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="negative" icon="block" label="停用"
-                                   @click="$parent.$emit('delete', props.row.id)" />
-                        </div>
-                    </q-td>
-                """)
-                tbl.on("edit", lambda e: _show_counterparty_dialog(ledger_id, cp_by_id.get(int(_event_arg(e)))))
-                tbl.on("delete", lambda e: _confirm_delete_counterparty(ledger_id, cp_by_id.get(int(_event_arg(e)))))
+                if can_cp:
+                    tbl.add_slot("body-cell-actions", r"""
+                        <q-td key="actions" :props="props">
+                            <div class="row items-center justify-center gap-1 no-wrap">
+                                <q-btn flat dense no-caps size="sm" color="primary" icon="edit" label="编辑"
+                                       @click="$parent.$emit('edit', props.row.id)" />
+                                <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="negative" icon="block" label="停用"
+                                       @click="$parent.$emit('delete', props.row.id)" />
+                            </div>
+                        </q-td>
+                    """)
+                    tbl.on("edit", lambda e: _show_counterparty_dialog(ledger_id, cp_by_id.get(int(_event_arg(e)))))
+                    tbl.on("delete", lambda e: _confirm_delete_counterparty(ledger_id, cp_by_id.get(int(_event_arg(e)))))
 
         def _on_filter(_e=None):
             """更新往来单位筛选状态并触发列表刷新。"""
@@ -417,7 +421,8 @@ def _confirm_delete_counterparty(ledger_id: int, cp: dict):
 # ═══════════════════════════════════════════════════════
 
 def _render_bills_tab(ledger_id: int):
-    """渲染应收应付单据页签，包含汇总指标与单据台账。"""
+    """渲染应收应付单据页签，包含汇总指标与按 RBAC 权限裁剪的单据台账。"""
+    can_arap = AuthService.check_permission(state.current_user, "manage_arap", ledger_id=ledger_id)
     all_bills = ArApService.list_bills(ledger_id, limit=500) or []
     today_str = date.today().isoformat()
 
@@ -468,18 +473,19 @@ def _render_bills_tab(ledger_id: int):
                         value="all",
                         label="状态",
                     ).props("outlined dense").classes("w-32")
-                    ui.button(
-                        "新增应收单",
-                        color="primary",
-                        icon="add",
-                        on_click=lambda: _show_create_bill_dialog(ledger_id, "receivable"),
-                    ).props("dense no-caps")
-                    ui.button(
-                        "新增应付单",
-                        color="secondary",
-                        icon="add",
-                        on_click=lambda: _show_create_bill_dialog(ledger_id, "payable"),
-                    ).props("dense outline no-caps")
+                    if can_arap:
+                        ui.button(
+                            "新增应收单",
+                            color="primary",
+                            icon="add",
+                            on_click=lambda: _show_create_bill_dialog(ledger_id, "receivable"),
+                        ).props("dense no-caps")
+                        ui.button(
+                            "新增应付单",
+                            color="secondary",
+                            icon="add",
+                            on_click=lambda: _show_create_bill_dialog(ledger_id, "payable"),
+                        ).props("dense outline no-caps")
 
         bill_container = ui.column().classes("w-full")
 
@@ -573,48 +579,58 @@ def _render_bills_tab(ledger_id: int):
                         <span v-else class="text-grey-5">—</span>
                     </q-td>
                 """)
-                tbl.add_slot("body-cell-actions", r"""
-                    <q-td key="actions" :props="props">
-                        <div class="row items-center justify-center gap-1 no-wrap">
-                            <q-btn v-if="props.row.raw_status === 'draft'" flat dense no-caps size="sm" color="primary"
-                                   icon="check_circle" label="确认生单"
-                                   @click="$parent.$emit('confirm', props.row.id)" />
-                            <q-btn v-if="props.row.raw_status === 'open' || props.row.raw_status === 'partial'" flat dense no-caps size="sm" color="positive"
-                                   icon="payments" label="核销"
-                                   @click="$parent.$emit('settle', props.row.id)" />
-                            <q-btn flat dense no-caps size="sm" color="grey-8" icon="visibility" label="详情"
-                                   @click="$parent.$emit('detail', props.row.id)" />
-                            <q-btn flat dense round size="sm"
-                                   :color="props.row.portal_visible ? 'teal' : 'grey-5'"
-                                   :icon="props.row.portal_visible ? 'public' : 'visibility_off'"
-                                   @click="$parent.$emit('toggle_vis', props.row.id)">
-                                <q-tooltip>{{ props.row.portal_visible ? '门户可见（点击隐藏）' : '已对门户隐藏（点击公开）' }}</q-tooltip>
-                            </q-btn>
-                            <q-btn v-if="(props.row.raw_status === 'draft' || props.row.raw_status === 'open') && props.row.settled_fen === 0"
-                                   flat dense no-caps size="sm" color="negative" icon="cancel" label="作废"
-                                   @click="$parent.$emit('void', props.row.id)" />
-                        </div>
-                    </q-td>
-                """)
-                tbl.on("confirm", lambda e: _show_confirm_bill_dialog(ledger_id, by_id.get(int(_event_arg(e)))))
-                tbl.on("settle", lambda e: _show_settle_bill_dialog(ledger_id, by_id.get(int(_event_arg(e)))))
+                if can_arap:
+                    tbl.add_slot("body-cell-actions", r"""
+                        <q-td key="actions" :props="props">
+                            <div class="row items-center justify-center gap-1 no-wrap">
+                                <q-btn v-if="props.row.raw_status === 'draft'" flat dense no-caps size="sm" color="primary"
+                                       icon="check_circle" label="确认生单"
+                                       @click="$parent.$emit('confirm', props.row.id)" />
+                                <q-btn v-if="props.row.raw_status === 'open' || props.row.raw_status === 'partial'" flat dense no-caps size="sm" color="positive"
+                                       icon="payments" label="核销"
+                                       @click="$parent.$emit('settle', props.row.id)" />
+                                <q-btn flat dense no-caps size="sm" color="grey-8" icon="visibility" label="详情"
+                                       @click="$parent.$emit('detail', props.row.id)" />
+                                <q-btn flat dense round size="sm"
+                                       :color="props.row.portal_visible ? 'teal' : 'grey-5'"
+                                       :icon="props.row.portal_visible ? 'public' : 'visibility_off'"
+                                       @click="$parent.$emit('toggle_vis', props.row.id)">
+                                    <q-tooltip>{{ props.row.portal_visible ? '门户可见（点击隐藏）' : '已对门户隐藏（点击公开）' }}</q-tooltip>
+                                </q-btn>
+                                <q-btn v-if="(props.row.raw_status === 'draft' || props.row.raw_status === 'open') && props.row.settled_fen === 0"
+                                       flat dense no-caps size="sm" color="negative" icon="cancel" label="作废"
+                                       @click="$parent.$emit('void', props.row.id)" />
+                            </div>
+                        </q-td>
+                    """)
+                    tbl.on("confirm", lambda e: _show_confirm_bill_dialog(ledger_id, by_id.get(int(_event_arg(e)))))
+                    tbl.on("settle", lambda e: _show_settle_bill_dialog(ledger_id, by_id.get(int(_event_arg(e)))))
+                    tbl.on("void", lambda e: _confirm_void_bill(ledger_id, by_id.get(int(_event_arg(e)))))
+                    def _on_toggle_vis(e):
+                        """切换单据对客户门户的可见性并刷新单据列表。"""
+                        bid = int(_event_arg(e))
+                        bobj = by_id.get(bid)
+                        if not bobj:
+                            return
+                        try:
+                            new_v = not bool(bobj.get("portal_visible", True))
+                            ArApService.set_portal_visibility(ledger_id, bid, new_v)
+                            show_toast(f"单据 {bobj['bill_no']} 已设为{'门户可见' if new_v else '仅内部可见（门户隐藏）'}", "success")
+                            refresh_main()
+                        except Exception as exc:
+                            show_toast(friendly_error(exc, "切换单据门户可见性"), "error")
+                    tbl.on("toggle_vis", _on_toggle_vis)
+                else:
+                    tbl.add_slot("body-cell-actions", r"""
+                        <q-td key="actions" :props="props">
+                            <div class="row items-center justify-center gap-1 no-wrap">
+                                <q-btn flat dense no-caps size="sm" color="grey-8" icon="visibility" label="详情"
+                                       @click="$parent.$emit('detail', props.row.id)" />
+                            </div>
+                        </q-td>
+                    """)
                 tbl.on("detail", lambda e: _show_bill_detail_dialog(ledger_id, int(_event_arg(e))))
-                tbl.on("void", lambda e: _confirm_void_bill(ledger_id, by_id.get(int(_event_arg(e)))))
                 tbl.on("drill_voucher", lambda e: drill_down_to_voucher(str(_event_arg(e))))
-                def _on_toggle_vis(e):
-                    """切换单据对客户门户的可见性并刷新单据列表。"""
-                    bid = int(_event_arg(e))
-                    bobj = by_id.get(bid)
-                    if not bobj:
-                        return
-                    try:
-                        new_v = not bool(bobj.get("portal_visible", True))
-                        ArApService.set_portal_visibility(ledger_id, bid, new_v)
-                        show_toast(f"单据 {bobj['bill_no']} 已设为{'门户可见' if new_v else '仅内部可见（门户隐藏）'}", "success")
-                        refresh_main()
-                    except Exception as exc:
-                        show_toast(friendly_error(exc, "切换单据门户可见性"), "error")
-                tbl.on("toggle_vis", _on_toggle_vis)
 
         def _on_change(_e=None):
             """响应单据筛选下拉变更并刷新单据表格。"""
@@ -792,7 +808,7 @@ def _show_confirm_bill_dialog(ledger_id: int, bill: dict):
     """弹出确认应收应付单据并可选生成凭证的对话框。"""
     if not bill:
         return
-    can_post = AuthService.check_permission(state.current_user, "post_voucher")
+    can_post = AuthService.check_permission(state.current_user, "post_voucher", ledger_id=ledger_id)
     dialog = ui.dialog()
     with dialog, ui.card().classes("w-[500px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         with ui.card_section():
@@ -852,7 +868,7 @@ def _show_settle_bill_dialog(ledger_id: int, bill: dict):
         return
     is_ar = bill.get("bill_type") == "receivable"
     rem_yuan = _fen_to_yuan(bill.get("remaining_amount_fen"))
-    can_post = AuthService.check_permission(state.current_user, "post_voucher")
+    can_post = AuthService.check_permission(state.current_user, "post_voucher", ledger_id=ledger_id)
     submit_idem = f"ui-stl-{bill['id']}-{uuid.uuid4().hex[:12]}"
 
     dialog = ui.dialog()
@@ -1104,6 +1120,7 @@ def _render_aging_tab(ledger_id: int):
                     {"name": "actions", "label": "催收协同", "field": "actions", "align": "center", "style": "width:110px"},
                 ]
                 is_ar_mode = (atype_sel.value or "receivable") == "receivable"
+                can_dun_perm = AuthService.check_permission(state.current_user, "manage_arap", ledger_id=ledger_id)
                 row_by_cp = {str(r["counterparty_id"]): r for r in rows_data}
                 trows = []
                 for r in rows_data:
@@ -1126,7 +1143,7 @@ def _render_aging_tab(ledger_id: int):
                         "total": _fmt_fen(r["total_remaining_fen"]),
                         "credit_state": c_lbl,
                         "credit_color": c_col,
-                        "can_dun": bool(is_ar_mode and int(r.get("overdue_fen") or 0) > 0),
+                        "can_dun": bool(can_dun_perm and is_ar_mode and int(r.get("overdue_fen") or 0) > 0),
                     })
 
                 trows.append({
@@ -1342,7 +1359,8 @@ _PORTAL_TK_ST = {"open": ("待受理", "orange"), "in_progress": ("处理中", "
 
 
 def _render_portal_collab_tab(ledger_id: int):
-    """渲染客户门户协同页签，集中管理门户账号、票据审核、工单与邀请。"""
+    """渲染客户门户协同页签，按 RBAC `review_portal` 权限控制审批、账号管理与只读查阅。"""
+    can_portal_review = AuthService.check_permission(state.current_user, "review_portal", ledger_id=ledger_id)
     accounts = PortalService.list_accounts(ledger_id) or []
     docs = PortalService.list_documents(ledger_id, limit=200) or []
     tickets = PortalService.list_tickets(ledger_id, limit=100) or []
@@ -1374,18 +1392,19 @@ def _render_portal_collab_tab(ledger_id: int):
                     ui.badge("/", color="primary").props("outline")
                     ui.label(f"（客户与会计共用 {APP_TITLE} 登录页，登录后按角色自动进入客户自助工作台，支持邀请码 /?invite=... 一键激活）").classes("text-xs").style("color:var(--c-text-muted)")
                 with ui.row().classes("items-center gap-2"):
-                    ui.button(
-                        "生成邀请码",
-                        color="primary",
-                        icon="qr_code_2",
-                        on_click=lambda: _show_create_invite_dialog(ledger_id),
-                    ).props("dense no-caps")
-                    ui.button(
-                        "直接开通客户账号",
-                        color="secondary",
-                        icon="person_add",
-                        on_click=lambda: _show_create_portal_account_dialog(ledger_id),
-                    ).props("dense outline no-caps")
+                    if can_portal_review:
+                        ui.button(
+                            "生成邀请码",
+                            color="primary",
+                            icon="qr_code_2",
+                            on_click=lambda: _show_create_invite_dialog(ledger_id),
+                        ).props("dense no-caps")
+                        ui.button(
+                            "直接开通客户账号",
+                            color="secondary",
+                            icon="person_add",
+                            on_click=lambda: _show_create_portal_account_dialog(ledger_id),
+                        ).props("dense outline no-caps")
                     ui.button(
                         "预览客户视图",
                         color="secondary",
@@ -1434,23 +1453,34 @@ def _render_portal_collab_tab(ledger_id: int):
                 <q-badge :color="props.row.status_color" :label="props.row.status" />
             </q-td>
         """)
-        tbl.add_slot("body-cell-actions", r"""
-            <q-td key="actions" :props="props">
-                <div class="row items-center justify-center gap-1 no-wrap">
-                    <q-btn flat dense no-caps size="sm" color="primary" icon="bolt" label="一键转单"
-                           @click="$parent.$emit('convert', props.row.id)" />
-                    <q-btn flat dense no-caps size="sm" color="positive" icon="check" label="入账"
-                           @click="$parent.$emit('book', props.row.id)" />
-                    <q-btn flat dense no-caps size="sm" color="negative" icon="undo" label="退回"
-                           @click="$parent.$emit('reject', props.row.id)" />
-                    <q-btn v-if="props.row.has_file" flat dense no-caps size="sm" color="grey-8" icon="download"
-                           @click="$parent.$emit('dl', props.row.id)" />
-                </div>
-            </q-td>
-        """)
-        tbl.on("convert", lambda e: _show_convert_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e)))))
-        tbl.on("book", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "booked"))
-        tbl.on("reject", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "rejected"))
+        if can_portal_review:
+            tbl.add_slot("body-cell-actions", r"""
+                <q-td key="actions" :props="props">
+                    <div class="row items-center justify-center gap-1 no-wrap">
+                        <q-btn flat dense no-caps size="sm" color="primary" icon="bolt" label="一键转单"
+                               @click="$parent.$emit('convert', props.row.id)" />
+                        <q-btn flat dense no-caps size="sm" color="positive" icon="check" label="入账"
+                               @click="$parent.$emit('book', props.row.id)" />
+                        <q-btn flat dense no-caps size="sm" color="negative" icon="undo" label="退回"
+                               @click="$parent.$emit('reject', props.row.id)" />
+                        <q-btn v-if="props.row.has_file" flat dense no-caps size="sm" color="grey-8" icon="download"
+                               @click="$parent.$emit('dl', props.row.id)" />
+                    </div>
+                </q-td>
+            """)
+            tbl.on("convert", lambda e: _show_convert_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e)))))
+            tbl.on("book", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "booked"))
+            tbl.on("reject", lambda e: _show_review_doc_dialog(ledger_id, doc_by_id.get(int(_event_arg(e))), "rejected"))
+        else:
+            tbl.add_slot("body-cell-actions", r"""
+                <q-td key="actions" :props="props">
+                    <div class="row items-center justify-center gap-1 no-wrap">
+                        <q-btn v-if="props.row.has_file" flat dense no-caps size="sm" color="grey-8" icon="download" label="下载"
+                               @click="$parent.$emit('dl', props.row.id)" />
+                        <span v-else class="text-grey-5 text-xs">只读</span>
+                    </div>
+                </q-td>
+            """)
         tbl.on("dl", lambda e: ui.navigate.to(f"/api/v1/portal/documents/{int(_event_arg(e))}/download?ledger_id={ledger_id}", new_tab=True))
 
     def _render_portal_tickets_sub():
@@ -1571,32 +1601,39 @@ def _render_portal_collab_tab(ledger_id: int):
                 <q-badge :color="props.row.status_color" :label="props.row.status" />
             </q-td>
         """)
-        tbl.add_slot("body-cell-actions", r"""
-            <q-td key="actions" :props="props">
-                <div class="row items-center justify-center gap-1 no-wrap">
-                    <q-btn flat dense no-caps size="sm" color="primary" icon="vpn_key" label="重置密码"
-                           @click="$parent.$emit('reset_pwd', props.row.id)" />
-                    <q-btn flat dense no-caps size="sm"
-                           :color="props.row.is_active ? 'negative' : 'positive'"
-                           :label="props.row.is_active ? '停用' : '启用'"
-                           @click="$parent.$emit('toggle', props.row.id)" />
-                </div>
-            </q-td>
-        """)
-        def _on_toggle(e):
-            """切换外部客户门户账号的启用或停用状态。"""
-            uid = int(_event_arg(e))
-            acc = acc_map.get(uid)
-            if not acc:
-                return
-            try:
-                PortalService.toggle_account(ledger_id, uid, not acc["is_active"])
-                show_toast(f"账号 {acc['username']} 状态已更新", "success")
-                refresh_main()
-            except Exception as exc:
-                show_toast(friendly_error(exc, "更新门户账号状态"), "error")
-        tbl.on("toggle", _on_toggle)
-        tbl.on("reset_pwd", lambda e: _show_reset_portal_pwd_dialog(ledger_id, acc_map.get(int(_event_arg(e)))))
+        if can_portal_review:
+            tbl.add_slot("body-cell-actions", r"""
+                <q-td key="actions" :props="props">
+                    <div class="row items-center justify-center gap-1 no-wrap">
+                        <q-btn flat dense no-caps size="sm" color="primary" icon="vpn_key" label="重置密码"
+                               @click="$parent.$emit('reset_pwd', props.row.id)" />
+                        <q-btn flat dense no-caps size="sm"
+                               :color="props.row.is_active ? 'negative' : 'positive'"
+                               :label="props.row.is_active ? '停用' : '启用'"
+                               @click="$parent.$emit('toggle', props.row.id)" />
+                    </div>
+                </q-td>
+            """)
+            def _on_toggle(e):
+                """切换外部客户门户账号的启用或停用状态。"""
+                uid = int(_event_arg(e))
+                acc = acc_map.get(uid)
+                if not acc:
+                    return
+                try:
+                    PortalService.toggle_account(ledger_id, uid, not acc["is_active"])
+                    show_toast(f"账号 {acc['username']} 状态已更新", "success")
+                    refresh_main()
+                except Exception as exc:
+                    show_toast(friendly_error(exc, "更新门户账号状态"), "error")
+            tbl.on("toggle", _on_toggle)
+            tbl.on("reset_pwd", lambda e: _show_reset_portal_pwd_dialog(ledger_id, acc_map.get(int(_event_arg(e)))))
+        else:
+            tbl.add_slot("body-cell-actions", r"""
+                <q-td key="actions" :props="props">
+                    <span class="text-grey-5 text-xs">只读</span>
+                </q-td>
+            """)
 
     def _render_portal_invites_sub():
         """按需渲染限时邀请码管理面板。"""
@@ -1641,34 +1678,41 @@ def _render_portal_collab_tab(ledger_id: int):
                 <q-badge :color="props.row.status_color" :label="props.row.status" />
             </q-td>
         """)
-        tbl.add_slot("body-cell-actions", r"""
-            <q-td key="actions" :props="props">
-                <div class="row items-center justify-center gap-1 no-wrap">
-                    <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="primary" icon="content_copy" label="复制链接"
-                           @click="$parent.$emit('copy_inv', props.row.id)" />
-                    <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="negative" icon="block" label="撤销"
-                           @click="$parent.$emit('rev_inv', props.row.id)" />
-                </div>
-            </q-td>
-        """)
-        def _on_copy_inv(e):
-            """复制客户门户限时邀请注册链接至剪贴板。"""
-            inv = inv_map.get(int(_event_arg(e)))
-            if not inv:
-                return
-            url_suffix = inv["invite_url"]
-            ui.run_javascript(f"navigator.clipboard&&navigator.clipboard.writeText(location.origin+'{url_suffix}').catch(()=>{{}})")
-            show_toast(f"邀请注册链接已复制：{url_suffix}", "success")
-        def _on_rev_inv(e):
-            """撤销指定的客户门户限时邀请码并刷新列表。"""
-            try:
-                RegistrationService.revoke_portal_invite(ledger_id, int(_event_arg(e)))
-                show_toast("邀请码已撤销", "success")
-                refresh_main()
-            except Exception as exc:
-                show_toast(friendly_error(exc, "撤销门户邀请码"), "error")
-        tbl.on("copy_inv", _on_copy_inv)
-        tbl.on("rev_inv", _on_rev_inv)
+        if can_portal_review:
+            tbl.add_slot("body-cell-actions", r"""
+                <q-td key="actions" :props="props">
+                    <div class="row items-center justify-center gap-1 no-wrap">
+                        <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="primary" icon="content_copy" label="复制链接"
+                               @click="$parent.$emit('copy_inv', props.row.id)" />
+                        <q-btn v-if="props.row.is_active" flat dense no-caps size="sm" color="negative" icon="block" label="撤销"
+                               @click="$parent.$emit('rev_inv', props.row.id)" />
+                    </div>
+                </q-td>
+            """)
+            def _on_copy_inv(e):
+                """复制客户门户限时邀请注册链接至剪贴板。"""
+                inv = inv_map.get(int(_event_arg(e)))
+                if not inv:
+                    return
+                url_suffix = inv["invite_url"]
+                ui.run_javascript(f"navigator.clipboard&&navigator.clipboard.writeText(location.origin+'{url_suffix}').catch(()=>{{}})")
+                show_toast(f"邀请注册链接已复制：{url_suffix}", "success")
+            def _on_rev_inv(e):
+                """撤销指定的客户门户限时邀请码并刷新列表。"""
+                try:
+                    RegistrationService.revoke_portal_invite(ledger_id, int(_event_arg(e)))
+                    show_toast("邀请码已撤销", "success")
+                    refresh_main()
+                except Exception as exc:
+                    show_toast(friendly_error(exc, "撤销门户邀请码"), "error")
+            tbl.on("copy_inv", _on_copy_inv)
+            tbl.on("rev_inv", _on_rev_inv)
+        else:
+            tbl.add_slot("body-cell-actions", r"""
+                <q-td key="actions" :props="props">
+                    <span class="text-grey-5 text-xs">只读</span>
+                </q-td>
+            """)
 
     def _render_portal_regs_sub():
         """按需渲染外部客户自主注册审批队列面板。"""
@@ -1707,19 +1751,26 @@ def _render_portal_collab_tab(ledger_id: int):
                 <q-badge :color="props.row.status_color" :label="props.row.status" />
             </q-td>
         """)
-        tbl.add_slot("body-cell-actions", r"""
-            <q-td key="actions" :props="props">
-                <div v-if="props.row.is_pending" class="row items-center justify-center gap-1 no-wrap">
-                    <q-btn flat dense no-caps size="sm" color="positive" icon="check_circle" label="审批通过"
-                           @click="$parent.$emit('approve_reg', props.row.id)" />
-                    <q-btn flat dense no-caps size="sm" color="negative" icon="cancel" label="拒绝"
-                           @click="$parent.$emit('reject_reg', props.row.id)" />
-                </div>
-                <span v-else class="text-grey-5 text-xs">已处理</span>
-            </q-td>
-        """)
-        tbl.on("approve_reg", lambda e: _show_review_reg_dialog(ledger_id, req_map.get(int(_event_arg(e))), "approve"))
-        tbl.on("reject_reg", lambda e: _show_review_reg_dialog(ledger_id, req_map.get(int(_event_arg(e))), "reject"))
+        if can_portal_review:
+            tbl.add_slot("body-cell-actions", r"""
+                <q-td key="actions" :props="props">
+                    <div v-if="props.row.is_pending" class="row items-center justify-center gap-1 no-wrap">
+                        <q-btn flat dense no-caps size="sm" color="positive" icon="check_circle" label="审批通过"
+                               @click="$parent.$emit('approve_reg', props.row.id)" />
+                        <q-btn flat dense no-caps size="sm" color="negative" icon="cancel" label="拒绝"
+                               @click="$parent.$emit('reject_reg', props.row.id)" />
+                    </div>
+                    <span v-else class="text-grey-5 text-xs">已处理</span>
+                </q-td>
+            """)
+            tbl.on("approve_reg", lambda e: _show_review_reg_dialog(ledger_id, req_map.get(int(_event_arg(e))), "approve"))
+            tbl.on("reject_reg", lambda e: _show_review_reg_dialog(ledger_id, req_map.get(int(_event_arg(e))), "reject"))
+        else:
+            tbl.add_slot("body-cell-actions", r"""
+                <q-td key="actions" :props="props">
+                    <span class="text-grey-5 text-xs">{{ props.row.is_pending ? '待主管审批' : '已处理' }}</span>
+                </q-td>
+            """)
 
     with ui.card().classes("w-full"):
         with ui.tabs(value="docs").props("inline-label outside-arrows mobile-arrows align=left").classes("w-full border-b reports-tabs").style("border-color:var(--c-border-light)") as sub_tabs:
@@ -1928,7 +1979,8 @@ def _show_review_doc_dialog(ledger_id: int, doc: dict, action: str):
 
 
 def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
-    """弹出会计侧协同工单详情与回复沟通对话框。"""
+    """弹出会计侧协同工单详情与回复沟通对话框（按 RBAC 控制写操作）。"""
+    can_reply_tk = AuthService.check_permission(state.current_user, "review_portal", ledger_id=ledger_id)
     dlg = ui.dialog()
     with dlg, ui.card().classes("w-[660px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
         body_col = ui.column().classes("w-full gap-2")
@@ -1949,12 +2001,12 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                     ui.label(f"{detail['ticket_no']} · {detail['title']}").classes("text-base font-bold")
                     with ui.row().classes("items-center gap-2"):
                         ui.badge(st_lbl, color=st_col)
-                        if detail["status"] not in ("resolved", "closed"):
+                        if can_reply_tk and detail["status"] not in ("resolved", "closed"):
                             ui.button(
                                 "标记已解决",
                                 on_click=lambda: (PortalService.update_ticket_status(ledger_id, ticket_id, "resolved"), _render(), refresh_main()),
                             ).props("flat dense no-caps size=sm color=positive")
-                        if detail["status"] != "closed":
+                        if can_reply_tk and detail["status"] != "closed":
                             ui.button(
                                 "关闭工单",
                                 on_click=lambda: (PortalService.update_ticket_status(ledger_id, ticket_id, "closed"), _render(), refresh_main()),
@@ -1978,7 +2030,7 @@ def _show_accountant_ticket_dialog(ledger_id: int, ticket_id: int):
                                     new_tab=True,
                                 ).classes("text-xs text-primary font-medium mt-1 inline-block")
 
-                if detail["status"] != "closed":
+                if can_reply_tk and detail["status"] != "closed":
                     with ui.column().classes("w-full gap-2 pt-2"):
                         with ui.row().classes("w-full items-center gap-2"):
                             rep_inp = ui.input(placeholder="输入回复给客户的专业答复...").props("outlined dense").classes("flex-1")
@@ -2091,7 +2143,7 @@ def _show_convert_doc_dialog(ledger_id: int, doc: dict):
         return
     accounts = AccountService.get_all(ledger_id) or []
     acc_opts = {str(a["code"]): f"{a['code']} {a.get('name', '')}" for a in sorted(accounts, key=lambda x: str(x.get("code", ""))) if a.get("code")}
-    can_post = AuthService.check_permission(state.current_user, "post_voucher")
+    can_post = AuthService.check_permission(state.current_user, "post_voucher", ledger_id=ledger_id)
     today_str = date.today().isoformat()
 
     dlg = ui.dialog()

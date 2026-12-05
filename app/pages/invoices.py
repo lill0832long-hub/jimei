@@ -8,7 +8,7 @@ from nicegui import ui
 from app.components.ui_components import EmptyState, SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import refresh_main, show_toast
-from app.services import AccountService, CounterpartyService, InvoiceService
+from app.services import AccountService, AuthService, CounterpartyService, InvoiceService
 from app.services.einvoice_parser import (
     batch_import_and_generate_vouchers,
     create_voucher_from_receipt,
@@ -218,31 +218,35 @@ def render_invoices():
         return
 
     summary = InvoiceService.get_summary(ledger_id)
+    can_manage_inv = AuthService.check_permission(state.current_user, "manage_invoice", ledger_id=ledger_id)
 
-    # 顶置核心数电票与回单拍照识别入口（确保手机与平板横竖屏首屏一键可达）
+    # 顶置核心数电票与回单拍照识别入口（按 RBAC 权限控制写操作按钮显示）
     with ui.card().classes("w-full mb-2 report-card"):
         with ui.card_section().classes("py-2.5 px-3"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                 SectionHeader("发票管理", icon="receipt")
-                with ui.row().classes("gap-2 flex-wrap"):
-                    ui.button(
-                        "拍照 / 批量上传数电票",
-                        icon="photo_camera",
-                        color="primary",
-                        on_click=lambda: _show_einvoice_batch_dialog(ledger_id, initial_mode="auto"),
-                    ).props("dense unelevated no-caps")
-                    ui.button(
-                        "回单 / 小票识别",
-                        icon="document_scanner",
-                        color="secondary",
-                        on_click=lambda: _show_einvoice_batch_dialog(ledger_id, initial_mode="receipt"),
-                    ).props("dense outline no-caps")
-                    ui.button(
-                        "手动录入",
-                        icon="add",
-                        color="secondary",
-                        on_click=lambda: _show_add_invoice_dialog(ledger_id),
-                    ).props("dense outline no-caps")
+                if can_manage_inv:
+                    with ui.row().classes("gap-2 flex-wrap"):
+                        ui.button(
+                            "拍照 / 批量上传数电票",
+                            icon="photo_camera",
+                            color="primary",
+                            on_click=lambda: _show_einvoice_batch_dialog(ledger_id, initial_mode="auto"),
+                        ).props("dense unelevated no-caps")
+                        ui.button(
+                            "回单 / 小票识别",
+                            icon="document_scanner",
+                            color="secondary",
+                            on_click=lambda: _show_einvoice_batch_dialog(ledger_id, initial_mode="receipt"),
+                        ).props("dense outline no-caps")
+                        ui.button(
+                            "手动录入",
+                            icon="add",
+                            color="secondary",
+                            on_click=lambda: _show_add_invoice_dialog(ledger_id),
+                        ).props("dense outline no-caps")
+                else:
+                    ui.badge("只读查阅模式", color="blue-grey-7").props("outline")
 
     with ui.element("div").classes("kpi-grid-3"):
         _summary_card("进项发票", summary.get("input_count", 0), summary.get("input_total", 0), "var(--c-primary)")
@@ -297,11 +301,16 @@ def _summary_card(title, count, amount, color, subtitle=None):
 
 
 def _render_invoice_table(ledger_id: int, invoice_type: str = None, status: str = None):
-    """按类型与状态加载并渲染发票台账表格及行操作按钮。"""
+    """按类型与状态加载并渲染发票台账表格及按 RBAC 裁剪的行操作按钮。"""
+    can_manage_inv = AuthService.check_permission(state.current_user, "manage_invoice", ledger_id=ledger_id)
     invoices = InvoiceService.get_all(ledger_id, invoice_type=invoice_type, status=status)
     if not invoices:
         with ui.card_section():
-            EmptyState(icon="receipt", message="暂无发票数据", hint="点击上方按钮录入发票")
+            EmptyState(
+                icon="receipt",
+                message="暂无发票数据",
+                hint="点击上方按钮录入发票" if can_manage_inv else "当前账套暂无发票记录",
+            )
         return
 
     columns = [
@@ -343,21 +352,31 @@ def _render_invoice_table(ledger_id: int, invoice_type: str = None, status: str 
             <q-badge :color="props.row.status_color" :label="props.row.status" />
         </q-td>
     """)
-    table.add_slot("body-cell-actions", r"""
-        <q-td key="actions" :props="props">
-            <div class="row items-center justify-center gap-1">
-                <q-btn flat dense no-caps color="green" icon="fact_check" label="核验"
-                       @click="$parent.$emit('verify', props.row.id)" size="sm" />
-                <q-btn flat dense no-caps color="orange" icon="policy" label="风险"
-                       @click="$parent.$emit('risk', props.row.id)" size="sm" />
-                <q-btn flat dense no-caps color="primary" icon="receipt_long" label="生成凭证"
-                       @click="$parent.$emit('voucher', props.row.id)" size="sm" />
-            </div>
-        </q-td>
-    """)
-    table.on("verify", lambda event: _verify_invoice(ledger_id, _event_arg(event)))
+    if can_manage_inv:
+        table.add_slot("body-cell-actions", r"""
+            <q-td key="actions" :props="props">
+                <div class="row items-center justify-center gap-1">
+                    <q-btn flat dense no-caps color="green" icon="fact_check" label="核验"
+                           @click="$parent.$emit('verify', props.row.id)" size="sm" />
+                    <q-btn flat dense no-caps color="orange" icon="policy" label="风险"
+                           @click="$parent.$emit('risk', props.row.id)" size="sm" />
+                    <q-btn flat dense no-caps color="primary" icon="receipt_long" label="生成凭证"
+                           @click="$parent.$emit('voucher', props.row.id)" size="sm" />
+                </div>
+            </q-td>
+        """)
+        table.on("verify", lambda event: _verify_invoice(ledger_id, _event_arg(event)))
+        table.on("voucher", lambda event: _show_generate_voucher_dialog(ledger_id, _event_arg(event)))
+    else:
+        table.add_slot("body-cell-actions", r"""
+            <q-td key="actions" :props="props">
+                <div class="row items-center justify-center gap-1">
+                    <q-btn flat dense no-caps color="orange" icon="policy" label="风险"
+                           @click="$parent.$emit('risk', props.row.id)" size="sm" />
+                </div>
+            </q-td>
+        """)
     table.on("risk", lambda event: _show_risk_dialog(ledger_id, _event_arg(event)))
-    table.on("voucher", lambda event: _show_generate_voucher_dialog(ledger_id, _event_arg(event)))
 
 
 def _event_arg(event):
@@ -370,6 +389,9 @@ def _event_arg(event):
 
 def _verify_invoice(ledger_id: int, invoice_id: int):
     """调用发票核验服务校验指定发票合规性并提示核验结果。"""
+    if not AuthService.check_permission(state.current_user, "manage_invoice", ledger_id=ledger_id):
+        show_toast("当前角色无权核验发票", "warning")
+        return
     try:
         result = InvoiceService.verify(ledger_id, int(invoice_id))
         if result["verified"]:
@@ -417,6 +439,9 @@ def _show_risk_dialog(ledger_id: int, invoice_id: int):
 
 def _show_generate_voucher_dialog(ledger_id: int, invoice_id: int):
     """弹出由发票一键生成记账凭证的科目配置对话框。"""
+    if not AuthService.check_permission(state.current_user, "manage_invoice", ledger_id=ledger_id):
+        show_toast("当前角色无权由发票生成记账凭证", "warning")
+        return
     invoice = InvoiceService.get(ledger_id, int(invoice_id))
     if not invoice:
         show_toast("发票不存在", "error")
@@ -526,6 +551,9 @@ def _do_generate_voucher(
 
 def _show_add_invoice_dialog(ledger_id: int):
     """弹出手工录入进项或销项发票对话框。"""
+    if not AuthService.check_permission(state.current_user, "manage_invoice", ledger_id=ledger_id):
+        show_toast("当前角色无权录入发票", "warning")
+        return
     from datetime import date as _date
     cps = CounterpartyService.list(ledger_id, active_only=True) or []
     cp_map = {c["id"]: c for c in cps}
@@ -691,6 +719,10 @@ def _do_add_invoice(
 
 def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
     """弹出数电票、拍照/扫描发票及银行回单/报销小票的离线 OCR 识别、复核编辑与一键生凭证对话框。"""
+    if not AuthService.check_permission(state.current_user, "manage_invoice", ledger_id=ledger_id):
+        show_toast("当前角色无权上传或识别票据", "warning")
+        return
+    can_post_voucher = AuthService.check_permission(state.current_user, "post_voucher", ledger_id=ledger_id)
     accounts = AccountService.get_all(ledger_id) or []
     acct_name_map = {
         str(a["code"]): str(a.get("name") or "").strip()
@@ -1063,15 +1095,16 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                             ui.button(
                                 "生成草稿凭证",
                                 icon="flash_on",
-                                color="secondary",
+                                color="primary" if not can_post_voucher else "secondary",
                                 on_click=lambda r=it: _create_single_receipt(False, r),
-                            ).props("dense outline no-caps")
-                            ui.button(
-                                "生成并过账",
-                                icon="check_circle",
-                                color="primary",
-                                on_click=lambda r=it: _create_single_receipt(True, r),
-                            ).props("dense unelevated no-caps")
+                            ).props("dense unelevated no-caps" if not can_post_voucher else "dense outline no-caps")
+                            if can_post_voucher:
+                                ui.button(
+                                    "生成并过账",
+                                    icon="check_circle",
+                                    color="primary",
+                                    on_click=lambda r=it: _create_single_receipt(True, r),
+                                ).props("dense unelevated no-caps")
 
             def _refresh_preview():
                 """重绘已上传票据/回单的汇总统计条与可编辑解析预览卡片。"""
@@ -1222,6 +1255,9 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                 if state.selected_ledger_id != ledger_id:
                     show_toast("账套已切换，已取消批量生凭证", "warning")
                     return
+                if auto_post and not can_post_voucher:
+                    show_toast("当前角色无权直接过账，请先一键生成草稿凭证并提交财务主管审核", "warning")
+                    return
                 chosen_inv = [dict(it) for it in parsed_items if it.get("_selected") and it.get("_kind") != "receipt"]
                 chosen_rec = [it for it in parsed_items if it.get("_selected") and it.get("_kind") == "receipt"]
                 if not chosen_inv and not chosen_rec:
@@ -1229,7 +1265,8 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                     return
                 batch_busy["active"] = True
                 btn_batch_draft.disable()
-                btn_batch_post.disable()
+                if btn_batch_post is not None:
+                    btn_batch_post.disable()
                 closed_ok = False
                 try:
                     op_uid = (state.current_user or {}).get("id")
@@ -1303,9 +1340,18 @@ def _show_einvoice_batch_dialog(ledger_id: int, initial_mode: str = "auto"):
                     if not closed_ok:
                         batch_busy["active"] = False
                         for b in (btn_batch_draft, btn_batch_post):
-                            if not getattr(b, "is_deleted", False):
+                            if b is not None and not getattr(b, "is_deleted", False):
                                 b.enable()
 
-            btn_batch_draft = ui.button("一键批量生成草稿凭证", icon="flash_on", color="secondary", on_click=lambda: _run_batch(False)).props("outline no-caps")
-            btn_batch_post = ui.button("一键批量生成并过账", icon="check_circle", color="primary", on_click=lambda: _run_batch(True)).props("unelevated no-caps")
+            btn_batch_draft = ui.button(
+                "一键批量生成草稿凭证",
+                icon="flash_on",
+                color="primary" if not can_post_voucher else "secondary",
+                on_click=lambda: _run_batch(False),
+            ).props("unelevated no-caps" if not can_post_voucher else "outline no-caps")
+            btn_batch_post = (
+                ui.button("一键批量生成并过账", icon="check_circle", color="primary", on_click=lambda: _run_batch(True)).props("unelevated no-caps")
+                if can_post_voucher
+                else None
+            )
     dialog.open()

@@ -9,6 +9,7 @@ from .opening_balance import OpeningBalance
 from .document import Document
 from .audit_log import AuditLog
 from .user import User
+from .user_ledger import UserLedger
 from .exchange_rate import ExchangeRate, ExchangeRateV3
 from .currency import Currency
 from .ai_rule import AiRuleComplex
@@ -36,7 +37,7 @@ from .registration import SmsVerificationCode, PortalInvite, PortalRegistrationR
 __all__ = [
     "Base", "engine", "get_db", "init_db", "close_db",
     "Ledger", "Account", "Voucher", "JournalEntry", "OpeningBalance",
-    "Document", "AuditLog", "User", "ExchangeRate", "ExchangeRateV3",
+    "Document", "AuditLog", "User", "UserLedger", "ExchangeRate", "ExchangeRateV3",
     "Currency", "AiRuleComplex", "VoucherWorkflow", "Invoice", "InvoiceVoucher",
     "VoucherTemplate", "ScheduledVoucher", "Budget", "BudgetExecution",
     "CashFlowCategory", "TaxConfig", "TaxRate",

@@ -7,7 +7,7 @@ from app.components.ui_components import EmptyState
 from app.components.state import state
 from app.components import ui_helpers as _ui_helpers
 from app.components.ui_helpers import show_toast, format_amount, refresh_main
-from app.services import AccountService
+from app.services import AccountService, AuthService
 from app.services.ocr_engine import extract_bank_statement_table
 from app.utils.error_messages import friendly_error
 
@@ -42,6 +42,9 @@ def _build_bank_import_rows(ocr_rows: list[dict]) -> list[dict]:
 
 def _show_scan_bank_statement_dialog(ledger_id: int, bank_account_id: int, bank_label: str):
     """弹出扫描版银行流水 PDF/图片离线 OCR 表格识别、复核编辑与一键导入对话框。"""
+    if not AuthService.check_permission(state.current_user, "manage_bank_account", ledger_id=ledger_id):
+        show_toast("当前角色无权导入银行对账单流水", "warning")
+        return
     scan_state = {"result": None, "rows": []}
     in_flight = {"busy": False}
 
@@ -307,6 +310,7 @@ def render_bank_reconciliation():
     lid = _ui_helpers.resolve_active_ledger_id()
     if not lid:
         return
+    can_manage_bank = AuthService.check_permission(state.current_user, "manage_bank_account", ledger_id=lid)
 
     # 获取银行账户列表
     try:
@@ -467,18 +471,21 @@ def render_bank_reconciliation():
                     else:
                         ba_select = None
                         ui.label("暂无银行账户").classes("text-sm text-grey-5")
-                    ui.button("新增账户", icon="add", color="primary", on_click=_show_add_bank_dialog).props("dense outline no-caps")
-                    if bank_accounts and saved_ba_id:
-                        ui.button(
-                            "扫描流水识别导入",
-                            icon="document_scanner",
-                            color="primary",
-                            on_click=lambda: _show_scan_bank_statement_dialog(
-                                lid,
-                                ba_select.value if ba_select else saved_ba_id,
-                                ba_opts.get(ba_select.value if ba_select else saved_ba_id, "当前银行账户"),
-                            ),
-                        ).props("dense unelevated no-caps")
+                    if can_manage_bank:
+                        ui.button("新增账户", icon="add", color="primary", on_click=_show_add_bank_dialog).props("dense outline no-caps")
+                        if bank_accounts and saved_ba_id:
+                            ui.button(
+                                "扫描流水识别导入",
+                                icon="document_scanner",
+                                color="primary",
+                                on_click=lambda: _show_scan_bank_statement_dialog(
+                                    lid,
+                                    ba_select.value if ba_select else saved_ba_id,
+                                    ba_opts.get(ba_select.value if ba_select else saved_ba_id, "当前银行账户"),
+                                ),
+                            ).props("dense unelevated no-caps")
+                    else:
+                        ui.badge("只读查阅模式", color="blue-grey-7").props("outline")
                 with ui.row().classes("items-center gap-2 flex-wrap"):
                     def _on_br_period():
                         """切换银行对账会计期间并同步顶栏与手机上下文条选择器。"""
@@ -503,8 +510,8 @@ def render_bank_reconciliation():
         EmptyState(
             icon="account_balance",
             message="暂无银行账户",
-            hint="点击「新增账户」录入银行账号后即可导入对账单与自动勾对",
-            action=_show_add_bank_dialog,
+            hint="点击「新增账户」录入银行账号后即可导入对账单与自动勾对" if can_manage_bank else "当前账套尚未配置银行账户",
+            action=_show_add_bank_dialog if can_manage_bank else None,
             action_label="新增银行账户",
         )
         return
@@ -525,50 +532,51 @@ def render_bank_reconciliation():
         stmt_list = []
 
     try:
-        unmatched = AccountService.get_unmatched(state.selected_ledger_id, selected_ba_id)
+        unmatched = AccountService.get_unmatched(lid, selected_ba_id)
     except Exception:
         unmatched = []
 
     with ui.element("div").classes("panel-grid-2 mt-2"):
         # 左侧：导入 + 对账单列表
         with ui.column().classes("gap-3"):
-            # CSV / 扫描流水导入
-            with ui.card().classes("w-full"):
-                with ui.card_section().classes("py-2 px-3"):
-                    with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
-                        with ui.row().classes("items-center gap-1.5"):
-                            ui.icon("upload_file", color="primary", size="18px")
-                            ui.label("导入银行对账单").classes("text-sm font-semibold")
-                        ui.button(
-                            "扫描流水识别导入",
-                            icon="document_scanner",
-                            color="primary",
-                            on_click=lambda: _show_scan_bank_statement_dialog(
-                                lid,
-                                selected_ba_id,
-                                ba_opts.get(selected_ba_id, "当前银行账户"),
-                            ),
-                        ).props("dense outline no-caps")
-                with ui.card_section().classes("py-1 px-3"):
-                    ui.label("支持 CSV 对账单直传，或点击上方「扫描流水识别导入」离线 OCR 抽取扫描版银行流水 PDF/照片").classes("text-xs text-grey-5")
-                    ui.upload(
-                        on_upload=_do_import_csv(selected_ba_id),
-                        auto_upload=True,
-                        label="点击或拖拽上传 CSV",
-                        max_file_size=5*1024*1024,
-                    ).props("accept=.csv,.txt flat bordered no-thumbnails").classes("w-full mt-2 ocr-compact-uploader")
+            if can_manage_bank:
+                # CSV / 扫描流水导入
+                with ui.card().classes("w-full"):
+                    with ui.card_section().classes("py-2 px-3"):
+                        with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                            with ui.row().classes("items-center gap-1.5"):
+                                ui.icon("upload_file", color="primary", size="18px")
+                                ui.label("导入银行对账单").classes("text-sm font-semibold")
+                            ui.button(
+                                "扫描流水识别导入",
+                                icon="document_scanner",
+                                color="primary",
+                                on_click=lambda: _show_scan_bank_statement_dialog(
+                                    lid,
+                                    selected_ba_id,
+                                    ba_opts.get(selected_ba_id, "当前银行账户"),
+                                ),
+                            ).props("dense outline no-caps")
+                    with ui.card_section().classes("py-1 px-3"):
+                        ui.label("支持 CSV 对账单直传，或点击上方「扫描流水识别导入」离线 OCR 抽取扫描版银行流水 PDF/照片").classes("text-xs text-grey-5")
+                        ui.upload(
+                            on_upload=_do_import_csv(selected_ba_id),
+                            auto_upload=True,
+                            label="点击或拖拽上传 CSV",
+                            max_file_size=5*1024*1024,
+                        ).props("accept=.csv,.txt flat bordered no-thumbnails").classes("w-full mt-2 ocr-compact-uploader")
 
-            # 自动勾对
-            with ui.card().classes("w-full"):
-                with ui.card_section().classes("py-2 px-3"):
-                    with ui.row().classes("items-center justify-between"):
-                        with ui.row().classes("items-center gap-1.5"):
-                            ui.icon("sync", color="blue", size="18px")
-                            ui.label("自动勾对").classes("text-sm font-semibold")
-                        ui.button("开始勾对", icon="auto_fix_high", color="blue",
-                                  on_click=lambda: _do_auto_match(selected_ba_id)).props("dense no-caps")
-                with ui.card_section().classes("py-1 px-3"):
-                    ui.label("按金额+日期自动匹配凭证").classes("text-xs text-grey-5")
+                # 自动勾对
+                with ui.card().classes("w-full"):
+                    with ui.card_section().classes("py-2 px-3"):
+                        with ui.row().classes("items-center justify-between"):
+                            with ui.row().classes("items-center gap-1.5"):
+                                ui.icon("sync", color="blue", size="18px")
+                                ui.label("自动勾对").classes("text-sm font-semibold")
+                            ui.button("开始勾对", icon="auto_fix_high", color="blue",
+                                      on_click=lambda: _do_auto_match(selected_ba_id)).props("dense no-caps")
+                    with ui.card_section().classes("py-1 px-3"):
+                        ui.label("按金额+日期自动匹配凭证").classes("text-xs text-grey-5")
 
             # 对账单列表
             with ui.card().classes("w-full"):
@@ -586,9 +594,12 @@ def render_bank_reconciliation():
                          "headerClasses": "text-xs font-semibold text-grey-6", "classes": "tabular-nums text-sm", "style": "width:100px"},
                         {"name": "matched", "label": "状态", "field": "is_matched", "align": "center",
                          "headerClasses": "text-xs font-semibold text-grey-6", "style": "width:72px"},
-                        {"name": "action", "label": "操作", "field": "id", "align": "center",
-                         "headerClasses": "text-xs font-semibold text-grey-6", "style": "width:90px"},
                     ]
+                    if can_manage_bank:
+                        stmt_cols.append(
+                            {"name": "action", "label": "操作", "field": "id", "align": "center",
+                             "headerClasses": "text-xs font-semibold text-grey-6", "style": "width:90px"}
+                        )
                     stmt_rows = []
                     for s in stmt_list[:50]:
                         amount_fen = (s.get("debit", 0) or 0) - (s.get("credit", 0) or 0)
@@ -609,22 +620,23 @@ def render_bank_reconciliation():
                             <q-badge :color="props.row.matched_color" :label="props.row.is_matched" size="sm" />
                         </q-td>
                     """)
-                    stmt_tbl.add_slot("body-cell-action", r"""
-                        <q-td key="action" :props="props">
-                            <q-btn v-if="!props.row.matched_bool" flat dense no-caps color="positive" label="匹配"
-                                   @click="$parent.$emit('stmt_match', props.row.id)" size="sm" />
-                            <q-btn v-else flat dense no-caps color="warning" label="取消"
-                                   @click="$parent.$emit('stmt_unmatch', props.row.id)" size="sm" />
-                        </q-td>
-                    """)
-                    stmt_tbl.on("stmt_match", lambda e: _do_match(e.args, selected_ba_id))
-                    stmt_tbl.on("stmt_unmatch", lambda e: _do_unmatch(e.args))
+                    if can_manage_bank:
+                        stmt_tbl.add_slot("body-cell-action", r"""
+                            <q-td key="action" :props="props">
+                                <q-btn v-if="!props.row.matched_bool" flat dense no-caps color="positive" label="匹配"
+                                       @click="$parent.$emit('stmt_match', props.row.id)" size="sm" />
+                                <q-btn v-else flat dense no-caps color="warning" label="取消"
+                                       @click="$parent.$emit('stmt_unmatch', props.row.id)" size="sm" />
+                            </q-td>
+                        """)
+                        stmt_tbl.on("stmt_match", lambda e: _do_match(e.args, selected_ba_id))
+                        stmt_tbl.on("stmt_unmatch", lambda e: _do_unmatch(e.args))
                 else:
                     with ui.card_section():
                         EmptyState(
                             icon="description",
                             message="暂无对账单数据",
-                            hint="请上传银行对账单 CSV 文件",
+                            hint="请上传银行对账单 CSV 文件或扫描版流水" if can_manage_bank else "当前银行账户暂无对账单流水",
                         )
 
         # 右侧：余额调节表 + 未达账项

@@ -1,4 +1,5 @@
 """账套服务层 — 使用 Repository 模式"""
+import json
 from app.services._utils import run_async, to_dict
 from app.services._cache import (
     begin_cache_read,
@@ -20,6 +21,19 @@ _ledger_repo = LedgerRepository()
 _period_repo = PeriodRepository()
 _LEDGER_MODS = (_ledger_repo_mod,)
 _PERIOD_MODS = (_period_repo_mod,)
+
+
+def _parse_ledger_settings(raw) -> dict:
+    """将账套 `settings` JSON 字段安全解析为配置字典。"""
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(str(raw))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
 
 
 class LedgerService:
@@ -116,16 +130,78 @@ class LedgerService:
         return res
 
     @staticmethod
-    def close_period(ledger_id, year, month, user_id=None):
-        """执行期末结账锁定指定会计期间，完成后精准失效该账套缓存。"""
+    def get_self_approval_mode(ledger_id) -> bool:
+        """查询指定账套是否开启「小微单人自审模式」（允许制单人审核/过账本人凭证，默认关闭）。"""
+        if ledger_id in (None, ""):
+            return False
+        ledger = LedgerService.get_by_id(int(ledger_id))
+        if not ledger:
+            return False
+        cfg = _parse_ledger_settings(ledger.get("settings"))
+        return bool(cfg.get("allow_self_approval", False))
+
+    @staticmethod
+    def set_self_approval_mode(actor, ledger_id, enabled: bool) -> dict:
+        """由超级管理员、老板或全能企业主开关本账套「小微单人自审模式」，并留存审计日志。"""
+        from app.services.auth_service import AuthService
+
+        if not actor or not isinstance(actor, dict):
+            raise PermissionError("请先登录")
+        lid = int(ledger_id)
+        if not AuthService.can_access_ledger(actor, lid):
+            raise PermissionError("无权操作未授权的企业账套设置")
+        if not AuthService.check_permission(actor, "manage_self_approval", ledger_id=lid):
+            raise PermissionError("仅超级管理员、老板或全能企业主可切换「小微单人自审模式」")
+
+        ledger = LedgerService.get_by_id(lid)
+        if not ledger:
+            raise FileNotFoundError("目标账套不存在")
+        cfg = _parse_ledger_settings(ledger.get("settings"))
+        old_val = bool(cfg.get("allow_self_approval", False))
+        new_val = bool(enabled)
+        cfg["allow_self_approval"] = new_val
+
+        LedgerService.update(lid, settings=json.dumps(cfg, ensure_ascii=False))
+        try:
+            AuthService.log_audit(
+                lid,
+                action="set_self_approval_mode",
+                module="settings",
+                detail=f"{'开启' if new_val else '关闭'}「小微单人自审模式」",
+                user_id=actor.get("id"),
+                operator_name=actor.get("username"),
+                target_table="ledgers",
+                target_id=lid,
+                old_value=json.dumps({"allow_self_approval": old_val}),
+                new_value=json.dumps({"allow_self_approval": new_val}),
+            )
+        except Exception:
+            pass
+        return {"ledger_id": lid, "allow_self_approval": new_val}
+
+    @staticmethod
+    def close_period(ledger_id, year, month, user_id=None, actor=None):
+        """执行期末结账锁定指定会计期间（传 actor 时强校验结账权限与账套归属），完成后精准失效该账套缓存。"""
+        if actor is not None:
+            from app.services.auth_service import AuthService
+            if not AuthService.can_access_ledger(actor, ledger_id):
+                raise PermissionError("无权操作未授权的企业账套")
+            if not AuthService.check_permission(actor, "manage_period", ledger_id=ledger_id):
+                raise PermissionError("当前角色无权执行期末结账，请联系财务主管或企业管理员")
         return run_async_write(
             _period_repo.close_period(ledger_id, year, month),
             ledger_id=ledger_id,
         )
 
     @staticmethod
-    def reverse_close_period(ledger_id, year, month):
-        """执行反结账以重新开放指定会计期间，完成后精准失效该账套缓存。"""
+    def reverse_close_period(ledger_id, year, month, actor=None):
+        """执行反结账以重新开放指定会计期间（传 actor 时强校验结账权限与账套归属），完成后精准失效该账套缓存。"""
+        if actor is not None:
+            from app.services.auth_service import AuthService
+            if not AuthService.can_access_ledger(actor, ledger_id):
+                raise PermissionError("无权操作未授权的企业账套")
+            if not AuthService.check_permission(actor, "manage_period", ledger_id=ledger_id):
+                raise PermissionError("当前角色无权执行反结账，请联系财务主管或企业管理员")
         return run_async_write(
             _period_repo.reverse_close_period(ledger_id, year, month),
             ledger_id=ledger_id,

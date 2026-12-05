@@ -8,25 +8,43 @@ from nicegui import ui
 
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main
-from app.services import AccountService, VoucherService
+from app.services import AccountService, AuthService, VoucherService
 from app.utils.error_messages import friendly_error
 
 
-def _create_voucher_idempotent(lid, date_str, desc, entries, status, user_id, idempotency_key=None):
-    """调用凭证服务创建凭证并兼容透传表单级幂等键，防止弱网连点重复入账。"""
+def _create_voucher_idempotent(
+    lid, date_str, desc, entries, status, user_id, idempotency_key=None, actor=None
+):
+    """调用凭证服务创建凭证并兼容透传表单级幂等键与当前 actor，防弱网重复入账并校验 RBAC。"""
     kwargs = {
         "entries": entries,
         "status": status,
         "user_id": user_id,
     }
-    if idempotency_key:
+    resolved_actor = actor if actor is not None else state.current_user
+    try:
+        sig = inspect.signature(VoucherService.create)
+        if idempotency_key and "idempotency_key" in sig.parameters:
+            kwargs["idempotency_key"] = idempotency_key
+        if resolved_actor is not None and "actor" in sig.parameters:
+            kwargs["actor"] = resolved_actor
+    except Exception:
+        pass
+    return VoucherService.create(lid, date_str, desc, **kwargs)
+
+
+def _update_voucher_with_actor(voucher_no, **kwargs):
+    """调用凭证服务更新凭证并兼容透传当前登录 actor 以强制 RBAC 与制单归属校验。"""
+    call_kwargs = dict(kwargs)
+    actor = state.current_user
+    if actor is not None:
         try:
-            sig = inspect.signature(VoucherService.create)
-            if "idempotency_key" in sig.parameters:
-                kwargs["idempotency_key"] = idempotency_key
+            sig = inspect.signature(VoucherService.update)
+            if "actor" in sig.parameters:
+                call_kwargs["actor"] = actor
         except Exception:
             pass
-    return VoucherService.create(lid, date_str, desc, **kwargs)
+    return VoucherService.update(voucher_no, **call_kwargs)
 
 
 def _dedupe_templates(templates):
@@ -558,9 +576,18 @@ def show_edit_voucher_dialog(detail):
 
 
 def _render_voucher_form_dialog(detail=None):
-    """凭证表单 v5 — 传统记账凭证格式（JS 引擎已常驻 script.js）"""
-    d = ui.dialog()
+    """凭证表单 v5 — 传统记账凭证格式（按 RBAC 角色控制制单与直接过账权限）"""
     is_edit = detail is not None
+    lid = state.selected_ledger_id
+    req_perm = "edit_voucher" if is_edit else "create_voucher"
+    if not AuthService.check_permission(state.current_user, req_perm, ledger_id=lid):
+        show_toast("当前角色无权录入或编辑记账凭证", "warning")
+        return
+    can_direct_post = (
+        AuthService.check_permission(state.current_user, "approve_voucher", ledger_id=lid)
+        and AuthService.check_permission(state.current_user, "post_voucher", ledger_id=lid)
+    )
+    d = ui.dialog()
 
     _acct_data = AccountService.get_all()
     acct_opts_list = sorted([(a["code"], f"{a['code']} {a['name']}") for a in _acct_data])
@@ -729,7 +756,13 @@ def _render_voucher_form_dialog(detail=None):
         snap_gen = getattr(state, "nav_generation", 0)
         with ui.card_section().classes("vcsection-save"):
             if not is_edit:
-                save_draft = ui.checkbox("存为草稿", value=False).classes("text-xs mr-4")
+                if can_direct_post:
+                    save_draft = ui.checkbox("存为草稿", value=False).classes("text-xs mr-4")
+                else:
+                    save_draft = type("_DraftOnlyFlag", (), {"value": True})()
+                    ui.label("保存为草稿（需提交财务主管审核过账）").classes("text-xs mr-4").style(
+                        "color:var(--c-text-secondary)"
+                    )
             if is_edit:
                 edit_save_btn = ui.button("保存修改", icon="save", color="primary", on_click=None).props("unelevated no-caps")
                 async def _on_edit_click():
@@ -913,7 +946,7 @@ async def _do_edit_v3(d, voucher_no, date_str, desc, acct_map, snap_lid=None, sn
             show_toast("账套或页面已切换，已取消提交旧表单", "warning")
             return False
 
-        VoucherService.update(
+        _update_voucher_with_actor(
             voucher_no, date_str=clean_date, description=(desc or "").strip(),
             entries=[{"account_code": e["account_code"], "account_name": e["account_name"],
                        "summary": e["summary"], "debit": e["debit"], "credit": e["credit"]}

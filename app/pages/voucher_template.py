@@ -2,14 +2,15 @@
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, navigate, refresh_main, resolve_active_ledger_id
-from app.services import VoucherService, AccountService
+from app.services import AuthService, VoucherService, AccountService
 from app.utils.error_messages import friendly_error
 
 def render_voucher_template():
-    """凭证模板管理 — 列表+新增/编辑/删除/启用禁用/从模板生成凭证"""
+    """凭证模板管理 — 按 RBAC 权限控制模板维护与生成凭证操作"""
     lid = resolve_active_ledger_id()
     if not lid:
         return
+    can_manage_tpl = AuthService.check_permission(state.current_user, "manage_voucher_template", ledger_id=lid)
 
     CATEGORY_LABELS = {
         "daily": "日常报销",
@@ -94,15 +95,15 @@ def render_voucher_template():
                     for _ in range(2):
                         add_entry_row()
 
-                ui.button("➕ 添加行", on_click=lambda: add_entry_row(), color="blue").props("dense flat")
+                ui.button("添加行", icon="add", on_click=lambda: add_entry_row(), color="blue").props("dense flat no-caps")
 
             with ui.card_section():
                 with ui.row().classes("justify-end gap-2"):
-                    ui.button("取消", on_click=d.close)
-                    ui.button("💾 保存", color="primary", on_click=lambda: _do_save_template(
+                    ui.button("取消", on_click=d.close).props("flat no-caps")
+                    ui.button("保存", icon="save", color="primary", on_click=lambda: _do_save_template(
                         d, ledger_id, name_input, desc_input, cat_select, is_active_check,
                         entry_rows, existing_tpl.get("id") if existing_tpl else None
-                    ))
+                    )).props("no-caps")
         d.open()
 
     def _do_save_template(d, ledger_id, name_in, desc_in, cat_sel, active_chk, entry_rows, tpl_id):
@@ -231,9 +232,12 @@ def render_voucher_template():
     with ui.card().classes("w-full"):
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
             with ui.row().classes("items-center justify-between"):
-                ui.label("📄 凭证模板管理").classes("text-base font-bold")
-                ui.button("➕ 新增模板", color="primary",
-                          on_click=lambda: _show_template_dialog(None, lid, CATEGORY_LABELS)).props("dense")
+                ui.label("凭证模板管理").classes("text-base font-bold")
+                if can_manage_tpl:
+                    ui.button("新增模板", icon="add", color="primary",
+                              on_click=lambda: _show_template_dialog(None, lid, CATEGORY_LABELS)).props("dense no-caps")
+                else:
+                    ui.badge("只读查阅模式", color="blue-grey-7").props("outline")
 
         # 加载模板列表（对历史重复写入的同名系统模板去重，避免向客户端推送数千条重复行）
         from app.pages.journal_form_v2 import _dedupe_templates
@@ -259,9 +263,12 @@ def render_voucher_template():
                  "headerClasses": "text-xs font-semibold uppercase text-grey-6"},
                 {"name": "entries_count", "label": "分录数", "field": "entries_count", "align": "center",
                  "headerClasses": "text-xs font-semibold uppercase text-grey-6"},
-                {"name": "actions", "label": "操作", "field": "id", "align": "center",
-                 "headerClasses": "text-xs font-semibold uppercase text-grey-6", "style": "width:220px"},
             ]
+            if can_manage_tpl:
+                cols.append(
+                    {"name": "actions", "label": "操作", "field": "id", "align": "center",
+                     "headerClasses": "text-xs font-semibold uppercase text-grey-6", "style": "width:220px"}
+                )
             rows = []
             for t in templates:
                 rows.append({
@@ -284,28 +291,29 @@ def render_voucher_template():
                 </q-td>
             """)
 
-            tbl.add_slot("body-cell-actions", r"""
-                <q-td key="actions" :props="props">
-                    <div class="row items-center gap-1 justify-center">
-                        <q-btn flat dense no-caps color="primary" icon="edit" label="编辑"
-                               @click="$parent.$emit('edit', props.row.id)" size="sm" />
-                        <q-btn flat dense no-caps :color="props.row.status_color === 'green' ? 'orange' : 'green'"
-                               :icon="props.row.status_color === 'green' ? 'pause' : 'play_arrow'"
-                               :label="props.row.status_color === 'green' ? '禁用' : '启用'"
-                               @click="$parent.$emit('toggle', props.row.id)" size="sm" />
-                        <q-btn flat dense no-caps color="blue" icon="receipt_long" label="生成凭证"
-                               @click="$parent.$emit('generate', props.row.id)" size="sm" />
-                        <q-btn flat dense no-caps color="red" icon="delete" label="删除"
-                               @click="$parent.$emit('delete', props.row.id)"
-                               :disable="props.row.is_system === 1" size="sm" />
-                    </div>
-                </q-td>
-            """)
+            if can_manage_tpl:
+                tbl.add_slot("body-cell-actions", r"""
+                    <q-td key="actions" :props="props">
+                        <div class="row items-center gap-1 justify-center">
+                            <q-btn flat dense no-caps color="primary" icon="edit" label="编辑"
+                                   @click="$parent.$emit('edit', props.row.id)" size="sm" />
+                            <q-btn flat dense no-caps :color="props.row.status_color === 'green' ? 'orange' : 'green'"
+                                   :icon="props.row.status_color === 'green' ? 'pause' : 'play_arrow'"
+                                   :label="props.row.status_color === 'green' ? '禁用' : '启用'"
+                                   @click="$parent.$emit('toggle', props.row.id)" size="sm" />
+                            <q-btn flat dense no-caps color="blue" icon="receipt_long" label="生成凭证"
+                                   @click="$parent.$emit('generate', props.row.id)" size="sm" />
+                            <q-btn flat dense no-caps color="red" icon="delete" label="删除"
+                                   @click="$parent.$emit('delete', props.row.id)"
+                                   :disable="props.row.is_system === 1" size="sm" />
+                        </div>
+                    </q-td>
+                """)
 
-            tbl.on("edit", lambda e: _do_edit(e.args))
-            tbl.on("toggle", lambda e: _do_toggle(e.args))
-            tbl.on("delete", lambda e: _do_delete(e.args))
-            tbl.on("generate", lambda e: _do_generate(e.args))
+                tbl.on("edit", lambda e: _do_edit(e.args))
+                tbl.on("toggle", lambda e: _do_toggle(e.args))
+                tbl.on("delete", lambda e: _do_delete(e.args))
+                tbl.on("generate", lambda e: _do_generate(e.args))
 
 
 

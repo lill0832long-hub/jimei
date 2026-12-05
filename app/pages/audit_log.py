@@ -8,28 +8,45 @@ from app.utils.error_messages import friendly_error
 
 
 def _resolve_audit_ledger_id(requested_lid=None):
-    """按当前用户角色与审计权限解析可查询的账套范围。"""
+    """按当前用户多账套授权列表与审计日志权限解析可查询的安全账套 ID。"""
     actor = state.current_user if isinstance(state.current_user, dict) else None
-    if not actor or not AuthService.check_permission(actor, "view_audit_log"):
+    if not actor:
         return None, False
     if actor.get("role") == "admin":
-        return (requested_lid if requested_lid is not None else state.selected_ledger_id), True
-    actor_lid = actor.get("ledger_id")
-    if actor_lid is None:
-        return None, True
-    if requested_lid is not None and int(requested_lid) != int(actor_lid):
+        target = requested_lid if requested_lid is not None else state.selected_ledger_id
+        if not AuthService.check_permission(actor, "view_audit_log", ledger_id=target):
+            return None, False
+        return target, True
+
+    auth_ids = AuthService.get_authorized_ledger_ids(actor)
+    if requested_lid is not None:
+        try:
+            req_int = int(requested_lid)
+        except (TypeError, ValueError):
+            return None, False
+        if req_int not in auth_ids or not AuthService.can_access_ledger(actor, req_int):
+            return None, False
+        if not AuthService.check_permission(actor, "view_audit_log", ledger_id=req_int):
+            return None, False
+        return req_int, True
+
+    sel = state.selected_ledger_id
+    candidate = int(sel) if (sel is not None and int(sel) in auth_ids) else (auth_ids[0] if auth_ids else None)
+    if candidate is None:
+        return None, AuthService.check_permission(actor, "view_audit_log")
+    if not AuthService.check_permission(actor, "view_audit_log", ledger_id=candidate):
         return None, False
-    return int(actor_lid), True
+    return candidate, True
 
 
 def render_audit_log():
-    """渲染操作审计日志页面，支持按模块、动作与日期区间筛选查询。"""
+    """渲染操作审计日志页面，支持按模块、动作与日期区间筛选查询（支持多账套授权角色）。"""
     lid, allowed = _resolve_audit_ledger_id(state.selected_ledger_id)
     if not allowed:
         with ui.card().classes("w-full"):
             with ui.card_section().classes("py-6 px-4"):
-                ui.label("⛔ 无权查看审计日志").classes("text-base font-bold text-negative")
-                ui.label("仅管理员或企业管理员可查看本账套审计日志。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+                ui.label("无权查看审计日志").classes("text-base font-bold text-negative")
+                ui.label("仅老板、财务主管、全能企业主或超级管理员可查看已授权账套的审计日志。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
         return
     if not lid:
         with ui.card().classes("w-full"):

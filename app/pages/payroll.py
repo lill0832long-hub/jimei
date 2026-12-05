@@ -7,7 +7,7 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_components import EmptyState, SectionHeader
 from app.components.ui_helpers import refresh_main, resolve_active_ledger_id
-from app.services import PayrollService
+from app.services import AuthService, PayrollService
 from app.utils.error_messages import friendly_error
 
 
@@ -17,10 +17,11 @@ def _yuan(value):
 
 
 def render_payroll():
-    """渲染薪酬管理主页面，展示员工名册与月度薪资汇总。"""
+    """渲染薪酬管理主页面，按 RBAC 控制员工与工资录入按钮，展示月度薪资汇总。"""
     ledger_id = resolve_active_ledger_id()
     if not ledger_id:
         return
+    can_manage_payroll = AuthService.check_permission(state.current_user, "manage_payroll", ledger_id=ledger_id)
 
     current_period = f"{date.today().year}{date.today().month:02d}"
     periods = PayrollService.get_periods(ledger_id)
@@ -31,7 +32,10 @@ def render_payroll():
         with ui.card_section().classes("py-2.5 px-4 border-b border-grey-2"):
             with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
                 SectionHeader("工资统计表", icon="payments")
-                ui.button("员工与工资录入", icon="person_add", on_click=lambda: _show_entry_dialog(ledger_id)).props("dense no-caps color=primary")
+                if can_manage_payroll:
+                    ui.button("员工与工资录入", icon="person_add", on_click=lambda: _show_entry_dialog(ledger_id)).props("dense no-caps color=primary")
+                else:
+                    ui.badge("只读查阅模式", color="blue-grey-7").props("outline")
 
         with ui.card_section().classes("py-2 px-4"):
             with ui.row().classes("items-center gap-2 flex-wrap"):

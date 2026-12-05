@@ -550,9 +550,6 @@ body.ios-keyboard-open .bottom-nav {
 }
 
 @media (max-width: 1024px) {
-    body .header-user-meta {
-        display: none;
-    }
     .kpi-card {
         min-width: 0;
     }
@@ -569,6 +566,9 @@ body.ios-keyboard-open .bottom-nav {
 
 /* ===== 5. 平板竖屏（768px–900px）与手机端共享抽屉侧栏（≤900px） ===== */
 @media (max-width: 900px) {
+    body .header-user-meta {
+        display: none;
+    }
     body .header-bar .hamburger-btn {
         display: inline-flex;
         align-items: center;

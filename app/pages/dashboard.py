@@ -3,9 +3,10 @@ import os, sys, shutil, time
 from datetime import datetime
 from nicegui import ui
 from app.components.state import state
-from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main, drill_down_to_voucher
+from app.components.ui_helpers import show_toast, format_amount, navigate, refresh_main, drill_down_to_voucher, resolve_active_ledger_id
 from app.components.ui_components import HeroKpiCard, TickerKpiStrip, EmptyState, SectionHeader, MetricRow
-from app.services import LedgerService, ReportService, VoucherService
+from app.services import AuthService, LedgerService, ReportService, VoucherService
+from app.services.auth_service import ROLE_ADMIN, ROLE_BOSS, ROLE_TENANT_ADMIN, ROLE_FINANCE_MANAGER, ROLE_VIEWER
 from app.services.backup import _backup_status, _AUTO_BACKUP_DIR, _AUTO_BACKUP_INTERVAL_HOURS
 from app.utils.period import generate_periods
 from app.utils.error_messages import friendly_error
@@ -163,24 +164,15 @@ def _get_system_health(force: bool = False):
     return result
 
 def render_dashboard():
-    """渲染财务经营概览仪表盘，包含核心 KPI、收支趋势图与快捷操作。"""
+    """渲染按角色自适应的财务经营概览仪表盘，包含核心 KPI、角色工作台横幅、收支趋势图与权限化快捷操作。"""
     _user = state.current_user if isinstance(state.current_user, dict) else None
-    if _user and _user.get("role") != "admin":
-        if _user.get("ledger_id") is not None:
-            state.selected_ledger_id = int(_user["ledger_id"])
-        else:
-            state.selected_ledger_id = None
-    elif not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
-    lid = state.selected_ledger_id
+    lid = resolve_active_ledger_id()
     if not lid:
-        if _user and _user.get("role") != "admin":
+        if _user and _user.get("role") != ROLE_ADMIN:
             EmptyState(
                 icon="lock",
                 message="当前账号未绑定账套",
-                hint="请联系系统管理员为您分配所属企业账套后再访问账务工作台",
+                hint="请联系系统管理员或企业负责人为您分配所属企业账套后再访问工作台",
             )
             return
         EmptyState(
@@ -191,6 +183,13 @@ def render_dashboard():
             action_label="前往设置"
         )
         return
+    _eff_role = AuthService.get_effective_role(_user, ledger_id=lid) if _user else ROLE_VIEWER
+    _role_label = AuthService.get_role_label(_eff_role) if _user else "访客"
+    _can_create_v = bool(_user and AuthService.check_permission(_user, "create_voucher", ledger_id=lid))
+    _can_close_p = bool(_user and AuthService.check_permission(_user, "close_period", ledger_id=lid))
+    _can_audit = bool(_user and AuthService.check_permission(_user, "view_audit_log", ledger_id=lid))
+    _can_users = bool(_user and AuthService.check_permission(_user, "manage_users", ledger_id=lid))
+    _can_export = bool(_user and AuthService.check_permission(_user, "export_data", ledger_id=lid))
     ledger_ver = _get_backend_ledger_version(lid)
     cache_key = (lid, state.selected_year, state.selected_month, ledger_ver)
     periods = generate_periods(state.selected_year, state.selected_month, 12)
@@ -277,19 +276,39 @@ def render_dashboard():
     bs_prev = bs_prev or {}
     structure = structure or {}
 
-    # ── 预拉取核心健康遥测（带 60s 缓存，回切仪表盘零重复查库）──
-    try:
-        _health = _get_system_health()
-    except Exception:
+    # ── 预拉取核心健康遥测（仅平台超级管理员读取全库指标；租户严格隔离为当前账套凭证数，严禁跨租户泄露）──
+    _is_platform_admin = (_eff_role == ROLE_ADMIN)
+    if _is_platform_admin:
+        try:
+            _health = _get_system_health()
+        except Exception:
+            _health = {}
+        _db = _health.get("database", {})
+        _bk = _health.get("backup", {})
+        _dk = _health.get("disk", {})
+        _db_ok = _db.get("healthy", False)
+        _bk_ok = _bk.get("last_status") == "成功"
+        _dk_warn = _dk.get("warning", False)
+        _overall = "healthy" if (_db_ok and _bk_ok and not _dk_warn) else "warning"
+        _total_vouchers = _db.get("vouchers", 0) if _db.get("vouchers", -1) >= 0 else len(recent_vouchers)
+        _auth_ledger_cnt = 0
+    else:
         _health = {}
-    _db = _health.get("database", {})
-    _bk = _health.get("backup", {})
-    _dk = _health.get("disk", {})
-    _db_ok = _db.get("healthy", False)
-    _bk_ok = _bk.get("last_status") == "成功"
-    _dk_warn = _dk.get("warning", False)
-    _overall = "healthy" if (_db_ok and _bk_ok and not _dk_warn) else "warning"
-    _total_vouchers = _db.get("vouchers", 0) if _db.get("vouchers", -1) >= 0 else len(recent_vouchers)
+        _db = {}
+        _bk = {}
+        _dk = {}
+        _db_ok = True
+        _bk_ok = True
+        _dk_warn = False
+        _overall = "healthy"
+        try:
+            _total_vouchers = int(VoucherService.count(lid) or 0)
+        except Exception:
+            _total_vouchers = len(recent_vouchers)
+        try:
+            _auth_ledger_cnt = len(AuthService.get_authorized_ledger_ids(_user)) if _user else 0
+        except Exception:
+            _auth_ledger_cnt = 0
 
     # 智能折叠新手引导：已有凭证时默认折叠为 34px 终端遥测状态带；空账套或手动开启时展开
     _show_guide = state.show_onboarding if state.show_onboarding is not None else (_total_vouchers == 0)
@@ -299,29 +318,60 @@ def render_dashboard():
         state.show_onboarding = not _show_guide
         refresh_main()
 
-    # ── Zone 0：34px 极简金融终端遥测条（替代冗余的 140px 新手引导 + 重复期间条）──
+    # ── Zone 0：34px 极简金融终端遥测条 + 角色工作台身份横幅 ──
+    _workbench_titles = {
+        ROLE_ADMIN: "平台运维驾驶舱",
+        ROLE_BOSS: "老板经营驾驶舱 · 只读分析与监督",
+        ROLE_TENANT_ADMIN: "全能企业主工作台",
+        ROLE_FINANCE_MANAGER: "财务主管工作台 · 审结与全盘账务",
+        ROLE_VIEWER: "只读顾问工作台 · 报表与账簿查阅",
+    }
+    _wb_title = _workbench_titles.get(_eff_role, "会计·出纳工作台 · 制单票据与对账")
     with ui.element("div").classes("terminal-telemetry-strip"):
         with ui.row().classes("telemetry-info-row"):
             dot_cls = "telemetry-dot" + ("" if _overall == "healthy" else " telemetry-dot--warn")
             with ui.element("span").classes(dot_cls):
                 pass
-            ui.label("账套运行正常" if _overall == "healthy" else "系统需关注").classes("telemetry-status")
+            ui.label(_wb_title).classes("telemetry-status")
+            ui.element("span").classes("telemetry-sep")
+            ui.label(f"身份 {_role_label}").classes("telemetry-item")
             ui.element("span").classes("telemetry-sep")
             ui.label(f"期间 {state.selected_year}-{state.selected_month:02d}").classes("telemetry-item")
             ui.element("span").classes("telemetry-sep")
-            ui.label(f"凭证 {_total_vouchers} 笔").classes("telemetry-item")
-            ui.element("span").classes("telemetry-sep")
-            ui.label(f"账库 {_db.get('size_mb', 0):.1f} MB").classes("telemetry-item")
-            ui.element("span").classes("telemetry-sep")
-            ui.label("自动备份 正常" if _bk_ok else "备份 待检").classes("telemetry-item")
+            if _is_platform_admin:
+                ui.label(f"全库凭证 {_total_vouchers} 笔").classes("telemetry-item")
+                ui.element("span").classes("telemetry-sep")
+                ui.label(f"账库 {_db.get('size_mb', 0):.1f} MB").classes("telemetry-item")
+                ui.element("span").classes("telemetry-sep")
+                ui.label("自动备份 正常" if _bk_ok else "备份 待检").classes("telemetry-item")
+            else:
+                ui.label(f"本账套凭证 {_total_vouchers} 笔").classes("telemetry-item")
+                if _auth_ledger_cnt > 1:
+                    ui.element("span").classes("telemetry-sep")
+                    ui.label(f"授权账套 {_auth_ledger_cnt} 套").classes("telemetry-item")
         with ui.row().classes("telemetry-actions-row"):
             ui.button("收起引导" if _show_guide else "使用引导", color=None, on_click=_toggle_onboarding) \
                 .props("flat dense no-caps size=xs").classes("telemetry-btn")
             ui.button("刷新", icon="refresh", color=None, on_click=_refresh_dashboard) \
                 .props("flat dense no-caps size=xs").classes("telemetry-btn")
 
-    # ── 可选展开的新用户引导面板 ──
+    # ── 可选展开的新用户引导面板（按角色区分操作指引）──
     if _show_guide:
+        _guide_steps = (
+            [
+                ("01", "创建凭证", "录入记账凭证，自动执行借贷平衡校验"),
+                ("02", "查看报表", "资产负债表、利润表与试算平衡表实时生成"),
+                ("03", "期末结转", "月末一键执行损益结转并生成标准结转凭证"),
+                ("04", "AI 助手", "智能查询账务指标、税务测算与分录建议"),
+            ]
+            if _can_create_v
+            else [
+                ("01", "多账套切换", "顶栏一键切换名下已授权企业账套，数据严格隔离"),
+                ("02", "财务报表", "资产负债表、利润表、现金流与账龄实时查阅导出"),
+                ("03", "团队与审计", "在系统设置管理成员授权，查阅全量操作审计日志"),
+                ("04", "AI 经营参谋", "12 项经营指标问答与 12 项深度财务风险体检"),
+            ]
+        )
         with ui.card().classes("w-full"):
             with ui.card_section().classes("py-2 px-4").style("border-bottom: 1px solid var(--c-border-light);"):
                 with ui.row().classes("w-full items-center justify-between"):
@@ -329,12 +379,7 @@ def render_dashboard():
                     ui.button("关闭引导", color=None, on_click=_toggle_onboarding).props("flat dense no-caps").classes("text-xs").style("color:var(--c-text-secondary)")
             with ui.card_section().classes("py-3 px-4"):
                 with ui.element("div").classes("panel-grid-4"):
-                    for step_no, st_title, st_desc in [
-                        ("01", "创建凭证", "录入记账凭证，自动执行借贷平衡校验"),
-                        ("02", "查看报表", "资产负债表、利润表与试算平衡表实时生成"),
-                        ("03", "期末结转", "月末一键执行损益结转并生成标准结转凭证"),
-                        ("04", "AI 助手",  "智能查询账务指标、税务测算与分录建议"),
-                    ]:
+                    for step_no, st_title, st_desc in _guide_steps:
                         with ui.column().classes("flex-1 min-w-0 gap-1"):
                             with ui.row().classes("items-center gap-2"):
                                 ui.label(step_no).classes("text-xs font-mono font-bold px-1.5 py-0.5 rounded").style("background:rgba(56,189,248,0.12);color:#7DD3FC;")
@@ -475,26 +520,46 @@ def render_dashboard():
                 tbl.add_slot("body-cell-total", r"""<q-td key="total" :props="props" class="tabular-nums text-sm font-medium">{{ props.row.total_formatted }}</q-td>""")
                 tbl.on("view", lambda e: drill_down_to_voucher(e.args))
             else:
-                EmptyState(message="暂无凭证", hint="点击创建第一张凭证", action=lambda: navigate("journal"), action_label="新增凭证")
+                EmptyState(
+                    message="暂无凭证",
+                    hint="点击创建第一张凭证" if _can_create_v else "当前期间尚无记账凭证记录",
+                    action=(lambda: navigate("journal_form")) if _can_create_v else None,
+                    action_label="新增凭证" if _can_create_v else None,
+                )
 
-        # 右侧：快捷操作（与左侧等高对齐）
+        # 右侧：快捷操作（严格按当前角色权限裁剪，老板/只读隐藏写账入口）
         with ui.card():
             with ui.card_section().classes("py-2.5 px-4 pb-1"):
                 SectionHeader("快捷操作", icon="bolt")
             with ui.card_section().classes("py-2 px-3"):
                 with ui.column().classes("gap-1"):
-                    _quick_actions = [
-                        ("journal_form",         "add",           "新增凭证",   "var(--c-primary)"),
-                        ("accounts",             "table_chart",   "科目余额",   ""),
-                        ("balance_sheet",        "account_balance","资产负债表", ""),
-                        ("income_statement",     "trending_up",   "利润表",     ""),
-                        ("close_period",         "sync_alt",      "期末结转",   ""),
-                        ("ai_assistant",         "smart_toy",     "AI助手",     ""),
-                        ("export",               "cloud_download","导出数据",   ""),
-                    ]
-                    for nav, icon_n, label, color in _quick_actions:
+                    _quick_actions = []
+                    if _can_create_v:
+                        _quick_actions.append(("journal_form", "add", "新增凭证", "var(--c-primary)", None))
+                    else:
+                        _quick_actions.append(("charts", "show_chart", "经营趋势分析", "var(--c-primary)", None))
+                    _quick_actions.extend([
+                        ("accounts",         "table_chart",     "科目余额",   "", None),
+                        ("balance_sheet",    "account_balance", "资产负债表", "", None),
+                        ("income_statement", "trending_up",     "利润表",     "", None),
+                    ])
+                    if _can_close_p:
+                        _quick_actions.append(("close_period", "sync_alt", "期末结转", "", None))
+                    if _can_audit and not _can_create_v:
+                        _quick_actions.append(("settings", "fact_check", "审计日志", "", "audit"))
+                    if _can_users and not _can_create_v:
+                        _quick_actions.append(("settings", "groups", "成员与账套", "", "system"))
+                    _quick_actions.append(("ai_assistant", "smart_toy", "AI 经营参谋" if not _can_create_v else "AI 副驾驶", "", None))
+                    if _can_export:
+                        _quick_actions.append(("export", "cloud_download", "导出数据", "", None))
+                    for nav, icon_n, label, color, sub in _quick_actions:
                         extra_cls = "w-full nav-btn nav-btn--primary" if color else "w-full nav-btn"
-                        ui.button(label, icon=icon_n, color=None, on_click=lambda n=nav: navigate(n)).props('flat dense no-caps align="left"').classes(extra_cls)
+                        ui.button(
+                            label,
+                            icon=icon_n,
+                            color=None,
+                            on_click=lambda n=nav, s=sub: navigate(n, subtab=s) if s else navigate(n),
+                        ).props('flat dense no-caps align="left"').classes(extra_cls)
 
     # ── 第三行：图表（月度趋势 + 费用占比）──
     with ui.element("div").classes("panel-grid-2 mt-4"):
@@ -568,52 +633,53 @@ def render_dashboard():
                 except Exception as exc:
                     EmptyState(icon="error_outline", message=friendly_error(exc, "费用占比图加载"))
 
-    # ── 第四行：系统健康状态面板（复用顶部已获取的 _health，零重复查询）──
-    try:
-        with ui.element("div").classes("panel-grid-3 mt-4"):
-            # 数据库状态
-            with ui.card():
-                with ui.card_section().classes("py-2.5 px-4 pb-0"):
-                    SectionHeader("系统状态 · " + ("正常" if _overall == "healthy" else "警告"), icon="storage")
-                with ui.card_section().classes("py-2 px-4"):
-                    with ui.column().classes("gap-1.5"):
-                        MetricRow("数据库", "✅ 正常" if _db_ok else "❌ 异常",
-                                  value_color="var(--c-success)" if _db_ok else "var(--c-danger)")
-                        _vc = _db.get('vouchers', 0) if _db.get('vouchers', -1) >= 0 else "—"
-                        _ec = _db.get('entries', 0) if _db.get('entries', -1) >= 0 else "—"
-                        MetricRow("凭证/分录", f"{_vc} / {_ec}")
-                        MetricRow("数据库大小", f"{_db.get('size_mb',0):.1f} MB")
+    # ── 第四行：平台级系统健康状态面板（仅平台超级管理员可见，严禁向租户泄露全库凭证数/库大小/磁盘与全局备份）──
+    if _is_platform_admin:
+        try:
+            with ui.element("div").classes("panel-grid-3 mt-4"):
+                # 数据库状态
+                with ui.card():
+                    with ui.card_section().classes("py-2.5 px-4 pb-0"):
+                        SectionHeader("系统状态 · " + ("正常" if _overall == "healthy" else "警告"), icon="storage")
+                    with ui.card_section().classes("py-2 px-4"):
+                        with ui.column().classes("gap-1.5"):
+                            MetricRow("数据库", "✅ 正常" if _db_ok else "❌ 异常",
+                                      value_color="var(--c-success)" if _db_ok else "var(--c-danger)")
+                            _vc = _db.get('vouchers', 0) if _db.get('vouchers', -1) >= 0 else "—"
+                            _ec = _db.get('entries', 0) if _db.get('entries', -1) >= 0 else "—"
+                            MetricRow("凭证/分录", f"{_vc} / {_ec}")
+                            MetricRow("数据库大小", f"{_db.get('size_mb',0):.1f} MB")
 
-            # 备份状态
-            with ui.card():
-                with ui.card_section().classes("py-2.5 px-4 pb-0"):
-                    SectionHeader("备份状态", icon="backup")
-                with ui.card_section().classes("py-2 px-4"):
-                    with ui.column().classes("gap-1.5"):
-                        _lb = _bk.get("last_backup", "--")
-                        MetricRow("上次备份", _lb[:19].replace("T", " ") if _lb and _lb != "--" else "--")
-                        MetricRow("备份总数", f"{_bk.get('total_backups', 0)} 次")
-                        MetricRow("状态", "✅ " + str(_bk.get("last_status","--")) if _bk_ok else "⚠️ " + str(_bk.get("last_status","--")),
-                                  value_color="var(--c-success)" if _bk_ok else "var(--c-warning)")
+                # 备份状态
+                with ui.card():
+                    with ui.card_section().classes("py-2.5 px-4 pb-0"):
+                        SectionHeader("备份状态", icon="backup")
+                    with ui.card_section().classes("py-2 px-4"):
+                        with ui.column().classes("gap-1.5"):
+                            _lb = _bk.get("last_backup", "--")
+                            MetricRow("上次备份", _lb[:19].replace("T", " ") if _lb and _lb != "--" else "--")
+                            MetricRow("备份总数", f"{_bk.get('total_backups', 0)} 次")
+                            MetricRow("状态", "✅ " + str(_bk.get("last_status","--")) if _bk_ok else "⚠️ " + str(_bk.get("last_status","--")),
+                                      value_color="var(--c-success)" if _bk_ok else "var(--c-warning)")
 
-            # 磁盘空间
-            with ui.card():
-                with ui.card_section().classes("py-2.5 px-4 pb-0"):
-                    SectionHeader("磁盘空间", icon="sd_storage")
-                with ui.card_section().classes("py-2 px-4"):
-                    with ui.column().classes("gap-1.5"):
-                        MetricRow("已用", f"{_dk.get('usage_pct', 0):.1f}%",
-                                  value_color="var(--c-danger)" if _dk_warn else "var(--c-success)")
-                        MetricRow("可用", f"{_dk.get('free_gb', 0):.0f} GB")
-                        # 进度条
-                        with ui.element("div").style("width:100%; height:6px; background:var(--c-border); border-radius:3px; margin-top:2px;"):
-                            ui.element("div").style(
-                                f"width:{_dk.get('usage_pct',0)}%; height:6px; "
-                                f"background:{'var(--c-danger)' if _dk_warn else 'var(--c-success)'}; "
-                                f"border-radius:3px;"
-                            )
-    except Exception:
-        pass
+                # 磁盘空间
+                with ui.card():
+                    with ui.card_section().classes("py-2.5 px-4 pb-0"):
+                        SectionHeader("磁盘空间", icon="sd_storage")
+                    with ui.card_section().classes("py-2 px-4"):
+                        with ui.column().classes("gap-1.5"):
+                            MetricRow("已用", f"{_dk.get('usage_pct', 0):.1f}%",
+                                      value_color="var(--c-danger)" if _dk_warn else "var(--c-success)")
+                            MetricRow("可用", f"{_dk.get('free_gb', 0):.0f} GB")
+                            # 进度条
+                            with ui.element("div").style("width:100%; height:6px; background:var(--c-border); border-radius:3px; margin-top:2px;"):
+                                ui.element("div").style(
+                                    f"width:{_dk.get('usage_pct',0)}%; height:6px; "
+                                    f"background:{'var(--c-danger)' if _dk_warn else 'var(--c-success)'}; "
+                                    f"border-radius:3px;"
+                                )
+        except Exception:
+            pass
 
 def _refresh_dashboard():
     """清除缓存并重新渲染仪表盘"""

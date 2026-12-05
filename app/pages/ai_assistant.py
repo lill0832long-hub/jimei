@@ -2,6 +2,7 @@
 import asyncio
 from collections import OrderedDict
 import html as html_mod
+import inspect
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from app.repository.ai_repository import (
     invalidate_learned_memory,
     learn_from_posted_vouchers,
 )
-from app.services import LedgerService, knowledge_service, llm_service
+from app.services import AuthService, LedgerService, knowledge_service, llm_service
 from app.services.ai_copilot_service import copilot_service
 from app.utils.error_messages import friendly_error
 
@@ -239,12 +240,39 @@ def _render_citation_chips(citations: list[dict]):
                 ui.label(lbl)
 
 
+def _call_copilot(fn, *args, actor=None, **kwargs):
+    """兼容透传当前登录 actor 调用 AI 副驾驶服务方法，保障后端 RBAC 强制生效。"""
+    call_kwargs = dict(kwargs)
+    if actor is not None:
+        try:
+            sig = inspect.signature(fn)
+            if "actor" in sig.parameters:
+                call_kwargs["actor"] = actor
+        except Exception:
+            pass
+    return fn(*args, **call_kwargs)
+
+
+def _ai_can_write_voucher(lid) -> bool:
+    """判断当前登录角色在指定账套下是否具备通过 AI 生成并保存草稿凭证的权限。"""
+    return AuthService.check_permission(state.current_user, "ai_write_voucher", ledger_id=lid)
+
+
+def _ai_can_manage_kb(lid) -> bool:
+    """判断当前登录角色在指定账套下是否具备上传与删除企业知识库文档的权限。"""
+    return (
+        AuthService.check_permission(state.current_user, "manage_ai_rules", ledger_id=lid)
+        or AuthService.check_permission(state.current_user, "ai_write_voucher", ledger_id=lid)
+    )
+
+
 def _render_voucher_draft_card(card: dict, lid: int, history: list[dict]):
-    """渲染可交互凭证草稿卡片：展示日期、借贷分录、红章/Few-Shot 徽章、一键保存草稿与安全跳转。"""
+    """渲染可交互凭证草稿卡片：展示日期、借贷分录、红章/Few-Shot 徽章，按 RBAC 角色控制保存草稿与跳转权限。"""
     entries = list(card.get("entries") or [])
     total_dr = float(card.get("total_debit") or 0.0)
     total_cr = float(card.get("total_credit") or 0.0)
     balanced = bool(card.get("balanced"))
+    can_write = _ai_can_write_voucher(lid)
     seal_info = card.get("seal_info") or {}
     seal_meta = _format_seal_meta(seal_info)
     fewshot_lbl = _format_fewshot_label(card.get("account_recommendation"))
@@ -280,16 +308,17 @@ def _render_voucher_draft_card(card: dict, lid: int, history: list[dict]):
                     ui.label(seal_warn).classes("text-xs text-negative" if is_err else "text-xs text-amber-10")
 
             with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                ro_prop = " readonly" if not can_write else ""
                 ui.input(
                     label="凭证日期",
                     value=str(card.get("date") or ""),
                     on_change=lambda e, c=card: c.__setitem__("date", (e.value or "").strip()),
-                ).props("type=date outlined dense").classes("w-40 min-w-[148px]")
+                ).props(f"type=date outlined dense{ro_prop}").classes("w-40 min-w-[148px]")
                 ui.input(
                     label="凭证摘要",
                     value=str(card.get("description") or ""),
                     on_change=lambda e, c=card: c.__setitem__("description", (e.value or "").strip()),
-                ).props("outlined dense").classes("flex-1 min-w-[180px]")
+                ).props(f"outlined dense{ro_prop}").classes("flex-1 min-w-[180px]")
 
             if entries:
                 rows_html = []
@@ -344,6 +373,14 @@ def _render_voucher_draft_card(card: dict, lid: int, history: list[dict]):
             _render_saved_banner()
 
         with ui.element("div").classes("ai-action-card__footer"):
+            if not can_write:
+                with ui.row().classes("items-center gap-1.5"):
+                    ui.icon("visibility", size="15px", color="blue-grey-6")
+                    ui.label("只读分析模式 · 如需生成记账凭证请由会计或财务主管操作").classes("text-xs").style(
+                        "color:var(--c-text-secondary)"
+                    )
+                return
+
             def _go_edit():
                 """已保存时钻取查看凭证；未保存时将当前 AI 草稿分录带入凭证录入页预填编辑。"""
                 if saved_state["vno"]:
@@ -372,19 +409,25 @@ def _render_voucher_draft_card(card: dict, lid: int, history: list[dict]):
                 """异步调用副驾驶服务将当前互动凭证卡片保存为账套草稿凭证（含单飞防连点与账套代数校验）。"""
                 if saved_state["vno"] or save_busy["active"]:
                     return
+                if not _ai_can_write_voucher(lid):
+                    show_toast("当前角色为只读分析模式，禁止保存草稿凭证", "warning")
+                    return
                 save_busy["active"] = True
                 snap_gen = getattr(state, "nav_generation", 0)
                 snap_uid = _current_chat_uid()
+                actor_snap = state.current_user
                 save_btn.disable()
                 save_btn.props("loading")
                 saved_ok = False
                 try:
-                    op_uid = (state.current_user or {}).get("id")
+                    op_uid = (actor_snap or {}).get("id")
                     res = await asyncio.to_thread(
+                        _call_copilot,
                         copilot_service.save_draft_voucher_from_card,
                         lid,
                         dict(card),
                         user_id=op_uid,
+                        actor=actor_snap,
                     )
                     if (
                         getattr(save_btn, "is_deleted", False)
@@ -569,8 +612,11 @@ def _render_bank_statement_card(card: dict):
                 ).classes("w-full")
 
         with ui.element("div").classes("ai-action-card__footer"):
+            can_bank = AuthService.check_permission(
+                state.current_user, "manage_bank_account", ledger_id=state.selected_ledger_id
+            )
             ui.button(
-                "前往银行对账导入",
+                "前往银行对账导入" if can_bank else "查看银行对账",
                 icon="open_in_new",
                 color="primary",
                 on_click=lambda: _safe_navigate_delayed("bank_reconciliation"),
@@ -681,8 +727,10 @@ def render_ai_assistant():
     chat_uid = _current_chat_uid()
     snap_gen = getattr(state, "nav_generation", 0)
     history = _get_history(lid, uid=chat_uid)
+    can_write_voucher = _ai_can_write_voucher(lid)
+    can_manage_kb = _ai_can_manage_kb(lid)
     status_info = copilot_service.get_engine_status()
-    quick_cmds = copilot_service.get_quick_commands()
+    quick_cmds = _call_copilot(copilot_service.get_quick_commands, actor=state.current_user)
     if not isinstance(getattr(state, "_ai_doc_context", None), dict):
         state._ai_doc_context = {}
     doc_ctx_state: dict = {"ctx": state._ai_doc_context.get(lid)}
@@ -696,7 +744,9 @@ def render_ai_assistant():
                 with ui.row().classes("items-center justify-between gap-2 px-3 py-2 flex-wrap"):
                     with ui.row().classes("items-center gap-2 flex-wrap"):
                         ui.icon("smart_toy", size="22px", color="primary")
-                        ui.label("AI 财务副驾驶").classes("text-base font-bold")
+                        ui.label("AI 财务副驾驶" if can_write_voucher else "AI 经营参谋").classes("text-base font-bold")
+                        if not can_write_voucher:
+                            ui.badge("只读分析模式", color="blue-grey-7").props("outline")
                         is_hybrid = status_info.get("mode") == "hybrid"
                         with ui.element("span").classes("fusion-badge" if is_hybrid else "fewshot-badge"):
                             ui.icon("hub" if is_hybrid else "memory", size="14px")
@@ -722,17 +772,23 @@ def render_ai_assistant():
             chat_box = ui.column().classes("w-full gap-2 chat-messages ai-chat-messages")
 
             def _render_welcome():
-                """在空白对话状态下渲染 AI 财务副驾驶欢迎引导卡。"""
+                """在空白对话状态下渲染 AI 财务副驾驶 / 经营参谋欢迎引导卡。"""
                 with chat_box:
                     with ui.card().classes("w-full ai-welcome-card").style(
                         "background:var(--c-ai-chip-bg,#EFF6FF);border:1px solid var(--c-ai-chip-border,#BFDBFE);max-width:100%;"
                     ):
                         with ui.column().classes("items-center gap-1.5 p-4 text-center"):
                             ui.icon("auto_awesome", size="30px", color="primary")
-                            ui.label("Nivo AI 财务副驾驶已就绪").classes("text-base font-bold").style("color:var(--c-text-primary)")
-                            ui.label(
-                                "内置 12 项实时账务工具与离线 PaddleOCR，支持直接查报表、12 项深度风险体检、历史凭证学习生分录，以及上传发票/回单/银行流水/合同 PDF 溯源问答。"
-                            ).classes("text-xs").style("color:var(--c-text-secondary)")
+                            if can_write_voucher:
+                                ui.label("Nivo AI 财务副驾驶已就绪").classes("text-base font-bold").style("color:var(--c-text-primary)")
+                                ui.label(
+                                    "内置 12 项实时账务工具与离线 PaddleOCR，支持直接查报表、12 项深度风险体检、历史凭证学习生分录，以及上传发票/回单/银行流水/合同 PDF 溯源问答。"
+                                ).classes("text-xs").style("color:var(--c-text-secondary)")
+                            else:
+                                ui.label("Nivo AI 经营参谋已就绪（只读分析模式）").classes("text-base font-bold").style("color:var(--c-text-primary)")
+                                ui.label(
+                                    "内置 12 项实时账务查询工具与 12 项深度风险体检，支持报表洞察、资金与往来分析、合同与制度 PDF 溯源问答（不修改账套数据）。"
+                                ).classes("text-xs").style("color:var(--c-text-secondary)")
 
             if not history:
                 _render_welcome()
@@ -795,7 +851,11 @@ def render_ai_assistant():
                     )
                     upload_trigger_btn.tooltip("拍照或上传发票 / 银行回单 / 流水 / 合同文档")
                     msg_input = (
-                        ui.textarea(placeholder="输入财务问题或做账指令...")
+                        ui.textarea(
+                            placeholder="输入财务问题或做账指令..."
+                            if can_write_voucher
+                            else "输入经营分析、报表查询或风险体检问题..."
+                        )
                         .props("outlined dense autogrow rows=1")
                         .classes("flex-1 min-w-0 ai-chat-input")
                         .style("max-height:120px;")
@@ -832,7 +892,9 @@ def render_ai_assistant():
                         for m in history[:-1][-10:]
                         if m.get("role") in ("user", "assistant")
                     ]
+                    actor_snap = state.current_user
                     res = await asyncio.to_thread(
+                        _call_copilot,
                         copilot_service.chat,
                         lid,
                         state.selected_year,
@@ -840,6 +902,7 @@ def render_ai_assistant():
                         raw_text,
                         history=hist_payload,
                         doc_context=doc_ctx_state["ctx"],
+                        actor=actor_snap,
                     )
                     if (
                         getattr(chat_box, "is_deleted", False)
@@ -953,13 +1016,16 @@ def render_ai_assistant():
                         chat_upload_lbl.text = f"正在离线识别与解析「{fname}」（零阻塞后台处理）..."
                         chat_upload_bar.set_visibility(True)
 
+                    actor_snap = state.current_user
                     res = await asyncio.to_thread(
+                        _call_copilot,
                         copilot_service.process_chat_document,
                         lid,
                         fname,
                         raw_bytes,
                         year=state.selected_year,
                         month=state.selected_month,
+                        actor=actor_snap,
                     )
                     if (
                         getattr(chat_box, "is_deleted", False)
@@ -1154,18 +1220,19 @@ def render_ai_assistant():
                                                 on_click=lambda t=d_title: _do_send(f"检索知识库：{t}", from_tools=True),
                                             ).props("flat round dense size=sm color=primary")
 
-                                            def _del_kb_doc(target_id=doc_id, target_title=d_title):
-                                                """删除指定的自定义知识库文档切片并刷新列表。"""
-                                                try:
-                                                    knowledge_service.delete_document(target_id, ledger_id=lid)
-                                                    show_toast(f"已移除知识库文档「{target_title}」", "info")
-                                                    _refresh_kb_docs()
-                                                except Exception as exc:
-                                                    show_toast(friendly_error(exc, "删除知识库文档"), "error")
+                                            if can_manage_kb:
+                                                def _del_kb_doc(target_id=doc_id, target_title=d_title):
+                                                    """删除指定的自定义知识库文档切片并刷新列表。"""
+                                                    try:
+                                                        knowledge_service.delete_document(target_id, ledger_id=lid)
+                                                        show_toast(f"已移除知识库文档「{target_title}」", "info")
+                                                        _refresh_kb_docs()
+                                                    except Exception as exc:
+                                                        show_toast(friendly_error(exc, "删除知识库文档"), "error")
 
-                                            ui.button(icon="delete_outline", color="grey-7", on_click=_del_kb_doc).props(
-                                                "flat round dense size=sm"
-                                            )
+                                                ui.button(icon="delete_outline", color="grey-7", on_click=_del_kb_doc).props(
+                                                    "flat round dense size=sm"
+                                                )
 
                             # 内置财税分类快捷检索（Material 图标，无 Emoji）
                             try:
@@ -1232,12 +1299,17 @@ def render_ai_assistant():
                             if not getattr(kb_loading, "is_deleted", False):
                                 kb_loading.set_visibility(False)
 
-                    ui.upload(
-                        label="上传知识库文档（PDF / MD / TXT）",
-                        auto_upload=True,
-                        multiple=False,
-                        on_upload=_on_upload_kb_doc,
-                    ).props('accept=".pdf,.md,.txt" flat bordered no-thumbnails').classes("w-full ocr-compact-uploader")
+                    if can_manage_kb:
+                        ui.upload(
+                            label="上传知识库文档（PDF / MD / TXT）",
+                            auto_upload=True,
+                            multiple=False,
+                            on_upload=_on_upload_kb_doc,
+                        ).props('accept=".pdf,.md,.txt" flat bordered no-thumbnails').classes("w-full ocr-compact-uploader")
+                    else:
+                        ui.label("当前角色支持企业知识库检索与问答，维护文档需财务人员权限。").classes("text-xs").style(
+                            "color:var(--c-text-muted)"
+                        )
                     _refresh_kb_docs()
 
             # 4. 账套 Few-Shot 学习记忆查看与刷新

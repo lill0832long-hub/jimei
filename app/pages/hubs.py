@@ -208,21 +208,28 @@ def _render_hub_shell(
 
 
 def render_voucher_hub():
-    """凭证中心 = 凭证列表 + 凭证录入 + 模板与定时任务（切换页签保留录入表单未保存草稿）"""
+    """凭证中心 = 按权限裁剪的凭证列表 + 凭证录入 + 模板与定时任务（只读角色仅显示凭证列表）"""
+    from app.services import AuthService
     from app.pages.journal_list import render_journal
     from app.pages.journal_form import render_journal_form
     from app.pages.scheduled_vouchers import render_scheduled_vouchers
+
+    lid = _ensure_ledger()
+    user = state.current_user
+    tabs_spec = [("list", "凭证列表", "receipt_long", render_journal)]
+    keep_keys = set()
+    if AuthService.check_permission(user, "create_voucher", ledger_id=lid):
+        tabs_spec.append(("entry", "凭证录入", "post_add", render_journal_form))
+        keep_keys.add("entry")
+    if AuthService.check_permission(user, "manage_voucher_template", ledger_id=lid):
+        tabs_spec.append(("templates", "模板与定时", "schedule_send", render_scheduled_vouchers))
 
     _render_hub_shell(
         "journal",
         "凭证中心",
         "edit_note",
-        [
-            ("list", "凭证列表", "receipt_long", render_journal),
-            ("entry", "凭证录入", "post_add", render_journal_form),
-            ("templates", "模板与定时", "schedule_send", render_scheduled_vouchers),
-        ],
-        keep_alive_keys={"entry"},
+        tabs_spec,
+        keep_alive_keys=keep_keys or None,
     )
 
 
@@ -294,15 +301,20 @@ def render_cashier_hub():
 
 
 def render_data_hub():
-    """数据中心 = 批量导入 + 数据导出"""
+    """数据中心 = 按权限裁剪的批量导入 + 数据导出（只读角色仅显示数据导出）"""
+    from app.services import AuthService
     from app.pages.import_export import render_import, render_export
+
+    lid = _ensure_ledger()
+    user = state.current_user
+    tabs_spec = []
+    if AuthService.check_permission(user, "import_data", ledger_id=lid):
+        tabs_spec.append(("import", "批量导入", "cloud_upload", render_import))
+    tabs_spec.append(("export", "数据导出", "cloud_download", render_export))
 
     _render_hub_shell(
         "import_export",
         "数据中心",
         "import_export",
-        [
-            ("import", "批量导入", "cloud_upload", render_import),
-            ("export", "数据导出", "cloud_download", render_export),
-        ],
+        tabs_spec,
     )

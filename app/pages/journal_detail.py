@@ -4,7 +4,7 @@ from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, navigate
 from app.components.ui_components import EmptyState
-from app.services import VoucherService
+from app.services import AuthService, LedgerService, VoucherService
 from app.services.print_service import export_a4_vouchers_pdf
 from app.utils.error_messages import friendly_error
 from app.pages.journal_actions import (
@@ -48,8 +48,33 @@ def render_voucher_detail(voucher_no, *, in_dialog=None):
                 action_label="返回凭证列表" if state.current_page == "voucher_detail" else None,
             )
         return
+    lid = state.selected_ledger_id
     user = state.current_user
-    role = user.get("role", "viewer") if user else "viewer"
+    eff_role = AuthService.get_effective_role(user, ledger_id=lid)
+    can_edit = AuthService.check_permission(user, "edit_voucher", ledger_id=lid)
+    can_submit = AuthService.check_permission(user, "submit_review", ledger_id=lid)
+    can_delete = AuthService.check_permission(user, "delete_voucher", ledger_id=lid)
+    can_approve = AuthService.check_permission(user, "approve_voucher", ledger_id=lid)
+    can_reject = AuthService.check_permission(user, "reject_voucher", ledger_id=lid)
+    can_post = AuthService.check_permission(user, "post_voucher", ledger_id=lid)
+    can_reverse = AuthService.check_permission(user, "reverse_voucher", ledger_id=lid)
+    can_direct_post = can_approve and can_post
+
+    maker_id = detail.get("created_by")
+    cur_uid = user.get("id") if isinstance(user, dict) else None
+    is_same_maker = (
+        maker_id not in (None, "")
+        and cur_uid not in (None, "")
+        and int(maker_id) == int(cur_uid)
+    )
+    is_own_draft = (maker_id in (None, "") or cur_uid in (None, "") or int(maker_id) == int(cur_uid))
+    can_edit_this = can_edit and (eff_role not in ("accountant_cashier", "accountant") or is_own_draft)
+    can_delete_this = can_delete and (eff_role not in ("accountant_cashier", "accountant") or is_own_draft)
+    try:
+        self_approval_on = bool(LedgerService.get_self_approval_mode(lid)) if lid else False
+    except Exception:
+        self_approval_on = False
+    sod_blocked = is_same_maker and eff_role != "admin" and not self_approval_on
     status = detail.get("status", "draft")
     status_labels = {
         "draft": "草稿", "pending_review": "待审核", "approved": "已审核",
@@ -158,30 +183,67 @@ def render_voucher_detail(voucher_no, *, in_dialog=None):
             else:
                 ui.label("暂无操作记录").classes("text-xs").style("color:var(--c-text-muted)")
 
-        # ── 操作按钮（按状态显示，全状态支持 A4 规范套打）──
+        # ── 制单≠审核 职责分离内控友好提示 ──
+        show_sod_tip = (
+            (status in ("pending_review", "approved") and sod_blocked)
+            or (status in ("draft", "rejected") and can_direct_post and sod_blocked)
+        )
+        if show_sod_tip:
+            with ui.card_section().classes("py-1.5 px-3"):
+                with ui.row().classes("w-full items-start gap-2 p-2 rounded").style(
+                    "background:#FFFBEB;border:1px solid #FDE68A;"
+                ):
+                    ui.icon("gpp_maybe", color="amber-9", size="18px").classes("shrink-0 mt-0.5")
+                    if can_approve or can_post:
+                        ui.label(
+                            "内控提示（制单 ≠ 审核）：您是本凭证制单人，不可审核或过账本人凭证；"
+                            "请由其他财务主管审核，或由老板在「系统设置 → 账套与企业」开启小微单人自审模式。"
+                        ).classes("text-xs text-amber-10 flex-1")
+                    else:
+                        ui.label(
+                            "内控提示（制单 ≠ 审核）：本凭证由您制单并提交，请等待财务主管完成审核与过账。"
+                        ).classes("text-xs text-amber-10 flex-1")
+
+        # ── 操作按钮（按 RBAC 权限矩阵与状态显示，全状态支持 A4 规范套打）──
         with ui.card_section().classes("py-1.5 px-3"):
             with ui.row().classes("justify-end gap-2 flex-wrap vc-detail-actions"):
                 ui.button("A4 套打", icon="print", color="blue", on_click=lambda: _print_detail_voucher_a4(voucher_no)).props("dense outline no-caps")
                 if status in ("draft", "rejected"):
-                    if role in ("admin", "accountant"):
+                    if can_edit_this:
                         ui.button("编辑", icon="edit", on_click=lambda: (_close_host(), _show_edit_dialog(detail))).props("flat dense no-caps")
+                    if can_submit:
                         ui.button("提交审核", color="blue", on_click=lambda: do_submit_review(voucher_no, on_done=_close_host)).props("dense text-sm no-caps")
-                        ui.button("直接过账", color="green", on_click=lambda: do_direct_post_voucher(voucher_no, on_done=_close_host)).props("dense text-sm no-caps")
-                        if status == "draft":
-                            ui.button("删除", icon="delete", color="red", on_click=lambda: do_delete_voucher(voucher_no, on_done=_close_host)).props("flat dense no-caps")
+                    if can_direct_post:
+                        dp_btn = ui.button("直接过账", color="green", on_click=lambda: do_direct_post_voucher(voucher_no, on_done=_close_host)).props("dense text-sm no-caps")
+                        if sod_blocked:
+                            dp_btn.disable()
+                            dp_btn.tooltip("制单人不可直接过账本人凭证")
+                    if status == "draft" and can_delete_this:
+                        ui.button("删除", icon="delete", color="red", on_click=lambda: do_delete_voucher(voucher_no, on_done=_close_host)).props("flat dense no-caps")
                 elif status == "pending_review":
-                    if role in ("admin", "reviewer"):
-                        ui.button("审核通过", icon="check", color="green", on_click=lambda: do_approve_voucher(voucher_no, on_done=_close_host)).props("flat dense no-caps")
-                        ui.button("驳回", icon="close", color="red", on_click=lambda: show_reject_dialog(voucher_no, on_done=_close_host)).props("flat dense no-caps")
+                    if can_approve or can_reject:
+                        if can_approve:
+                            ap_btn = ui.button("审核通过", icon="check", color="green", on_click=lambda: do_approve_voucher(voucher_no, on_done=_close_host)).props("flat dense no-caps")
+                            if sod_blocked:
+                                ap_btn.disable()
+                                ap_btn.tooltip("制单人不可审核本人凭证")
+                        if can_reject:
+                            rj_btn = ui.button("驳回", icon="close", color="red", on_click=lambda: show_reject_dialog(voucher_no, on_done=_close_host)).props("flat dense no-caps")
+                            if sod_blocked:
+                                rj_btn.disable()
+                                rj_btn.tooltip("制单人不可驳回本人凭证")
                     else:
-                        ui.label("等待审核中...").classes("text-sm").style("color:var(--c-text-muted)")
+                        ui.label("等待财务主管审核中...").classes("text-sm").style("color:var(--c-text-muted)")
                 elif status == "approved":
-                    if role in ("admin", "poster", "accountant"):
-                        ui.button("过账", icon="check_circle", color="green", on_click=lambda: do_post_voucher(voucher_no, on_done=_close_host)).props("dense text-sm no-caps")
+                    if can_post:
+                        ps_btn = ui.button("过账", icon="check_circle", color="green", on_click=lambda: do_post_voucher(voucher_no, on_done=_close_host)).props("dense text-sm no-caps")
+                        if sod_blocked:
+                            ps_btn.disable()
+                            ps_btn.tooltip("制单人不可过账本人凭证")
                     else:
-                        ui.label("已审核，等待过账...").classes("text-sm").style("color:var(--c-text-muted)")
+                        ui.label("已审核，等待财务主管过账...").classes("text-sm").style("color:var(--c-text-muted)")
                 elif status == "posted":
-                    if role in ("admin", "poster"):
+                    if can_reverse:
                         ui.button("冲销", icon="undo", color="orange", on_click=lambda: show_reverse_dialog(voucher_no, on_done=_close_host)).props("flat dense no-caps")
                 elif status == "reversed":
                     ui.label("已冲销").classes("text-sm").style("color:var(--c-danger)")

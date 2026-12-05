@@ -17,6 +17,10 @@ _COLUMN_MIGRATIONS = {
         ("display_name", "TEXT"),
         ("phone", "TEXT"),
         ("token_version", "INTEGER DEFAULT 1"),
+        ("account_mode", "TEXT DEFAULT 'single'"),
+    ],
+    "vouchers": [
+        ("created_by", "INTEGER"),
     ],
     "documents": [
         ("counterparty_id", "INTEGER"),
@@ -57,6 +61,8 @@ _INDEX_MIGRATIONS = [
     ("portal_tickets", "idx_portal_ticket_ledger_cp_id", ("ledger_id", "counterparty_id", "id"), "CREATE INDEX IF NOT EXISTS idx_portal_ticket_ledger_cp_id ON portal_tickets(ledger_id, counterparty_id, id DESC)"),
     ("portal_registration_requests", "idx_portal_reg_ledger_id", ("ledger_id", "id"), "CREATE INDEX IF NOT EXISTS idx_portal_reg_ledger_id ON portal_registration_requests(ledger_id, id DESC)"),
     ("counterparties", "idx_cp_ledger_active_code_id", ("ledger_id", "is_active", "code", "id"), "CREATE INDEX IF NOT EXISTS idx_cp_ledger_active_code_id ON counterparties(ledger_id, is_active, code, id)"),
+    ("user_ledgers", "idx_user_ledgers_user", ("user_id",), "CREATE INDEX IF NOT EXISTS idx_user_ledgers_user ON user_ledgers(user_id)"),
+    ("user_ledgers", "idx_user_ledgers_ledger", ("ledger_id",), "CREATE INDEX IF NOT EXISTS idx_user_ledgers_ledger ON user_ledgers(ledger_id)"),
 ]
 
 
@@ -112,6 +118,33 @@ async def _ensure_schema_async(db_path: Optional[str] = None) -> dict:
                     logger.info("Creating perf index %s on %s", idx_name, tbl_name)
                     await conn.execute(text(ddl))
                     added_indexes.append(idx_name)
+
+            # 幂等回填存量 users.ledger_id 至多账套关联表 user_ledgers（兼容老库缺列、SQLite 与 PostgreSQL）
+            can_backfill = True
+            if dialect_name == "sqlite":
+                u_cols = cols_cache.get("users")
+                if u_cols is None and "users" in existing_tables:
+                    u_res = await conn.execute(text("PRAGMA table_info(users)"))
+                    u_cols = {row[1] for row in u_res.fetchall()}
+                can_backfill = (
+                    {"users", "ledgers", "user_ledgers"}.issubset(existing_tables)
+                    and bool(u_cols)
+                    and {"id", "ledger_id", "role"}.issubset(u_cols)
+                )
+            if can_backfill:
+                await conn.execute(
+                    text(
+                        "INSERT INTO user_ledgers (user_id, ledger_id, role_in_ledger, is_default) "
+                        "SELECT u.id, u.ledger_id, u.role, 1 "
+                        "FROM users u "
+                        "INNER JOIN ledgers l ON l.id = u.ledger_id "
+                        "WHERE u.ledger_id IS NOT NULL "
+                        "  AND NOT EXISTS ("
+                        "      SELECT 1 FROM user_ledgers ul "
+                        "      WHERE ul.user_id = u.id AND ul.ledger_id = u.ledger_id"
+                        "  )"
+                    )
+                )
     finally:
         if temp_engine is not None:
             await temp_engine.dispose()

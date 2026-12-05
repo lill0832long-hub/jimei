@@ -11,10 +11,17 @@ from app.models.counterparty import Counterparty
 from app.models.ledger import Ledger
 from app.models.registration import PortalInvite, PortalRegistrationRequest
 from app.models.user import User
+from app.models.user_ledger import UserLedger
 from app.services._cache import invalidate_all_cache, invalidate_ledger_cache
 from app.services._utils import run_async
 from app.services.account_service import AccountService
-from app.services.auth_service import AuthService, ROLE_CLIENT_PORTAL, ROLE_TENANT_ADMIN
+from app.services.auth_service import (
+    AuthService,
+    ROLE_ADMIN,
+    ROLE_CLIENT_PORTAL,
+    ROLE_TENANT_ADMIN,
+    SELF_REGISTER_ROLES,
+)
 from app.services.counterparty_service import CounterpartyService
 from app.services.ledger_service import LedgerService
 from app.services.sms_service import (
@@ -72,24 +79,70 @@ class RegistrationService:
 
     @staticmethod
     def register_saas_enterprise(
-        company_name: str,
-        username: str,
-        password: str,
-        phone: str,
-        sms_code: str,
+        company_name: str = "",
+        username: str = "",
+        password: str = "",
+        phone: str = "",
+        sms_code: str = "",
         accounting_standard: str = "small_business",
         display_name: str = "",
+        account_mode: str = "single",
+        account_role: str = ROLE_TENANT_ADMIN,
+        ledgers: Optional[list[dict]] = None,
     ) -> dict:
-        """核验短信验证码后完成 SaaS 企业自助注册（自动建独立账套与企业管理员）。"""
-        comp = str(company_name or "").strip()
-        if len(comp) < 2:
-            raise ValueError("请填写完整的企业名称（至少 2 个字符）")
+        """核验短信验证码后完成 SaaS 企业自助注册（支持单一/多账套原子建账与白名单角色选择，严禁自注册提权 admin）。"""
+        mode = str(account_mode or "single").strip().lower()
+        if mode not in ("single", "multi"):
+            raise ValueError("账套模式仅支持 single（单一账套）或 multi（多账套）")
+
+        clean_role = str(account_role or ROLE_TENANT_ADMIN).strip().lower()
+        if clean_role in (ROLE_ADMIN, ROLE_CLIENT_PORTAL):
+            raise PermissionError(f"安全拦截：企业公开注册禁止选择 '{clean_role}' 身份")
+        if clean_role not in SELF_REGISTER_ROLES:
+            raise ValueError("注册身份仅支持老板（boss）、全能企业主（tenant_admin）、财务主管（finance_manager）或会计·出纳一体（accountant_cashier）")
+
+        def _norm_std(raw_std: str) -> str:
+            """将前端与接口传入的会计准则名称规范化为模板标准编码。"""
+            s = str(raw_std or accounting_standard or "small_business").strip().lower()
+            if s == "enterprise":
+                return "enterprise"
+            return "small_business"
+
+        # 组装待创建的账套规格列表（100% 兼容旧版仅传 company_name 的单账套调用）
+        ledger_specs: list[dict] = []
+        if ledgers:
+            if not isinstance(ledgers, list):
+                raise ValueError("账套列表格式无效")
+            if mode == "single" and len(ledgers) > 1:
+                raise ValueError("单一账套模式仅支持创建 1 套账套，如需创建多套请切换为「多账套」模式")
+            if len(ledgers) > 10:
+                raise ValueError("单次注册最多支持同时创建 10 套企业账套")
+            for idx, item in enumerate(ledgers, 1):
+                if not isinstance(item, dict):
+                    raise ValueError(f"第 {idx} 套账套配置格式无效")
+                c_name = str(item.get("company_name") or item.get("ledger_name") or "").strip()
+                l_name = str(item.get("ledger_name") or c_name).strip()
+                if len(c_name) < 2 or len(l_name) < 2:
+                    raise ValueError(f"第 {idx} 套账套的企业名称与账套名称至少需 2 个字符")
+                ledger_specs.append({
+                    "company_name": c_name,
+                    "ledger_name": l_name,
+                    "standard": _norm_std(item.get("accounting_standard")),
+                })
+        else:
+            comp = str(company_name or "").strip()
+            if len(comp) < 2:
+                raise ValueError("请填写完整的企业名称（至少 2 个字符）")
+            ledger_specs.append({
+                "company_name": comp,
+                "ledger_name": comp,
+                "standard": _norm_std(accounting_standard),
+            })
+
         uname = _validate_username(username)
         validate_password_strength(password)
         clean_phone = validate_phone(phone)
-        std = str(accounting_standard or "small_business").strip().lower()
-        if std not in ("small_business", "enterprise"):
-            std = "small_business"
+        primary_comp = ledger_specs[0]["company_name"]
 
         # 1) 预检账号可用性与短信验证码（非消费校验，避免校验失败或并发冲突提前耗尽验证码；错误仍持久化尝试次数）
         run_async(_ensure_username_available(uname))
@@ -97,64 +150,108 @@ class RegistrationService:
         pwd_hash = AuthService.hash_password(password)
         today = date.today()
 
-        # 2) 单写事务原子完成：消费短信验证码 + 再次校验账号唯一 + 创建隔离账套 + 创建企业管理员
+        # 2) 单写事务原子完成：消费短信验证码 + 校验账号唯一 + 原子创建 1-10 套账套 + 创建用户 + 绑定全部 user_ledgers
         async def _commit_saas():
-            """在单一写事务内原子完成短信核销、独立账套创建与企业管理员开户。"""
+            """在单一写事务内原子完成短信核销、单/多账套创建、开户及多账套授权绑定。"""
             async with get_write_db() as session:
                 await _ensure_username_available_in_session(session, uname)
                 await consume_sms_code_in_session(session, clean_phone, "saas_register", sms_code)
-                ledger = Ledger(
-                    name=f"{comp}",
-                    company=comp,
-                    currency="CNY",
-                    fiscal_year_start=f"{today.year}-01-01",
-                    fiscal_year_end=f"{today.year}-12-31",
-                )
-                session.add(ledger)
-                await session.flush()
+
+                created_ledgers = []
+                for spec in ledger_specs:
+                    ledger = Ledger(
+                        name=spec["ledger_name"],
+                        company=spec["company_name"],
+                        currency="CNY",
+                        fiscal_year_start=f"{today.year}-01-01",
+                        fiscal_year_end=f"{today.year}-12-31",
+                    )
+                    session.add(ledger)
+                    await session.flush()
+                    created_ledgers.append({
+                        "id": int(ledger.id),
+                        "name": ledger.name,
+                        "company": ledger.company,
+                        "standard": spec["standard"],
+                    })
+
+                primary_lid = created_ledgers[0]["id"]
                 user = User(
                     username=uname,
                     password_hash=pwd_hash,
-                    role=ROLE_TENANT_ADMIN,
-                    ledger_id=ledger.id,
-                    display_name=(display_name or comp).strip(),
+                    role=clean_role,
+                    ledger_id=primary_lid,
+                    account_mode=mode,
+                    display_name=(display_name or primary_comp).strip(),
                     phone=clean_phone,
                     is_active=1,
                     token_version=1,
                 )
                 session.add(user)
                 await session.flush()
+
+                for idx, lg in enumerate(created_ledgers):
+                    session.add(
+                        UserLedger(
+                            user_id=user.id,
+                            ledger_id=lg["id"],
+                            role_in_ledger=clean_role,
+                            is_default=1 if idx == 0 else 0,
+                        )
+                    )
+                await session.flush()
                 await session.refresh(user)
-                return ledger.id, {
+                auth_lids = [lg["id"] for lg in created_ledgers]
+                return created_ledgers, {
                     "id": user.id,
                     "username": user.username,
                     "role": user.role,
+                    "role_label": AuthService.get_role_label(user.role),
                     "ledger_id": user.ledger_id,
+                    "account_mode": mode,
+                    "authorized_ledger_ids": auth_lids,
                     "counterparty_id": None,
                     "display_name": user.display_name or user.username,
                     "phone": user.phone or clean_phone,
                     "token_version": int(getattr(user, "token_version", None) or 1),
                 }
 
-        ledger_id, user_dict = run_async(_commit_saas())
+        created_ledgers, user_dict = run_async(_commit_saas())
         invalidate_all_cache()
 
-        # 3) 初始化本账套标准科目与凭证模板（幂等，不影响已提交事务）
+        # 3) 为全部新账套初始化标准科目与凭证模板（幂等，不影响已提交事务）
+        for lg in created_ledgers:
+            lid = lg["id"]
+            try:
+                existing_accs = AccountService.get_all(lid) or []
+                if len(existing_accs) < 10:
+                    AccountService.import_from_template(lid, lg["standard"])
+            except Exception:
+                pass
+            try:
+                from database.connection import init_system_templates
+                init_system_templates(lid)
+            except Exception:
+                pass
+
         try:
-            existing_accs = AccountService.get_all(ledger_id) or []
-            if len(existing_accs) < 10:
-                AccountService.import_from_template(ledger_id, std)
-        except Exception:
-            pass
-        try:
-            from database.connection import init_system_templates
-            init_system_templates(ledger_id)
+            AuthService.log_audit(
+                created_ledgers[0]["id"],
+                action="saas_register",
+                module="auth",
+                detail=f"企业自助注册 {uname}（模式：{mode}，身份：{AuthService.get_role_label(clean_role)}，账套数：{len(created_ledgers)}）",
+                user_id=user_dict["id"],
+                operator_name=uname,
+                target_table="users",
+                target_id=user_dict["id"],
+            )
         except Exception:
             pass
 
         return {
             "user": user_dict,
-            "ledger": {"id": ledger_id, "name": comp, "company": comp, "standard": std},
+            "ledger": created_ledgers[0],
+            "ledgers": created_ledgers,
         }
 
     # ── 2. 客户门户限时邀请码管理与注册 ──

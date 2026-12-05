@@ -13,39 +13,201 @@ def get_ledgers():
     return LedgerService.get_all()
 
 
+# ── 全站 36 页面 + 合并别名权限映射（单值表示必须具备，元组表示满足任一权限即放行） ──
 _PAGE_PERMISSIONS = {
+    # 工作台与 AI
+    "dashboard": "view_reports",
+    "ai_assistant": "ai_chat",
+    # 凭证业务
+    "journal": "view_reports",
+    "journal_list": "view_reports",
+    "voucher_detail": "view_reports",
+    "journal_form": "create_voucher",
+    "voucher_template": "manage_voucher_template",
+    "scheduled_vouchers": "manage_voucher_template",
+    "invoices": ("manage_invoice", "manage_tax", "manage_own_ledgers"),
+    "tax": ("manage_tax", "manage_own_ledgers"),
+    "payroll": ("manage_payroll", "manage_own_ledgers"),
+    # 账簿核算
+    "general_ledger": "view_reports",
+    "account_ledger": "view_reports",
+    "accounts": "view_reports",
+    "auxiliary": "view_reports",
+    # 报表与经营分析
+    "reports_center": "view_reports",
+    "balance_sheet": "view_reports",
+    "income_statement": "view_reports",
+    "cash_flow": "view_reports",
+    "cash_flow_statement": "view_reports",
+    "trial_balance": "view_reports",
+    "charts": "view_reports",
+    "compare": "view_reports",
+    "budget": "view_reports",
+    # 财务管理
+    "cashier": ("manage_bank_account", "manage_cash_flow", "manage_own_ledgers"),
+    "bank_reconciliation": ("manage_bank_account", "manage_own_ledgers"),
+    "counterparties": ("manage_counterparty", "manage_arap", "manage_own_ledgers"),
+    "ar_ap": ("manage_counterparty", "manage_arap", "manage_own_ledgers"),
+    "aging": ("manage_counterparty", "manage_arap", "manage_own_ledgers"),
+    "statement": ("manage_counterparty", "manage_arap", "manage_own_ledgers"),
+    "portal_collab": "review_portal",
+    "fixed_assets": ("manage_fixed_asset", "manage_own_ledgers"),
+    "multi_currency": ("manage_multi_currency", "manage_own_ledgers"),
+    "close_period": "close_period",
+    # 数据中心与系统设置
+    "import_export": ("import_data", "export_data"),
+    "import": "import_data",
+    "export": "export_data",
     "settings": "manage_settings",
     "audit_log": "view_audit_log",
     "setup_wizard": "manage_ledger",
+    "about": "view_reports",
+}
+
+# ── 合并工作台子页签细粒度权限映射 ──
+_SUBTAB_PERMISSIONS = {
+    # 凭证中心
+    ("journal", "list"): "view_reports",
+    ("journal", "entry"): "create_voucher",
+    ("journal", "templates"): "manage_voucher_template",
+    # 发票与税务
+    ("invoices", "invoices"): ("manage_invoice", "manage_own_ledgers"),
+    ("invoices", "tax"): ("manage_tax", "manage_own_ledgers"),
+    # 账簿查询
+    ("general_ledger", "general"): "view_reports",
+    ("general_ledger", "detail"): "view_reports",
+    ("general_ledger", "balance"): "view_reports",
+    # 经营分析
+    ("charts", "charts"): "view_reports",
+    ("charts", "compare"): "view_reports",
+    # 出纳与对账
+    ("cashier", "reconcile"): ("manage_bank_account", "manage_own_ledgers"),
+    ("cashier", "report"): ("manage_cash_flow", "manage_own_ledgers"),
+    # 客户与往来
+    ("counterparties", "master"): ("manage_counterparty", "manage_arap", "manage_own_ledgers"),
+    ("counterparties", "bills"): ("manage_counterparty", "manage_arap", "manage_own_ledgers"),
+    ("counterparties", "aging"): ("manage_counterparty", "manage_arap", "manage_own_ledgers"),
+    ("counterparties", "statement"): ("manage_counterparty", "manage_arap", "manage_own_ledgers"),
+    ("counterparties", "portal"): "review_portal",
+    # 报表中心
+    ("reports_center", "balance_sheet"): "view_reports",
+    ("reports_center", "income_statement"): "view_reports",
+    ("reports_center", "cash_flow"): "view_reports",
+    ("reports_center", "trial_balance"): "view_reports",
+    # 数据中心
+    ("import_export", "import"): "import_data",
+    ("import_export", "export"): "export_data",
+    # 系统设置
+    ("settings", "ledger"): "manage_own_ledgers",
+    ("settings", "account"): "manage_accounts",
+    ("settings", "system"): "manage_users",
+    ("settings", "ai_rules"): "manage_ai_rules",
+    ("settings", "audit"): "view_audit_log",
+    ("settings", "about"): "view_reports",
+}
+
+# ── 合并工作台子页签优先序（用于为不同角色自动落位首个有权子页签，如老板进数据中心直落「数据导出」） ──
+_HUB_SUBTAB_ORDER = {
+    "journal": ("list", "entry", "templates"),
+    "invoices": ("invoices", "tax"),
+    "general_ledger": ("general", "detail", "balance"),
+    "charts": ("charts", "compare"),
+    "cashier": ("reconcile", "report"),
+    "import_export": ("import", "export"),
+    "reports_center": ("balance_sheet", "income_statement", "cash_flow", "trial_balance"),
+    "settings": ("ledger", "account", "system", "ai_rules", "audit", "about"),
+    "counterparties": ("master", "bills", "aging", "statement", "portal"),
 }
 
 
-def can_access_page(user, page: str, subtab: str = None) -> bool:
-    """统一页面访问权限判定（首屏与站内导航共用）。"""
-    if not user or not isinstance(user, dict):
-        return False
-    if page == "about" or (page == "settings" and subtab == "about"):
-        return True
-    req_perm = _PAGE_PERMISSIONS.get(page)
-    if not req_perm:
+def _has_perm_rule(user, rule, ledger_id=None) -> bool:
+    """按单权限字符串或任意满足元组规则校验用户在目标账套下是否具备访问权限。"""
+    if not rule:
         return True
     from app.services.auth_service import AuthService
-    return AuthService.check_permission(user, req_perm)
+    if isinstance(rule, (tuple, list, set)):
+        return any(AuthService.check_permission(user, perm, ledger_id=ledger_id) for perm in rule)
+    return AuthService.check_permission(user, rule, ledger_id=ledger_id)
+
+
+def can_access_page(user, page: str, subtab: str = None, ledger_id=None) -> bool:
+    """统一页面与合并子页签访问权限判定（覆盖全站 36 页，按当前活动账套生效角色精准鉴权）。"""
+    if not user or not isinstance(user, dict):
+        return False
+    if str(user.get("role") or "").strip() == "client_portal":
+        return False
+    clean_page = str(page or "").strip()
+    clean_sub = str(subtab).strip() if subtab not in (None, "") else None
+    if not clean_page:
+        return False
+    if clean_page == "about" or (clean_page == "settings" and clean_sub == "about"):
+        return True
+
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    alias = _MERGED_PAGE_ALIASES.get(clean_page)
+    if alias:
+        canonical_page, alias_sub = alias
+        effective_sub = clean_sub or alias_sub
+        alias_rule = _PAGE_PERMISSIONS.get(clean_page)
+        if alias_rule and not _has_perm_rule(user, alias_rule, ledger_id=eff_lid):
+            return False
+        sub_rule = _SUBTAB_PERMISSIONS.get((canonical_page, effective_sub))
+        if sub_rule is not None:
+            return _has_perm_rule(user, sub_rule, ledger_id=eff_lid)
+        return _has_perm_rule(user, _PAGE_PERMISSIONS.get(canonical_page), ledger_id=eff_lid)
+
+    if clean_sub is not None:
+        sub_rule = _SUBTAB_PERMISSIONS.get((clean_page, clean_sub))
+        if sub_rule is not None:
+            if not _has_perm_rule(user, sub_rule, ledger_id=eff_lid):
+                return False
+            if clean_page == "settings":
+                return True
+
+    req_perm = _PAGE_PERMISSIONS.get(clean_page)
+    if req_perm is None:
+        return _has_perm_rule(user, "view_reports", ledger_id=eff_lid)
+    return _has_perm_rule(user, req_perm, ledger_id=eff_lid)
+
+
+def get_default_subtab_for_user(user, page: str, ledger_id=None):
+    """为指定合并工作台计算当前用户有权访问的默认首子页签（无权子页自动跳过）。"""
+    candidates = _HUB_SUBTAB_ORDER.get(page)
+    if not candidates:
+        return _HUB_DEFAULT_SUBTABS.get(page)
+    if not user or not isinstance(user, dict):
+        return candidates[0]
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    for st in candidates:
+        if can_access_page(user, page, subtab=st, ledger_id=eff_lid):
+            return st
+    return candidates[0]
 
 
 def resolve_active_ledger_id():
-    """按当前登录用户角色安全解析活动账套 ID（非管理员未绑定账套严格返回 None，禁止越权回落首账套）。"""
+    """按当前登录用户多账套授权边界安全解析活动账套 ID（非管理员严格限定于已授权账套集合）。"""
     user = state.current_user if isinstance(state.current_user, dict) else None
     if not user:
         state.selected_ledger_id = None
         return None
     if user.get("role") != "admin":
-        ulid = user.get("ledger_id")
-        if ulid is None:
+        from app.services.auth_service import AuthService
+        auth_ids = AuthService.get_authorized_ledger_ids(user)
+        if not auth_ids:
             state.selected_ledger_id = None
             return None
-        state.selected_ledger_id = int(ulid)
-        return int(ulid)
+        cur_lid = state.selected_ledger_id
+        if cur_lid not in (None, "") and int(cur_lid) in auth_ids:
+            chosen = int(cur_lid)
+        else:
+            primary_lid = user.get("ledger_id")
+            chosen = (
+                int(primary_lid)
+                if (primary_lid not in (None, "") and int(primary_lid) in auth_ids)
+                else int(auth_ids[0])
+            )
+        state.selected_ledger_id = chosen
+        return chosen
     if not state.selected_ledger_id:
         ledgers = LedgerService.get_all()
         if ledgers:
@@ -59,32 +221,34 @@ def ensure_user_ledger_id():
 
 
 def render_guarded_page():
-    """统一受控页面分发器（首屏 render_page 与站内 navigate/switch_tab/refresh_main 共用同一权限与账套守卫）。"""
+    """统一受控页面分发器（首屏 render_page 与站内 navigate/switch_tab/refresh_main 共用同一权限与多账套守卫）。"""
     user = state.current_user if isinstance(state.current_user, dict) else None
     page = state.current_page
     hub_tabs = getattr(state, "_hub_tabs", None) or {}
     subtab = hub_tabs.get(page)
-    if not can_access_page(user, page, subtab=subtab):
+    lid = resolve_active_ledger_id()
+
+    if not can_access_page(user, page, subtab=subtab, ledger_id=lid):
         with ui.card().classes("w-full"):
             with ui.card_section().classes("py-6 px-4"):
-                ui.label("⛔ 无权访问该功能页面").classes("text-base font-bold text-negative")
-                ui.label("当前账号角色缺少访问权限，请联系系统管理员。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("block", size="22px").classes("text-negative")
+                    ui.label("无权访问该功能页面").classes("text-base font-bold text-negative")
+                ui.label("当前账号在所选账套下的角色缺少访问权限，如需开通请联系企业负责人或系统管理员。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+                if page != "dashboard" and can_access_page(user, "dashboard", ledger_id=lid):
+                    ui.button("返回仪表盘", icon="dashboard", color="primary", on_click=lambda: navigate("dashboard")).props("dense outline no-caps").classes("mt-3")
         return
-    if user and user.get("role") != "admin":
-        if user.get("ledger_id") is not None:
-            state.selected_ledger_id = int(user["ledger_id"])
-        else:
-            state.selected_ledger_id = None
-            if not (page == "about" or (page == "settings" and subtab == "about")):
-                with ui.card().classes("w-full"):
-                    with ui.card_section().classes("py-6 px-4"):
-                        ui.label("⚠️ 当前账号未绑定账套").classes("text-base font-bold text-warning")
-                        ui.label("该账号尚未分配所属企业账套，无法访问账务数据，请联系系统管理员完成账套绑定。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
-                return
-    elif user and user.get("role") == "admin" and not state.selected_ledger_id:
-        ledgers = LedgerService.get_all()
-        if ledgers:
-            state.selected_ledger_id = ledgers[0]["id"]
+
+    if user and user.get("role") != "admin" and lid is None:
+        if not (page == "about" or (page == "settings" and subtab == "about")):
+            with ui.card().classes("w-full"):
+                with ui.card_section().classes("py-6 px-4"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.icon("warning_amber", size="22px").classes("text-warning")
+                        ui.label("当前账号未绑定账套").classes("text-base font-bold text-warning")
+                    ui.label("该账号尚未分配所属企业账套，无法访问账务数据，请联系企业负责人或系统管理员完成账套授权。").classes("text-sm mt-1").style("color:var(--c-text-muted)")
+            return
+
     from app.config import get_page_render
     render_fn = get_page_render(page)
     if render_fn:
@@ -145,6 +309,12 @@ def show_toast(message, msg_type="info", duration=4000, icon=None, close_button=
     if close_button:
         kwargs["close_button"] = close_button if isinstance(close_button, str) else "close"
     text = f"{display_icon} {message}"
+    try:
+        from nicegui import core as _ng_core
+        if getattr(_ng_core, "loop", None) is None:
+            return
+    except Exception:
+        return
     try:
         ui.notify(text, **kwargs)
     except RuntimeError:
@@ -240,7 +410,13 @@ _MERGED_PAGE_ALIASES = {
 
 
 def _run_js_safe(js_code: str) -> None:
-    """安全向当前活跃客户端下发前端脚本，兼容触发源槽位刚被清理的场景。"""
+    """安全向当前活跃客户端下发前端脚本，兼容无事件循环测试环境与触发源槽位刚被清理的场景。"""
+    try:
+        from nicegui import core as _ng_core
+        if getattr(_ng_core, "loop", None) is None:
+            return
+    except Exception:
+        return
     try:
         ui.run_javascript(js_code)
     except RuntimeError:
@@ -401,7 +577,11 @@ def navigate(page, subtab=None, push_history: bool = True, *, _keep_voucher: boo
     if getattr(state, "_hub_tabs", None) is None:
         state._hub_tabs = {}
 
-    default_sub = _HUB_DEFAULT_SUBTABS.get(page)
+    default_sub = (
+        get_default_subtab_for_user(state.current_user, page, ledger_id=state.selected_ledger_id)
+        if page in _HUB_DEFAULT_SUBTABS
+        else None
+    )
     has_incoming_drill = bool(_keep_drill) or bool(
         page == "general_ledger"
         and (state.drill_down_account_code or getattr(state, "_drill_account_code", None))
@@ -536,6 +716,72 @@ def render_kpi_cards(kpis):
                             ui.label(sub).classes("kpi-mini-sub")
 
 
+# ── 全局快捷搜索直达功能索引（严格受 can_access_page 角色与子页权限过滤） ──
+_QUICK_SEARCH_TARGETS = (
+    ("dashboard", None, "仪表盘 · 经营总览", "工作台", "仪表盘 首页 经营 驾驶舱 dashboard", "dashboard"),
+    ("ai_assistant", None, "AI 财务副驾驶", "工作台", "ai 助手 体检 参谋 识票 问答", "smart_toy"),
+    ("journal", "list", "凭证列表（查阅与套打）", "凭证业务", "凭证 列表 查询 套打 审核 journal", "receipt_long"),
+    ("journal", "entry", "凭证录入（新建凭证）", "凭证业务", "录凭证 录入 新增 制单 记账 journal entry", "post_add"),
+    ("journal", "templates", "凭证模板与定时凭证", "凭证业务", "模板 定时 自动 凭证 template", "schedule_send"),
+    ("invoices", "invoices", "发票台账", "发票与税务", "发票 数电票 红章 核验 invoice", "receipt"),
+    ("invoices", "tax", "增值税管理", "发票与税务", "税务 增值税 报税 tax", "percent"),
+    ("payroll", None, "工资管理", "凭证业务", "工资 薪酬 社保 个税 payroll", "payments"),
+    ("general_ledger", "general", "总分类账", "账簿核算", "总账 总分类账 账簿 ledger", "account_balance"),
+    ("general_ledger", "detail", "科目明细账", "账簿核算", "明细账 科目 流水 detail", "table_chart"),
+    ("general_ledger", "balance", "科目余额表", "账簿核算", "科目余额 余额表 balance", "summarize"),
+    ("auxiliary", None, "辅助核算", "账簿核算", "辅助 核算 项目 部门 auxiliary", "hub"),
+    ("reports_center", "balance_sheet", "资产负债表", "报表分析", "资产负债 报表 balance sheet", "assessment"),
+    ("reports_center", "income_statement", "利润表", "报表分析", "利润 损益 收入 费用 报表 income", "assessment"),
+    ("reports_center", "cash_flow", "现金流量表", "报表分析", "现金流 现金流量 报表 cash flow", "assessment"),
+    ("reports_center", "trial_balance", "试算平衡表", "报表分析", "试算 平衡 报表 trial", "assessment"),
+    ("charts", "charts", "经营分析图表", "报表分析", "图表 经营 分析 趋势 charts", "bar_chart"),
+    ("charts", "compare", "多期间对比", "报表分析", "期间 对比 同比 环比 compare", "compare_arrows"),
+    ("budget", None, "预算管理", "报表分析", "预算 计划 控制 budget", "savings"),
+    ("cashier", "reconcile", "银行对账", "财务管理", "银行 流水 对账 出纳 调节 reconcile", "sync_alt"),
+    ("cashier", "report", "资金报表", "财务管理", "资金 现金 日记账 报表 cashier", "account_balance_wallet"),
+    ("counterparties", "master", "客户与往来主档", "财务管理", "客户 供应商 往来 主档 counterparty", "business"),
+    ("counterparties", "bills", "应收应付单据", "财务管理", "应收 应付 核销 收款 付款 ar ap", "request_quote"),
+    ("counterparties", "aging", "账龄分析与催收", "财务管理", "账龄 逾期 催收 授信 aging", "hourglass_top"),
+    ("counterparties", "statement", "往来对账单", "财务管理", "对账单 签认 statement", "fact_check"),
+    ("counterparties", "portal", "客户自助协同审批", "财务管理", "门户 客户 协同 审单 注册 审批 portal", "support_agent"),
+    ("fixed_assets", None, "固定资产管理", "财务管理", "固定资产 折旧 资产 fixed asset", "precision_manufacturing"),
+    ("multi_currency", None, "多币种与汇率", "财务管理", "多币种 外币 汇率 currency", "currency_exchange"),
+    ("close_period", None, "期末结转与结账", "财务管理", "结账 反结账 期末 结转 损益 close", "sync_alt"),
+    ("import_export", "import", "批量导入", "数据中心", "导入 批量 excel csv import", "upload_file"),
+    ("import_export", "export", "数据导出", "数据中心", "导出 下载 excel pdf export", "download"),
+    ("settings", "ledger", "账套与企业管理", "系统设置", "账套 企业 期初 自审 设置 ledger", "account_balance"),
+    ("settings", "account", "会计科目管理", "系统设置", "科目 设置 编码 account", "account_tree"),
+    ("settings", "system", "成员与权限管理", "系统设置", "成员 用户 权限 角色 账号 密码 users", "group"),
+    ("settings", "ai_rules", "AI 规则与知识库", "系统设置", "ai 规则 知识库 配置 rules", "tune"),
+    ("settings", "audit", "审计日志", "系统设置", "审计 日志 操作 记录 追溯 audit", "history"),
+    ("settings", "about", "关于系统", "帮助与关于", "关于 版本 许可 about", "info"),
+)
+
+
+def get_permitted_search_targets(user, keyword: str = "", ledger_id=None) -> list[dict]:
+    """返回当前用户在活动账套下有权访问的快捷功能直达入口（按关键词筛选，严格隐藏无权入口）。"""
+    if not user or not isinstance(user, dict):
+        return []
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    kw_low = str(keyword or "").strip().lower()
+    matched = []
+    for pg, st, label, group_lbl, kws, ic in _QUICK_SEARCH_TARGETS:
+        if not can_access_page(user, pg, subtab=st, ledger_id=eff_lid):
+            continue
+        if kw_low:
+            haystack = f"{label} {group_lbl} {kws} {pg} {st or ''}".lower()
+            if kw_low not in haystack:
+                continue
+        matched.append({
+            "page": pg,
+            "subtab": st,
+            "label": label,
+            "category": group_lbl,
+            "icon": ic,
+        })
+    return matched
+
+
 def _close_prev_search_dialog():
     """关闭并清理上一次残留的搜索弹窗，避免重复搜索堆积孤立 DOM 节点。"""
     prev_dlg = getattr(state, "_search_dialog", None)
@@ -549,15 +795,20 @@ def _close_prev_search_dialog():
 
 
 def do_inline_search(search_input):
-    """执行顶部快捷搜索框检索并在弹窗中展示匹配的凭证与科目结果。"""
+    """执行顶部快捷搜索框检索并在弹窗中展示按角色过滤的功能直达、凭证与科目结果。"""
     kw = search_input.value
     if not kw or not kw.strip():
         return
     kw = kw.strip()
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    lid = resolve_active_ledger_id()
+    can_vouchers = can_access_page(user, "journal", subtab="list", ledger_id=lid) if user else True
+    can_accounts = can_access_page(user, "general_ledger", subtab="detail", ledger_id=lid) if user else True
+    quick_targets = get_permitted_search_targets(user, kw, ledger_id=lid)[:8] if user else []
 
     try:
-        vouchers = search_vouchers(kw)
-        accounts = search_accounts_by_kw(kw)
+        vouchers = search_vouchers(kw) if can_vouchers else []
+        accounts = search_accounts_by_kw(kw) if can_accounts else []
     except Exception as e:
         show_toast(friendly_error(e, "快捷搜索", logger_obj=_logger), "error")
         return
@@ -568,8 +819,32 @@ def do_inline_search(search_input):
         ui.label("搜索结果: %s" % kw).classes("text-lg font-bold mb-3")
 
         with ui.column().classes("w-full").style("max-height: 500px; overflow-y: auto;"):
+            if quick_targets:
+                ui.label("功能直达 (%d)" % len(quick_targets)).classes("text-xs font-bold mb-1").style("color: var(--c-text-muted)")
+                for tgt in quick_targets:
+                    t_pg = tgt["page"]
+                    t_st = tgt["subtab"]
+
+                    def make_quick_click(pg=t_pg, st=t_st):
+                        """构造功能直达搜索行的点击跳转回调。"""
+                        def handler(_e=None):
+                            """关闭搜索弹窗、清空搜索框并跳转至对应有权功能页面。"""
+                            try:
+                                search_input.set_value("")
+                            except Exception:
+                                pass
+                            _close_prev_search_dialog()
+                            _schedule_safe_nav(lambda _p=pg, _s=st: navigate(_p, subtab=_s))
+                        return handler
+
+                    with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
+                            .on("click", make_quick_click()):
+                        ui.icon(tgt["icon"], size="18px").style("color: var(--c-primary)")
+                        ui.label(tgt["label"]).classes("text-sm font-medium flex-1 min-w-0").style("color: var(--c-text-primary)")
+                        ui.badge(tgt["category"], color="secondary").props("outline")
+
             if vouchers:
-                ui.label("凭证 (%d)" % len(vouchers)).classes("text-xs font-bold text-grey-5 mb-1")
+                ui.label("凭证 (%d)" % len(vouchers)).classes("text-xs font-bold text-grey-5 mb-1 mt-2")
                 for v in vouchers[:10]:
                     vno = str(v.get("voucher_no") or "")
                     vdate = str(v.get("date") or "")
@@ -622,7 +897,7 @@ def do_inline_search(search_input):
                         ui.label(code).classes("text-sm font-mono").style("color: var(--c-success); min-width: 80px;")
                         ui.label(name).classes("text-sm").style("color: var(--c-text-primary)")
 
-            if not vouchers and not accounts:
+            if not quick_targets and not vouchers and not accounts:
                 ui.label("未找到匹配「%s」的结果" % kw).classes("text-sm text-grey-5 p-4 text-center")
 
         with ui.row().classes("w-full justify-end mt-2"):
@@ -632,38 +907,86 @@ def do_inline_search(search_input):
 
 
 def open_global_search():
-    """打开移动端/平板与桌面通用的全局搜索弹窗（支持回车与按钮检索凭证和科目）。"""
+    """打开移动端/平板与桌面通用的全局搜索弹窗（按当前角色动态过滤功能直达、凭证与科目检索）。"""
     _close_prev_search_dialog()
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    lid = resolve_active_ledger_id()
     with ui.dialog() as dialog, ui.card().style("width: 650px; max-width: 95vw;"):
         state._search_dialog = dialog
         ui.label("全局搜索").classes("text-lg font-bold mb-3")
 
-        search_input = ui.input(placeholder="输入凭证号、摘要、科目名称...") \
+        search_input = ui.input(placeholder="输入功能名称、凭证号、摘要、科目...") \
             .props("autofocus outlined dense clearable").classes("w-full")
         with search_input.add_slot("prepend"):
             ui.icon("search").style("color: var(--c-text-muted)")
 
         results_container = ui.column().classes("w-full mt-3").style("max-height: 400px; overflow-y: auto;")
 
+        def _render_default_shortcuts():
+            """在搜索词为空时展示当前角色有权访问的常用快捷功能入口。"""
+            results_container.clear()
+            shortcuts = get_permitted_search_targets(user, "", ledger_id=lid)[:8] if user else []
+            if not shortcuts:
+                return
+            with results_container:
+                ui.label("快捷功能直达").classes("text-xs font-bold mb-1").style("color: var(--c-text-muted)")
+                with ui.row().classes("w-full flex-wrap gap-2"):
+                    for tgt in shortcuts:
+                        t_pg = tgt["page"]
+                        t_st = tgt["subtab"]
+
+                        def _go_quick(_e=None, pg=t_pg, st=t_st):
+                            """关闭全局搜索弹窗并跳转至所选快捷功能入口。"""
+                            _close_prev_search_dialog()
+                            _schedule_safe_nav(lambda _p=pg, _s=st: navigate(_p, subtab=_s))
+
+                        ui.button(tgt["label"], icon=tgt["icon"], on_click=_go_quick) \
+                            .props("outline dense no-caps size=sm color=secondary")
+
         def do_search(_e=None):
-            """根据输入关键词实时检索凭证与科目并刷新结果列表。"""
+            """根据输入关键词实时检索按角色过滤的功能直达、凭证与科目并刷新结果列表。"""
             results_container.clear()
             kw = search_input.value
             if not kw or not kw.strip():
+                _render_default_shortcuts()
                 return
             kw = kw.strip()
+            cur_lid = resolve_active_ledger_id()
+            can_vouchers = can_access_page(user, "journal", subtab="list", ledger_id=cur_lid) if user else True
+            can_accounts = can_access_page(user, "general_ledger", subtab="detail", ledger_id=cur_lid) if user else True
+            quick_targets = get_permitted_search_targets(user, kw, ledger_id=cur_lid)[:8] if user else []
 
             try:
-                vouchers = search_vouchers(kw)
-                accounts = search_accounts_by_kw(kw)
+                vouchers = search_vouchers(kw) if can_vouchers else []
+                accounts = search_accounts_by_kw(kw) if can_accounts else []
             except Exception as e:
                 show_toast(friendly_error(e, "全局搜索", logger_obj=_logger), "error")
                 return
 
             with results_container:
+                if quick_targets:
+                    ui.label("功能直达 (%d)" % len(quick_targets)).classes("text-xs font-bold mb-1").style("color: var(--c-text-muted)")
+                    for tgt in quick_targets:
+                        t_pg = tgt["page"]
+                        t_st = tgt["subtab"]
+
+                        def make_quick_click(pg=t_pg, st=t_st):
+                            """构造全局搜索功能直达行的点击跳转回调。"""
+                            def handler(_e=None):
+                                """关闭全局搜索弹窗并跳转至目标功能页面。"""
+                                _close_prev_search_dialog()
+                                _schedule_safe_nav(lambda _p=pg, _s=st: navigate(_p, subtab=_s))
+                            return handler
+
+                        with ui.row().classes("items-center flex-wrap gap-2 p-2 rounded cursor-pointer search-result-card w-full") \
+                                .on("click", make_quick_click()):
+                            ui.icon(tgt["icon"], size="18px").style("color: var(--c-primary)")
+                            ui.label(tgt["label"]).classes("text-sm font-medium flex-1 min-w-0").style("color: var(--c-text-primary)")
+                            ui.badge(tgt["category"], color="secondary").props("outline")
+
                 # 检索凭证
                 if vouchers:
-                    ui.label("凭证 (%d)" % len(vouchers)).classes("text-xs font-bold text-grey-5 mb-1")
+                    ui.label("凭证 (%d)" % len(vouchers)).classes("text-xs font-bold text-grey-5 mb-1 mt-2")
                     for v in vouchers[:10]:
                         vno = str(v.get("voucher_no") or "")
                         vdate = str(v.get("date") or "")
@@ -709,9 +1032,10 @@ def open_global_search():
                             ui.label(code).classes("text-sm font-mono").style("color: var(--c-success); min-width: 80px;")
                             ui.label(name).classes("text-sm").style("color: var(--c-text-primary)")
 
-                if not vouchers and not accounts:
+                if not quick_targets and not vouchers and not accounts:
                     ui.label("未找到匹配结果").classes("text-sm p-4 text-center").style("color: var(--c-text-muted)")
 
+        _render_default_shortcuts()
         search_input.on("keydown.enter", do_search)
         with ui.row().classes("w-full justify-end gap-2 mt-2"):
             ui.button("关闭", on_click=dialog.close).props("flat no-caps")
@@ -892,12 +1216,31 @@ def close_tab(idx):
 
 
 _ROLE_LABELS = {
-    "admin": "平台管理员",
-    "tenant_admin": "企业管理员",
-    "accountant": "会计",
-    "reviewer": "复核员",
-    "poster": "记账员",
+    "admin": "超级管理员",
+    "boss": "老板",
+    "tenant_admin": "全能企业主",
+    "finance_manager": "财务主管",
+    "accountant_cashier": "会计·出纳",
+    "accountant": "会计·出纳",
+    "reviewer": "审核员",
+    "poster": "过账员",
+    "viewer": "只读顾问",
+    "client_portal": "客户门户",
 }
+
+_ROLE_BADGE_VARIANTS = {
+    "admin": "admin",
+    "boss": "boss",
+    "tenant_admin": "owner",
+    "finance_manager": "manager",
+    "accountant_cashier": "accountant",
+    "accountant": "accountant",
+    "reviewer": "viewer",
+    "poster": "viewer",
+    "viewer": "viewer",
+}
+
+_ALL_ROLE_BADGE_CLASSES = tuple(f"header-role-badge--{v}" for v in sorted(set(_ROLE_BADGE_VARIANTS.values())))
 
 _PERIOD_MIN_YEAR = 2020
 _PERIOD_MAX_YEAR = 2030
@@ -934,11 +1277,107 @@ def _get_shell_sync():
             "year_selects": [],
             "month_selects": [],
             "notif_badges": [],
+            "role_badges": [],
+            "mode_badges": [],
+            "ledger_count_badges": [],
         }
         state._shell_sync = sync
     else:
-        sync.setdefault("notif_badges", [])
+        for k in ("notif_badges", "role_badges", "mode_badges", "ledger_count_badges"):
+            sync.setdefault(k, [])
     return sync
+
+
+def _get_user_role_display(user, ledger_id=None, ledgers_count=None) -> tuple[str, str, str, str]:
+    """解析用户在当前活动账套下的生效角色编码、标准中文角色名、单/多账套标签与徽章样式变体。"""
+    if not user or not isinstance(user, dict):
+        return "", "操作员", "单账套", "header-role-badge--viewer"
+    from app.services.auth_service import ACCOUNT_MODE_LABELS, AuthService
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    eff_role = AuthService.get_effective_role(user, ledger_id=eff_lid) or str(user.get("role") or "viewer")
+    role_label = AuthService.get_role_label(eff_role) or _ROLE_LABELS.get(eff_role, "操作员")
+    raw_mode = str(user.get("account_mode") or "single").strip().lower()
+    auth_ids = user.get("authorized_ledger_ids") or []
+    is_multi = (
+        eff_role == "admin"
+        or raw_mode == "multi"
+        or (ledgers_count is not None and int(ledgers_count) > 1)
+        or len(auth_ids) > 1
+    )
+    mode_label = ACCOUNT_MODE_LABELS.get("multi" if is_multi else "single", "多账套" if is_multi else "单账套")
+    variant = _ROLE_BADGE_VARIANTS.get(eff_role, "viewer")
+    return eff_role, role_label, mode_label, f"header-role-badge--{variant}"
+
+
+def refresh_role_badges(ledgers_count=None) -> None:
+    """实时同步顶栏、用户菜单与移动抽屉内的中文角色徽章及单/多账套标签（切账套后立即生效）。"""
+    sync = _get_shell_sync()
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    if not user:
+        return
+    if ledgers_count is None:
+        cached = sync.get("ledgers_cache")
+        if cached and isinstance(cached[1], list):
+            ledgers_count = len(cached[1])
+    _eff_role, role_label, mode_label, variant_cls = _get_user_role_display(
+        user, ledger_id=state.selected_ledger_id, ledgers_count=ledgers_count
+    )
+    alive_roles = []
+    for el in sync.get("role_badges", []):
+        try:
+            _ = el.client
+            el.set_text(role_label)
+            remove_cls = " ".join(c for c in _ALL_ROLE_BADGE_CLASSES if c != variant_cls)
+            el.classes(add=variant_cls, remove=remove_cls)
+            alive_roles.append(el)
+        except Exception:
+            continue
+    sync["role_badges"][:] = alive_roles
+
+    alive_modes = []
+    for el in sync.get("mode_badges", []):
+        try:
+            _ = el.client
+            el.set_text(mode_label)
+            if mode_label == "多账套":
+                el.classes(add="header-mode-tag--multi", remove="header-mode-tag--single")
+            else:
+                el.classes(add="header-mode-tag--single", remove="header-mode-tag--multi")
+            alive_modes.append(el)
+        except Exception:
+            continue
+    sync["mode_badges"][:] = alive_modes
+
+    if ledgers_count is not None:
+        cnt_val = int(ledgers_count)
+        alive_cnts = []
+        for el in sync.get("ledger_count_badges", []):
+            try:
+                _ = el.client
+                el.set_text(f"{cnt_val}套")
+                el.set_visibility(cnt_val > 1)
+                alive_cnts.append(el)
+            except Exception:
+                continue
+        sync["ledger_count_badges"][:] = alive_cnts
+
+    menu_items = sync.get("user_menu_items")
+    if isinstance(menu_items, dict):
+        lid_cur = state.selected_ledger_id
+        vis_map = {
+            "settings": can_access_page(user, "settings", ledger_id=lid_cur),
+            "audit_log": can_access_page(user, "audit_log", ledger_id=lid_cur),
+            "notif": _user_has_any_notif_access(user, ledger_id=lid_cur),
+        }
+        dead_m = []
+        for mkey, mel in menu_items.items():
+            try:
+                _ = mel.client
+                mel.set_visibility(bool(vis_map.get(mkey, True)))
+            except Exception:
+                dead_m.append(mkey)
+        for mkey in dead_m:
+            menu_items.pop(mkey, None)
 
 
 def _get_shell_global_cache_version():
@@ -957,16 +1396,18 @@ def _get_shell_global_cache_version():
 
 
 def _resolve_authorized_ledgers(use_session_cache: bool = False):
-    """按当前登录用户权限解析可见账套列表（联动全局缓存写代数防旧账套滞留，未绑定非管理员严格返回空列表）。"""
+    """按当前登录用户多账套授权边界解析可见账套列表（所有非管理员统一走 AuthService.get_authorized_ledgers）。"""
     _u_cur = state.current_user if isinstance(state.current_user, dict) else None
     if not _u_cur:
         state.selected_ledger_id = None
         return []
     global_ver = _get_shell_global_cache_version()
+    auth_sig = tuple(_u_cur.get("authorized_ledger_ids") or ())
     cache_sig = (
         _u_cur.get("id"),
         _u_cur.get("role"),
         _u_cur.get("ledger_id"),
+        auth_sig,
         global_ver,
     )
     sync = _get_shell_sync()
@@ -974,17 +1415,16 @@ def _resolve_authorized_ledgers(use_session_cache: bool = False):
         cached = sync.get("ledgers_cache")
         if cached is not None and cached[0] == cache_sig:
             return cached[1]
-    if _u_cur.get("role") == "admin":
-        result = get_ledgers() or []
-    elif _u_cur.get("ledger_id") is not None:
-        _bound_lid = int(_u_cur["ledger_id"])
-        _own_ledger = LedgerService.get_by_id(_bound_lid)
-        state.selected_ledger_id = _bound_lid
-        result = [_own_ledger] if _own_ledger else []
-    else:
-        # 未绑定账套的非管理员：默认拒绝，严禁读取或渲染任何其他账套名称
+    from app.services.auth_service import AuthService
+    result = AuthService.get_authorized_ledgers(_u_cur) or []
+    valid_ids = [int(l["id"]) for l in result if l.get("id") is not None]
+    if not valid_ids:
         state.selected_ledger_id = None
-        result = []
+    elif state.selected_ledger_id in (None, "") or int(state.selected_ledger_id) not in valid_ids:
+        default_l = next((l for l in result if l.get("is_default")), None)
+        state.selected_ledger_id = int(default_l["id"]) if default_l else valid_ids[0]
+    else:
+        state.selected_ledger_id = int(state.selected_ledger_id)
     sync["ledgers_cache"] = (cache_sig, result)
     return result
 
@@ -1028,8 +1468,62 @@ def sync_shell_selectors():
         state._syncing_shell = False
 
 
+# ── 待办计数项与对应权限页签映射（用于按角色精准裁剪待办角标与弹窗卡片） ──
+_NOTIF_COUNT_SPECS = (
+    ("pending_docs_count", "待审票据", "orange", "counterparties", "portal"),
+    ("open_tickets_count", "待回工单", "blue", "counterparties", "portal"),
+    ("pending_registrations_count", "待审注册", "teal", "counterparties", "portal"),
+    ("disputed_statements_count", "对账异议", "negative", "counterparties", "portal"),
+    ("overdue_bills_count", "逾期应收", "negative", "counterparties", "aging"),
+    ("over_credit_count", "超授信", "purple", "counterparties", "aging"),
+)
+
+
+def filter_notifications_for_user(user, notif_data: dict, ledger_id=None) -> dict:
+    """按当前用户在活动账套下的页面与子页签权限过滤待办条目与汇总角标，隐藏无权直达入口。"""
+    raw = notif_data if isinstance(notif_data, dict) else {}
+    raw_counts = raw.get("counts") or {}
+    raw_items = raw.get("items") or []
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    if not user or not isinstance(user, dict):
+        return {"counts": {}, "items": [], "total_badge": 0, "visible_specs": []}
+
+    filtered_counts = {}
+    visible_specs = []
+    total_badge = 0
+    for ckey, clabel, ccolor, cpage, csub in _NOTIF_COUNT_SPECS:
+        if can_access_page(user, cpage, subtab=csub, ledger_id=eff_lid):
+            val = max(0, int(raw_counts.get(ckey) or 0))
+            filtered_counts[ckey] = val
+            visible_specs.append((ckey, clabel, ccolor, cpage, csub))
+            total_badge += val
+
+    filtered_items = [
+        it for it in raw_items
+        if isinstance(it, dict)
+        and can_access_page(user, it.get("page"), subtab=it.get("subtab"), ledger_id=eff_lid)
+    ]
+    return {
+        "counts": filtered_counts,
+        "items": filtered_items,
+        "total_badge": total_badge,
+        "visible_specs": visible_specs,
+    }
+
+
+def _user_has_any_notif_access(user, ledger_id=None) -> bool:
+    """判断当前用户是否至少具备一项待办中心目标页面的访问权限。"""
+    if not user or not isinstance(user, dict):
+        return False
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    return any(
+        can_access_page(user, pg, subtab=st, ledger_id=eff_lid)
+        for _k, _l, _c, pg, st in _NOTIF_COUNT_SPECS
+    )
+
+
 def refresh_notif_badge(count=None) -> int:
-    """实时重算并更新桌面顶栏待办红点角标（切账套、开待办中心与建账套后同步调用）。"""
+    """实时重算并更新桌面顶栏待办红点角标（按当前角色与活动账套权限过滤无权条目）。"""
     sync = _get_shell_sync()
     badges = sync.get("notif_badges", [])
     cnt = count
@@ -1037,9 +1531,12 @@ def refresh_notif_badge(count=None) -> int:
         cnt = 0
         try:
             lid = state.selected_ledger_id
-            if lid and state.current_user:
+            user = state.current_user if isinstance(state.current_user, dict) else None
+            if lid and user and _user_has_any_notif_access(user, ledger_id=lid):
                 from app.services import PortalService as _PortalSvc
-                cnt = int((_PortalSvc.get_accountant_notifications(int(lid)) or {}).get("total_badge") or 0)
+                raw = _PortalSvc.get_accountant_notifications(int(lid)) or {}
+                filtered = filter_notifications_for_user(user, raw, ledger_id=lid)
+                cnt = int(filtered.get("total_badge") or 0)
         except Exception:
             cnt = 0
     cnt = max(0, int(cnt or 0))
@@ -1058,13 +1555,25 @@ def refresh_notif_badge(count=None) -> int:
 
 
 def refresh_ledger_selector(select_ledger_id=None):
-    """重新加载授权账套列表并同步刷新顶栏与手机上下文条的账套下拉选项及待办角标。"""
+    """重新加载授权账套列表并同步刷新顶栏与手机上下文条的账套下拉选项、角色徽章及待办角标。"""
     sync = _get_shell_sync()
     sync.pop("ledgers_cache", None)
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    if user and user.get("id"):
+        try:
+            from app.services.auth_service import AuthService
+            fresh = AuthService.get_by_id(int(user["id"]))
+            if fresh:
+                user["account_mode"] = fresh.get("account_mode", user.get("account_mode", "single"))
+                user["authorized_ledger_ids"] = list(fresh.get("authorized_ledger_ids") or [])
+                if fresh.get("ledger_id") is not None:
+                    user["ledger_id"] = fresh["ledger_id"]
+        except Exception:
+            pass
     ledgers = _resolve_authorized_ledgers(use_session_cache=False)
     ledger_options = {l["id"]: l["name"] for l in ledgers}
-    if select_ledger_id is not None and select_ledger_id in ledger_options:
-        state.selected_ledger_id = select_ledger_id
+    if select_ledger_id is not None and int(select_ledger_id) in ledger_options:
+        state.selected_ledger_id = int(select_ledger_id)
     elif state.selected_ledger_id not in ledger_options and ledgers:
         state.selected_ledger_id = ledgers[0]["id"]
     state._syncing_shell = True
@@ -1088,34 +1597,86 @@ def refresh_ledger_selector(select_ledger_id=None):
         _sync_select_list(sync.get("month_selects", []), m)
     finally:
         state._syncing_shell = False
+    refresh_role_badges(ledgers_count=len(ledgers))
     refresh_notif_badge()
 
 
+def _prune_unauthorized_tabs(user, ledger_id) -> bool:
+    """切账套导致有效角色变化时，清理已打开标签中无权访问的页面并返回标签集合是否变更。"""
+    tabs = list(state.tabs or [])
+    if not tabs:
+        return False
+    hub_tabs = getattr(state, "_hub_tabs", None) or {}
+    kept = []
+    for t in tabs:
+        key = t.get("key")
+        st = hub_tabs.get(key)
+        if can_access_page(user, key, subtab=st, ledger_id=ledger_id):
+            kept.append(t)
+        elif key in _HUB_DEFAULT_SUBTABS and can_access_page(user, key, subtab=None, ledger_id=ledger_id):
+            # 主工作台仍可访问但原子页签无权（如老板从录入页切入）：自动重置为默认有权子页
+            if isinstance(hub_tabs, dict):
+                hub_tabs[key] = get_default_subtab_for_user(user, key, ledger_id=ledger_id)
+            kept.append(t)
+    if not kept:
+        kept = [{"key": "dashboard", "label": state.get_tab_label("dashboard")}]
+    changed = [t["key"] for t in kept] != [t["key"] for t in tabs]
+    if changed:
+        cur_key = state.current_page
+        state.tabs = kept
+        new_idx = next((i for i, t in enumerate(kept) if t["key"] == cur_key), 0)
+        state.active_tab_idx = new_idx
+    return changed
+
+
 def _apply_ledger_change(new_ledger_id):
-    """统一处理账套切换：校验权限、清空跨账套脏态与弹窗、重算期间与待办红点并刷新当前页。"""
-    if getattr(state, "_syncing_shell", False):
+    """统一处理多账套切换：强校验授权边界、清理跨账套脏态、同步角色徽章/侧栏/底栏与当前页权限守卫。"""
+    if getattr(state, "_syncing_shell", False) or new_ledger_id in (None, ""):
         return
     _cur = state.current_user if isinstance(state.current_user, dict) else None
-    if not _cur or (_cur.get("role") != "admin" and str(new_ledger_id) != str(_cur.get("ledger_id"))):
+    from app.services.auth_service import AuthService
+    if not _cur or not AuthService.can_access_ledger(_cur, new_ledger_id):
         return
-    if new_ledger_id == state.selected_ledger_id:
+    target_lid = int(new_ledger_id)
+    prev_lid = state.selected_ledger_id
+    if prev_lid is not None and int(prev_lid) == target_lid:
         return
+    prev_role = AuthService.get_effective_role(_cur, ledger_id=prev_lid)
     _close_shell_dialogs()
     sync = _get_shell_sync()
     state._syncing_shell = True
     try:
         state.clear_ledger_scoped()
-        state.selected_ledger_id = new_ledger_id
-        _auto_set_period(new_ledger_id)
+        state.selected_ledger_id = target_lid
+        _auto_set_period(target_lid)
         _sync_select_list(sync["ledger_selects"], state.selected_ledger_id)
         _sync_select_list(sync["year_selects"], state.selected_year)
         _sync_select_list(sync["month_selects"], state.selected_month)
     finally:
         state._syncing_shell = False
+
+    new_role = AuthService.get_effective_role(_cur, ledger_id=target_lid)
+    refresh_role_badges()
     refresh_notif_badge()
-    if state.current_page == "voucher_detail":
+
+    tabs_pruned = False
+    if new_role != prev_role:
+        if state._sidebar_container is not None:
+            render_sidebar()
+        _refresh_mobile_bottom_nav()
+        tabs_pruned = _prune_unauthorized_tabs(_cur, target_lid)
+        _run_js_safe("window.sidebarCtrl&&window.sidebarCtrl.init(true)")
+
+    cur_sub = (getattr(state, "_hub_tabs", None) or {}).get(state.current_page)
+    if not can_access_page(_cur, state.current_page, subtab=cur_sub, ledger_id=target_lid):
+        show_toast("已切换账套，当前角色无权访问原页面，已返回仪表盘", "info")
+        navigate("dashboard", push_history=True)
+    elif state.current_page == "voucher_detail":
         navigate("journal", subtab="list", push_history=True)
     else:
+        if tabs_pruned:
+            _rebuild_tab_bar()
+        _sync_nav_element_classes(state.current_page)
         refresh_main()
 
 
@@ -1188,9 +1749,10 @@ def _apply_month_change(new_month):
 
 
 def _open_notification_center():
-    """打开实时财务与客户待办提醒中心弹窗（桌面顶栏与手机端抽屉共用）。"""
+    """打开实时财务与客户待办提醒中心弹窗（按当前角色与活动账套权限过滤无权条目与快捷入口）。"""
     from app.services import PortalService as _PortalSvc
-    _cur_lid = state.selected_ledger_id
+    _cur_lid = resolve_active_ledger_id()
+    user = state.current_user if isinstance(state.current_user, dict) else None
     if not _cur_lid:
         show_toast("请先选择账套", "warning")
         return
@@ -1202,13 +1764,18 @@ def _open_notification_center():
         except Exception:
             pass
     try:
-        data = _PortalSvc.get_accountant_notifications(int(_cur_lid))
+        raw_data = _PortalSvc.get_accountant_notifications(int(_cur_lid)) or {}
     except Exception as e:
         show_toast(friendly_error(e, "加载待办提醒", logger_obj=_logger), "error")
         return
-    refresh_notif_badge(data.get("total_badge", 0))
-    counts = data.get("counts") or {}
-    items = data.get("items") or []
+    filtered = filter_notifications_for_user(user, raw_data, ledger_id=_cur_lid)
+    total_badge = filtered["total_badge"]
+    refresh_notif_badge(total_badge)
+    counts = filtered["counts"]
+    items = filtered["items"]
+    visible_specs = filtered["visible_specs"]
+    can_aging = can_access_page(user, "counterparties", subtab="aging", ledger_id=_cur_lid)
+    can_portal = can_access_page(user, "counterparties", subtab="portal", ledger_id=_cur_lid)
 
     dlg = ui.dialog()
     state._notif_dialog = dlg
@@ -1228,21 +1795,23 @@ def _open_notification_center():
             with ui.row().classes("items-center gap-2"):
                 ui.icon("notifications_active", color="primary", size="22px")
                 ui.label("实时财务与客户待办中心").classes("text-base font-bold")
-            ui.badge(f"{data.get('total_badge', 0)} 项待办", color="primary" if data.get("total_badge") else "positive")
+            ui.badge(f"{total_badge} 项待办", color="primary" if total_badge else "positive")
         with ui.card_section().classes("pt-0 gap-2"):
-            with ui.row().classes("w-full gap-2 flex-wrap text-xs"):
-                ui.badge(f"待审票据 {counts.get('pending_docs_count', 0)}", color="orange").props("outline")
-                ui.badge(f"待回工单 {counts.get('open_tickets_count', 0)}", color="blue").props("outline")
-                ui.badge(f"待审注册 {counts.get('pending_registrations_count', 0)}", color="teal").props("outline")
-                ui.badge(f"对账异议 {counts.get('disputed_statements_count', 0)}", color="negative").props("outline")
-                ui.badge(f"逾期应收 {counts.get('overdue_bills_count', 0)}", color="negative").props("outline")
-                ui.badge(f"超授信 {counts.get('over_credit_count', 0)}", color="purple").props("outline")
-            ui.separator()
+            if visible_specs:
+                with ui.row().classes("w-full gap-2 flex-wrap text-xs"):
+                    for ckey, clabel, ccolor, _pg, _st in visible_specs:
+                        ui.badge(f"{clabel} {counts.get(ckey, 0)}", color=ccolor).props("outline")
+                ui.separator()
             if not items:
                 with ui.column().classes("w-full items-center py-6 gap-1"):
                     ui.icon("verified", color="positive", size="32px")
                     ui.label("全部待办已清空").classes("text-sm font-semibold")
-                    ui.label("当前账套无待审客户票据、未回工单、对账异议或逾期催收预警。").classes("text-xs text-grey-6")
+                    empty_desc = (
+                        "当前角色聚焦只读报表与账簿分析，无须处理待办审批事项。"
+                        if not visible_specs
+                        else "当前账套在您权限范围内无待处理提醒或预警。"
+                    )
+                    ui.label(empty_desc).classes("text-xs text-grey-6")
             else:
                 for it in items:
                     sev_col = {"negative": "negative", "warning": "orange", "info": "blue"}.get(it.get("severity"), "primary")
@@ -1259,18 +1828,20 @@ def _open_notification_center():
                         ui.badge("去处理 →", color=sev_col).props("outline")
         with ui.card_section().classes("row justify-between items-center flex-wrap gap-2 pt-0"):
             with ui.row().classes("gap-1"):
-                def _go_aging():
-                    """快捷跳转至客户与往来的账龄分析及催收子标签页。"""
-                    _close_dlg()
-                    _schedule_safe_nav(lambda: navigate("counterparties", subtab="aging"))
+                if can_aging:
+                    def _go_aging():
+                        """快捷跳转至客户与往来的账龄分析及催收子标签页。"""
+                        _close_dlg()
+                        _schedule_safe_nav(lambda: navigate("counterparties", subtab="aging"))
 
-                def _go_portal_tab():
-                    """快捷跳转至客户与往来的客户自助协同子标签页。"""
-                    _close_dlg()
-                    _schedule_safe_nav(lambda: navigate("counterparties", subtab="portal"))
+                    ui.button("账龄与催收", on_click=_go_aging).props("flat dense no-caps size=sm color=primary")
+                if can_portal:
+                    def _go_portal_tab():
+                        """快捷跳转至客户与往来的客户自助协同子标签页。"""
+                        _close_dlg()
+                        _schedule_safe_nav(lambda: navigate("counterparties", subtab="portal"))
 
-                ui.button("账龄与催收", on_click=_go_aging).props("flat dense no-caps size=sm color=primary")
-                ui.button("客户自助协同", on_click=_go_portal_tab).props("flat dense no-caps size=sm color=primary")
+                    ui.button("客户自助协同", on_click=_go_portal_tab).props("flat dense no-caps size=sm color=primary")
             ui.button("关闭", on_click=_close_dlg).props("flat dense no-caps")
     dlg.open()
 
@@ -1324,10 +1895,12 @@ def _auto_set_period(ledger_id):
 
 
 def render_header():
-    """顶部导航栏（适配桌面/平板/手机：汉堡抽屉入口 + 磨砂 Logo + 账套期间胶囊 + 全局搜索/待办/用户菜单）"""
+    """顶部导航栏（适配桌面/平板/手机：汉堡抽屉 + 授权多账套切换器 + 中文角色徽章与单/多账套标签 + 过滤待办与搜索）"""
     sync = _get_shell_sync()
     ledgers = _resolve_authorized_ledgers()
     ledger_options = {l["id"]: l["name"] for l in ledgers}
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    lid = state.selected_ledger_id or (ledgers[0]["id"] if ledgers else None)
     with ui.header().props("elevated").classes("header-bar"):
         with ui.element("div").classes("header-grid"):
             with ui.row(wrap=False).classes("header-left items-center"):
@@ -1344,14 +1917,17 @@ def render_header():
                     pass
                 if ledger_options:
                     with ui.row(wrap=False).classes("header-pill-group header-ledger-pill items-center"):
-                        with ui.element("span").classes("header-live-dot").tooltip("账套在线"):
+                        with ui.element("span").classes("header-live-dot").tooltip("已授权账套在线"):
                             pass
                         header_ledger_sel = ui.select(
                             options=ledger_options,
-                            value=state.selected_ledger_id or (ledgers[0]["id"] if ledgers else None),
+                            value=lid,
                             on_change=lambda e: _apply_ledger_change(e.value),
                         ).props("dense borderless").classes("header-select")
                         sync["ledger_selects"].append(header_ledger_sel)
+                        lcnt_badge = ui.label(f"{len(ledgers)}套").classes("header-ledger-count")
+                        lcnt_badge.set_visibility(len(ledgers) > 1)
+                        sync["ledger_count_badges"].append(lcnt_badge)
 
             with ui.row(wrap=False).classes("header-center header-pill-group header-period-pill items-center"):
                 ui.button(icon="chevron_left", color=None, on_click=lambda: _apply_period_shift(-1)) \
@@ -1376,7 +1952,7 @@ def render_header():
             with ui.row(wrap=False).classes("header-right items-center"):
                 # 宽屏内联搜索框 + Ctrl K 提示
                 with ui.row(wrap=False).classes("header-search-box items-center"):
-                    search_inline = ui.input(placeholder="搜索凭证、科目...") \
+                    search_inline = ui.input(placeholder="搜索功能、凭证、科目...") \
                         .props("dense borderless clearable").classes("header-search-input")
                     search_inline.on("keydown.enter", lambda: do_inline_search(search_inline))
                     ui.label("Ctrl K").classes("header-kbd-hint")
@@ -1385,13 +1961,13 @@ def render_header():
                 # 手机端与窄平板一键全局搜索按钮（≥44px 触控热区，完整替代内联搜索框）
                 ui.button(icon="search", color=None, on_click=open_global_search) \
                     .props('flat dense round aria-label="全局搜索"').classes("header-mobile-search-btn").tooltip("全局搜索")
-                if state.current_user:
+                if user:
                     _notif_cnt = 0
                     try:
-                        from app.services import PortalService as _PortalSvc
-                        _lid_notif = state.selected_ledger_id or (ledgers[0]["id"] if ledgers else None)
-                        if _lid_notif:
-                            _notif_cnt = int((_PortalSvc.get_accountant_notifications(int(_lid_notif)) or {}).get("total_badge") or 0)
+                        if lid and _user_has_any_notif_access(user, ledger_id=lid):
+                            from app.services import PortalService as _PortalSvc
+                            raw_n = _PortalSvc.get_accountant_notifications(int(lid)) or {}
+                            _notif_cnt = int(filter_notifications_for_user(user, raw_n, ledger_id=lid).get("total_badge") or 0)
                     except Exception:
                         _notif_cnt = 0
 
@@ -1403,23 +1979,41 @@ def render_header():
                         notif_badge.set_visibility(_notif_cnt > 0)
                         sync["notif_badges"].append(notif_badge)
 
-                    _username = state.current_user.get("username", "") if state.current_user else ""
+                    _username = user.get("username", "") or "操作员"
                     first_letter = _username[0].upper() if _username else "U"
-                    _r_code = (state.current_user or {}).get("role")
-                    role_text = _ROLE_LABELS.get(_r_code, "操作员")
+                    _eff_r, role_text, mode_text, role_cls = _get_user_role_display(
+                        user, ledger_id=lid, ledgers_count=len(ledgers)
+                    )
+                    mode_cls = "header-mode-tag--multi" if mode_text == "多账套" else "header-mode-tag--single"
                     with ui.row(wrap=False).classes("header-user-box items-center"):
                         with ui.element("div").classes("header-avatar").props('aria-label="当前账号菜单"'):
                             ui.label(first_letter)
                         with ui.column().classes("header-user-meta gap-0 leading-tight"):
                             ui.label(_username).classes("header-username")
-                            ui.label(role_text).classes("header-role")
+                            with ui.row(wrap=False).classes("header-role-row items-center gap-1"):
+                                h_role_el = ui.label(role_text).classes(f"header-role-badge {role_cls}")
+                                h_mode_el = ui.label(mode_text).classes(f"header-mode-tag {mode_cls}")
+                                sync["role_badges"].append(h_role_el)
+                                sync["mode_badges"].append(h_mode_el)
                         with ui.menu().classes("header-user-menu"):
-                            with ui.column().classes("header-user-menu-head gap-0"):
-                                ui.label(_username or "操作员").classes("header-user-menu-name")
-                                ui.label(role_text).classes("header-user-menu-role")
-                            if can_access_page(state.current_user, "settings"):
-                                ui.menu_item("系统设置", on_click=lambda: navigate("settings"))
-                            ui.menu_item("待办提醒", on_click=_open_notification_center)
+                            with ui.column().classes("header-user-menu-head gap-1"):
+                                ui.label(_username).classes("header-user-menu-name")
+                                with ui.row(wrap=False).classes("header-role-row items-center gap-1"):
+                                    m_role_el = ui.label(role_text).classes(f"header-role-badge {role_cls}")
+                                    m_mode_el = ui.label(mode_text).classes(f"header-mode-tag {mode_cls}")
+                                    sync["role_badges"].append(m_role_el)
+                                    sync["mode_badges"].append(m_mode_el)
+                            menu_set_item = ui.menu_item("系统设置", on_click=lambda: navigate("settings"))
+                            menu_set_item.set_visibility(can_access_page(user, "settings", ledger_id=lid))
+                            menu_aud_item = ui.menu_item("审计日志", on_click=lambda: navigate("settings", subtab="audit"))
+                            menu_aud_item.set_visibility(can_access_page(user, "audit_log", ledger_id=lid))
+                            menu_notif_item = ui.menu_item("待办提醒", on_click=_open_notification_center)
+                            menu_notif_item.set_visibility(_user_has_any_notif_access(user, ledger_id=lid))
+                            sync["user_menu_items"] = {
+                                "settings": menu_set_item,
+                                "audit_log": menu_aud_item,
+                                "notif": menu_notif_item,
+                            }
                             ui.separator()
                             ui.menu_item("退出登录", on_click=_do_shell_logout)
                     ui.button(icon="logout", color=None, on_click=_do_shell_logout) \
@@ -1427,7 +2021,7 @@ def render_header():
 
 
 def render_mobile_context_bar():
-    """渲染手机端（≤767px）账套与会计期间快捷切换上下文条，复用顶栏已解析账套并双向实时同步。"""
+    """渲染手机端（≤767px）授权账套与会计期间快捷切换上下文条，复用顶栏已解析账套并双向实时同步。"""
     sync = _get_shell_sync()
     ledgers = _resolve_authorized_ledgers(use_session_cache=True)
     ledger_options = {l["id"]: l["name"] for l in ledgers}
@@ -1442,6 +2036,9 @@ def render_mobile_context_bar():
                     on_change=lambda e: _apply_ledger_change(e.value),
                 ).props("dense borderless").classes("header-select mobile-ledger-select")
                 sync["ledger_selects"].append(mobile_ledger_sel)
+                m_cnt_badge = ui.label(f"{len(ledgers)}套").classes("header-ledger-count")
+                m_cnt_badge.set_visibility(len(ledgers) > 1)
+                sync["ledger_count_badges"].append(m_cnt_badge)
         with ui.row(wrap=False).classes("mobile-context-pill mobile-period-pill items-center"):
             ui.button(icon="chevron_left", color=None, on_click=lambda: _apply_period_shift(-1)) \
                 .props('flat dense round aria-label="上一月"').classes("mobile-period-step")
@@ -1607,10 +2204,81 @@ _BOTTOM_NAV_SVGS = {
     "dashboard": _svg('<rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/>', 19, 1.8),
     "journal": _svg('<path d="M14 2.5H6.5A2 2 0 0 0 4.5 4.5v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><polyline points="14 2.5 14 8 19.5 8"/><line x1="8.5" y1="13" x2="15.5" y2="13"/><line x1="8.5" y1="17" x2="13" y2="17"/>', 19, 1.8),
     "reports_center": _svg('<line x1="4" y1="20" x2="20" y2="20"/><rect x="5.5" y="11" width="3" height="6.5" rx="0.8"/><rect x="10.5" y="7" width="3" height="10.5" rx="0.8"/><rect x="15.5" y="4" width="3" height="13.5" rx="0.8"/>', 19, 1.8),
+    "charts": _svg('<polyline points="4 17 9 11.5 13.5 14.5 20 7"/><polyline points="15 7 20 7 20 12"/>', 19, 1.8),
     "ai_assistant": _svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>', 19, 1.8),
     "settings": _svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 19, 1.7),
     "general_ledger": _svg('<path d="M2.5 5.5A2.5 2.5 0 0 1 5 3h5.5A1.5 1.5 0 0 1 12 4.5V20a2 2 0 0 0-2-2H5a2.5 2.5 0 0 1-2.5-2.5z"/><path d="M21.5 5.5A2.5 2.5 0 0 0 19 3h-5.5A1.5 1.5 0 0 0 12 4.5V20a2 2 0 0 1 2-2h5a2.5 2.5 0 0 0 2.5-2.5z"/>', 19, 1.8),
 }
+
+
+def get_visible_sidebar_groups(user, ledger_id=None) -> tuple[list[dict], list[tuple]]:
+    """按当前角色与活动账套权限动态裁剪侧边栏分组、菜单项与底部工具项（自动隐藏无权项与空分组）。"""
+    if not user or not isinstance(user, dict):
+        return [dict(g, items=list(g["items"])) for g in _nav_groups], list(_bottom_items)
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    visible_groups = []
+    for group in _nav_groups:
+        allowed_items = [
+            item for item in group["items"]
+            if can_access_page(user, item[0], ledger_id=eff_lid)
+        ]
+        if allowed_items:
+            visible_groups.append(dict(group, items=allowed_items))
+    visible_bottom = [
+        item for item in _bottom_items
+        if can_access_page(user, item[0], ledger_id=eff_lid)
+    ]
+    return visible_groups, visible_bottom
+
+
+def get_visible_bottom_nav_items(user, ledger_id=None) -> list[tuple[str, str]]:
+    """按当前角色与活动账套权限动态生成手机端底部 5 项核心快捷导航。"""
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    if not user or not isinstance(user, dict):
+        return [
+            ("dashboard", "首页"),
+            ("journal", "凭证"),
+            ("reports_center", "报表"),
+            ("ai_assistant", "AI"),
+            ("general_ledger", "账簿"),
+        ]
+    from app.services.auth_service import AuthService
+    can_bookkeep = AuthService.check_permission(user, "create_voucher", ledger_id=eff_lid)
+    can_settings = can_access_page(user, "settings", ledger_id=eff_lid)
+    if can_bookkeep:
+        candidates = [
+            ("dashboard", "首页"),
+            ("journal", "凭证"),
+            ("reports_center", "报表"),
+            ("ai_assistant", "AI"),
+            ("settings", "设置"),
+            ("general_ledger", "账簿"),
+        ]
+    elif can_settings:
+        # 老板端高管驾驶舱：聚焦经营分析、报表、AI 参谋与企业成员设置，无录凭证干扰
+        candidates = [
+            ("dashboard", "首页"),
+            ("charts", "分析"),
+            ("reports_center", "报表"),
+            ("ai_assistant", "AI"),
+            ("settings", "设置"),
+        ]
+    else:
+        # 只读顾问等纯只读角色：聚焦报表、账簿、分析与 AI 只读参谋
+        candidates = [
+            ("dashboard", "首页"),
+            ("general_ledger", "账簿"),
+            ("reports_center", "报表"),
+            ("charts", "分析"),
+            ("ai_assistant", "AI"),
+        ]
+    out = []
+    for key, label in candidates:
+        if can_access_page(user, key, ledger_id=eff_lid):
+            out.append((key, label))
+        if len(out) >= 5:
+            break
+    return out
 
 
 def _get_item_svg(key: str) -> str:
@@ -1636,9 +2304,14 @@ def _find_owner_group(page_key: str) -> str:
 
 
 def _build_sidebar_content(sidebar_el):
-    """构建稳定、免重建的语义化侧边栏 DOM（桌面手风琴 + 平板/手机抽屉品牌头与账号快捷操作区）"""
+    """构建按角色动态裁剪的语义化侧边栏 DOM（桌面手风琴 + 平板/手机抽屉品牌头与角色身份操作区）"""
+    _init_sidebar_state()
+    expanded_map = state.sidebar_group_expanded if isinstance(state.sidebar_group_expanded, dict) else {}
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    lid = resolve_active_ledger_id() if user else state.selected_ledger_id
     canonical_page = _canonical_sidebar_page(state.current_page)
     active_group = _find_owner_group(canonical_page)
+    visible_groups, visible_bottom = get_visible_sidebar_groups(user, ledger_id=lid)
     sync = _get_shell_sync()
     sb_btns = {}
     sync["sidebar_buttons"] = sb_btns
@@ -1658,19 +2331,19 @@ def _build_sidebar_content(sidebar_el):
         sanitize=False,
     ).classes("sidebar-contents")
 
-    # ── 中部可滚动主体（承载 5 个手风琴分组 + 底部工具入口 + 滑动瓷白胶囊） ──
+    # ── 中部可滚动主体（按角色动态呈现有权手风琴分组 + 底部工具入口 + 滑动瓷白胶囊） ──
     with ui.element("div").props('id="sidebarScrollBody"').classes("sidebar-scroll-body"):
         # 滑动选中指示器（由 script.js 驱动位置、拉伸与回弹）
         ui.html('<div id="sidebarGlassCapsule" class="sidebar-active-capsule" aria-hidden="true"></div>', sanitize=False).classes("sidebar-contents")
 
-        # 一级手风琴分组容器（支持分组级拖拽排序）
+        # 一级手风琴分组容器（自动隐藏空分组，支持分组级拖拽排序）
         with ui.element("div").props('id="sidebarGroupsContainer"').classes("sidebar-groups-container"):
-            for group in _nav_groups:
+            for group in visible_groups:
                 gkey = group["key"]
                 glabel = group["label"]
                 items = group["items"]
                 group_svg = _GROUP_SVGS.get(gkey, _svg('<circle cx="12" cy="12" r="6"/>'))
-                is_expanded = bool(state.sidebar_group_expanded.get(gkey, gkey == active_group))
+                is_expanded = bool(expanded_map.get(gkey, gkey == active_group))
                 has_active_child = any(k == canonical_page for k, _, _ in items)
 
                 block_cls = "sidebar-group-block"
@@ -1697,7 +2370,7 @@ def _build_sidebar_content(sidebar_el):
                         sanitize=False,
                     ).classes("sidebar-contents")
 
-                    # 手风琴二级菜单面板（CSS Grid 0fr <-> 1fr 丝滑折展，始终渲染子项便于悬浮导航与拖拽排序）
+                    # 手风琴二级菜单面板（CSS Grid 0fr <-> 1fr 丝滑折展，仅渲染当前角色有权访问的子项）
                     with ui.element("div").classes("sidebar-group-body"):
                         with ui.element("div").props(f'data-group-items="{gkey}"').classes("sidebar-group-body-inner"):
                             for key, label, _item_icon in items:
@@ -1719,30 +2392,32 @@ def _build_sidebar_content(sidebar_el):
 
         # 底部工具区（置于滚动主体底部并通过 margin-top:auto 推底，共享同一滑动选中胶囊）
         with ui.element("div").props('id="sidebarUtilitySection"').classes("sidebar-utility-section"):
-            ui.html('<div class="sidebar-group-divider sidebar-bottom-divider" aria-hidden="true"></div>', sanitize=False).classes("sidebar-contents")
-            with ui.element("div").props('id="sidebarUtilityList"').classes("sidebar-utility-list"):
-                for key, label, _item_icon in _bottom_items:
-                    is_active = canonical_page == key
-                    btn_classes = "sidebar-menu-item sidebar-utility-item" + (" sidebar-menu-active" if is_active else "")
-                    _p = (
-                        f'flat no-caps align="left" draggable="true" '
-                        f'data-page="{key}" data-label="{label}" data-utility="true"'
-                    )
-                    btn = ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes)
-                    sb_btns[key] = btn
-                    with btn:
-                        ui.html(
-                            f'<span class="sidebar-item-grip" title="拖拽排序" aria-hidden="true">{_GRIP_SVG}</span>'
-                            f'<span class="sidebar-item-icon sidebar-utility-icon" aria-hidden="true">{_get_item_svg(key)}</span>'
-                            f'<span class="sidebar-menu-label">{label}</span>',
-                            sanitize=False,
-                        ).classes("sidebar-menu-item-inner")
+            if visible_bottom:
+                ui.html('<div class="sidebar-group-divider sidebar-bottom-divider" aria-hidden="true"></div>', sanitize=False).classes("sidebar-contents")
+                with ui.element("div").props('id="sidebarUtilityList"').classes("sidebar-utility-list"):
+                    for key, label, _item_icon in visible_bottom:
+                        is_active = canonical_page == key
+                        btn_classes = "sidebar-menu-item sidebar-utility-item" + (" sidebar-menu-active" if is_active else "")
+                        _p = (
+                            f'flat no-caps align="left" draggable="true" '
+                            f'data-page="{key}" data-label="{label}" data-utility="true"'
+                        )
+                        btn = ui.button(color=None, on_click=lambda k=key: navigate(k)).props(_p).classes(btn_classes)
+                        sb_btns[key] = btn
+                        with btn:
+                            ui.html(
+                                f'<span class="sidebar-item-grip" title="拖拽排序" aria-hidden="true">{_GRIP_SVG}</span>'
+                                f'<span class="sidebar-item-icon sidebar-utility-icon" aria-hidden="true">{_get_item_svg(key)}</span>'
+                                f'<span class="sidebar-menu-label">{label}</span>',
+                                sanitize=False,
+                            ).classes("sidebar-menu-item-inner")
 
-            # 手机端抽屉内用户身份与快捷操作区（搜索 / 待办 / 退出完整可达）
-            if isinstance(state.current_user, dict):
-                _u_name = state.current_user.get("username", "") or "操作员"
+            # 手机端抽屉内用户身份与快捷操作区（角色徽章 + 单/多账套标签 + 搜索 / 待办 / 退出完整可达）
+            if user:
+                _u_name = user.get("username", "") or "操作员"
                 _u_first = _u_name[0].upper() if _u_name else "U"
-                _u_role = _ROLE_LABELS.get(state.current_user.get("role"), "操作员")
+                _eff_r, _u_role, _u_mode, _u_rcls = _get_user_role_display(user, ledger_id=lid)
+                _u_mcls = "header-mode-tag--multi" if _u_mode == "多账套" else "header-mode-tag--single"
 
                 def _drawer_open_search():
                     """收起抽屉后打开全局搜索弹窗。"""
@@ -1760,12 +2435,17 @@ def _build_sidebar_content(sidebar_el):
                             ui.label(_u_first)
                         with ui.element("div").classes("sidebar-drawer-user-info"):
                             ui.label(_u_name).classes("sidebar-drawer-user-name")
-                            ui.label(_u_role).classes("sidebar-drawer-user-role")
+                            with ui.element("div").classes("sidebar-drawer-role-row"):
+                                d_role_el = ui.label(_u_role).classes(f"header-role-badge {_u_rcls}")
+                                d_mode_el = ui.label(_u_mode).classes(f"header-mode-tag {_u_mcls}")
+                                sync["role_badges"].append(d_role_el)
+                                sync["mode_badges"].append(d_mode_el)
                     with ui.element("div").classes("sidebar-drawer-actions"):
                         ui.button("搜索", icon="search", on_click=_drawer_open_search) \
                             .props("outline dense no-caps color=secondary").classes("sidebar-drawer-action-btn")
-                        ui.button("待办", icon="notifications", on_click=_drawer_open_notif) \
-                            .props("outline dense no-caps color=secondary").classes("sidebar-drawer-action-btn")
+                        if _user_has_any_notif_access(user, ledger_id=lid):
+                            ui.button("待办", icon="notifications", on_click=_drawer_open_notif) \
+                                .props("outline dense no-caps color=secondary").classes("sidebar-drawer-action-btn")
                         ui.button("退出", icon="logout", on_click=_do_shell_logout) \
                             .props("outline dense no-caps color=negative").classes("sidebar-drawer-action-btn")
 
@@ -1797,7 +2477,7 @@ def _build_sidebar_content(sidebar_el):
 
 
 def render_sidebar():
-    """左侧导航菜单 — 创建 sidebar 容器并填充内容（幂等；≤900px 复用为固定滑出式抽屉）"""
+    """左侧导航菜单 — 创建 sidebar 容器并按当前角色填充内容（幂等；≤900px 复用为固定滑出式抽屉）"""
     _init_sidebar_state()
     if state._sidebar_container is not None:
         try:
@@ -1817,29 +2497,16 @@ def render_sidebar():
         _build_sidebar_content(sidebar_el)
 
 
-def render_mobile_shell():
-    """渲染移动端抽屉遮罩层与固定底部快捷导航栏（真实 NiceGUI SPA 导航，零整页重载，适配安全区）。"""
-    # 全屏半透明遮罩（点击外部自动收起抽屉，点击事件由 script.js 幂等绑定）
-    ui.html('<div id="drawerOverlay" class="drawer-overlay" aria-hidden="true"></div>', sanitize=False)
-
-    # 手机端底部 5 项核心快捷导航（按权限动态判定第 5 项：有设置权显示“设置”，否则显示“账簿”）
-    last_item = (
-        ("settings", "设置")
-        if can_access_page(state.current_user, "settings")
-        else ("general_ledger", "账簿")
-    )
-    bottom_entries = [
-        ("dashboard", "首页"),
-        ("journal", "凭证"),
-        ("reports_center", "报表"),
-        ("ai_assistant", "AI"),
-        last_item,
-    ]
+def _populate_bottom_nav(nav_el):
+    """按当前角色与活动账套动态填充手机端底部快捷导航栏按钮并注册激活态同步引用。"""
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    lid = resolve_active_ledger_id() if user else state.selected_ledger_id
+    bottom_entries = get_visible_bottom_nav_items(user, ledger_id=lid)
     cur_page = _canonical_sidebar_page(state.current_page)
     sync = _get_shell_sync()
     bn_btns = {}
     sync["bottom_nav_buttons"] = bn_btns
-    with ui.element("nav").props('id="bottomNav" role="navigation" aria-label="移动端快捷导航"').classes("bottom-nav"):
+    with nav_el:
         for key, label in bottom_entries:
             is_active = (cur_page == key)
             item_cls = "bottom-nav-item active" if is_active else "bottom-nav-item"
@@ -1856,6 +2523,30 @@ def render_mobile_shell():
                     f'<span class="bottom-nav-label">{label}</span>',
                     sanitize=False,
                 ).classes("bottom-nav-item-inner")
+
+
+def _refresh_mobile_bottom_nav():
+    """在多账套切换触发角色变更时原位重建手机端底部快捷导航栏，避免保留无权入口。"""
+    sync = _get_shell_sync()
+    nav_el = sync.get("bottom_nav_container")
+    if nav_el is None:
+        return
+    try:
+        _ = nav_el.client
+        nav_el.clear()
+        _populate_bottom_nav(nav_el)
+    except Exception:
+        sync["bottom_nav_container"] = None
+
+
+def render_mobile_shell():
+    """渲染移动端抽屉遮罩层与按角色动态裁剪的固定底部快捷导航栏（真实 NiceGUI SPA 导航，适配安全区）。"""
+    # 全屏半透明遮罩（点击外部自动收起抽屉，点击事件由 script.js 幂等绑定）
+    ui.html('<div id="drawerOverlay" class="drawer-overlay" aria-hidden="true"></div>', sanitize=False)
+    sync = _get_shell_sync()
+    nav_el = ui.element("nav").props('id="bottomNav" role="navigation" aria-label="移动端快捷导航"').classes("bottom-nav")
+    sync["bottom_nav_container"] = nav_el
+    _populate_bottom_nav(nav_el)
 
 
 def _init_sidebar_state():

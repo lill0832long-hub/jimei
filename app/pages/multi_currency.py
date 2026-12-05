@@ -3,7 +3,7 @@ from nicegui import ui
 from app.components.ui_components import SectionHeader
 from app.components.state import state
 from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id
-from app.services import LedgerService, CurrencyService
+from app.services import AuthService, LedgerService, CurrencyService
 from app.utils.error_messages import friendly_error
 
 
@@ -14,10 +14,11 @@ def _get_base_currency(ledger_id: int) -> str:
 
 
 def render_multi_currency():
-    """多币种管理主页面"""
+    """多币种管理主页面（按 RBAC 权限控制币种与汇率写操作）"""
     lid = resolve_active_ledger_id()
     if not lid:
         return
+    can_manage_ccy = AuthService.check_permission(state.current_user, "manage_multi_currency", ledger_id=lid)
 
     base_ccy = _get_base_currency(lid)
 
@@ -26,7 +27,11 @@ def render_multi_currency():
         with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
                 with ui.row().classes("items-center justify-between"):
-                    SectionHeader("币种管理", icon="currency_exchange", action=lambda: _show_add_currency_dialog())
+                    SectionHeader(
+                        "币种管理",
+                        icon="currency_exchange",
+                        action=(lambda: _show_add_currency_dialog()) if can_manage_ccy else None,
+                    )
                     ui.label(f"本位币: {base_ccy}").classes("text-xs").style("color:var(--c-text-muted)")
 
             currencies = CurrencyService.get_all(active_only=False)
@@ -58,7 +63,12 @@ def render_multi_currency():
         # ── 右侧：汇率管理 ──
         with ui.card():
             with ui.card_section().classes("py-2 px-3 border-b").style("border-color:var(--c-border-light)"):
-                SectionHeader("汇率管理", icon="show_chart", action=lambda: _show_add_rate_dialog(lid), action_color="blue")
+                SectionHeader(
+                    "汇率管理",
+                    icon="show_chart",
+                    action=(lambda: _show_add_rate_dialog(lid)) if can_manage_ccy else None,
+                    action_color="blue",
+                )
 
             rate_results = CurrencyService.get_all_rates_with_currency(limit=50)
 
@@ -106,8 +116,8 @@ def _show_add_currency_dialog():
             symbol = ui.input("货币符号", placeholder="如：£").props("outlined dense").classes("w-full")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("✅ 添加", color="primary", on_click=lambda: _do_add_currency(d, code.value, name.value, symbol.value))
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                ui.button("添加", icon="add", color="primary", on_click=lambda: _do_add_currency(d, code.value, name.value, symbol.value)).props("no-caps")
     d.open()
 
 
@@ -140,8 +150,8 @@ def _show_add_rate_dialog(ledger_id: int):
             rate = ui.number(label="汇率", value=1.0, format="%.6f", step=0.0001).props("outlined dense").classes("w-full")
         with ui.card_section():
             with ui.row().classes("justify-end gap-2"):
-                ui.button("取消", on_click=d.close)
-                ui.button("✅ 保存", color="primary", on_click=lambda: _do_add_rate(d, from_ccy.value, to_ccy.value, float(rate.value or 0)))
+                ui.button("取消", on_click=d.close).props("flat no-caps")
+                ui.button("保存", icon="save", color="primary", on_click=lambda: _do_add_rate(d, from_ccy.value, to_ccy.value, float(rate.value or 0))).props("no-caps")
     d.open()
 
 

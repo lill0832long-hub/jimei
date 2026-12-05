@@ -903,6 +903,33 @@ class AiCopilotService:
         )
         return intro + risk_md, ["analyze_financial_risks"], risk_cards, []
 
+    @staticmethod
+    def _is_actor_read_only(actor: Optional[dict], ledger_id: int) -> bool:
+        """校验调用者账套权限并返回其是否处于 AI 经营参谋只读分析模式（无 `ai_write_voucher` 权限）。"""
+        if actor is None:
+            return False
+        from app.services.auth_service import AuthService
+
+        if not AuthService.can_access_ledger(actor, ledger_id):
+            raise PermissionError("无权访问未授权的企业账套数据")
+        return not AuthService.check_permission(actor, "ai_write_voucher", ledger_id=ledger_id)
+
+    @staticmethod
+    def _apply_read_only_guard(result: dict, read_only: bool) -> dict:
+        """在只读模式下剥离可写凭证草稿卡片并附加清晰的只读分析提示。"""
+        out = dict(result)
+        out["read_only"] = bool(read_only)
+        if not read_only:
+            return out
+        raw_cards = list(out.get("action_cards") or [])
+        had_draft = any(isinstance(c, dict) and c.get("type") == "voucher_draft" for c in raw_cards)
+        safe_cards = [c for c in raw_cards if not (isinstance(c, dict) and c.get("type") == "voucher_draft")]
+        out["action_cards"] = safe_cards
+        if had_draft:
+            note = "\n\n> 当前角色处于「AI 经营参谋 · 只读分析模式」，仅提供财务分析、12 项风险体检与制度问答，不开放直接保存凭证草稿。"
+            out["reply"] = (str(out.get("reply") or "").rstrip() + note).strip()
+        return out
+
     @classmethod
     def chat(
         cls,
@@ -913,41 +940,49 @@ class AiCopilotService:
         *,
         history: Optional[list[dict]] = None,
         doc_context: Optional[dict] = None,
+        actor: Optional[dict] = None,
     ) -> dict:
-        """统一财务副驾驶对话入口（无 API Key 100% 离线完整可用；有 Key 自动多工具融合+离线托底）。"""
+        """统一财务副驾驶对话入口（无 API Key 100% 离线完整可用；传入 `actor` 时自动执行多账套隔离与只读分析模式保护）。"""
         t0 = time.perf_counter()
+        lid = int(ledger_id)
+        yr = int(year)
+        mn = int(month)
+        read_only = cls._is_actor_read_only(actor, lid)
+
         q = str(user_message or "").strip()
         if not q:
             return {
-                "reply": "请输入您的财务问题、做账指令，或直接上传发票/银行流水/合同文档。",
+                "reply": "请输入您的财务问题、经营分析指令，或直接上传发票/银行流水/合同文档。",
                 "mode": cls.get_engine_status()["mode"],
                 "tools_used": [],
                 "action_cards": [],
                 "citations": [],
+                "read_only": read_only,
                 "elapsed_ms": 0.0,
             }
-
-        lid = int(ledger_id)
-        yr = int(year)
-        mn = int(month)
 
         # 无云端 LLM Key -> 毫秒级直走 100% 离线意图路由
         if not llm_service.is_llm_configured():
             reply, tools_used, cards, citations = cls._route_offline_intent(
                 q, ledger_id=lid, year=yr, month=mn, doc_context=doc_context,
             )
-            return {
-                "reply": reply,
-                "mode": "offline",
-                "tools_used": tools_used,
-                "action_cards": cards,
-                "citations": citations,
-                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-            }
+            return cls._apply_read_only_guard(
+                {
+                    "reply": reply,
+                    "mode": "offline",
+                    "tools_used": tools_used,
+                    "action_cards": cards,
+                    "citations": citations,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                },
+                read_only,
+            )
 
         # 已配置云端 LLM Key -> 多轮工具调用 + Few-Shot 注入 + 异常离线自动托底
         try:
             sys_prompt = llm_service.get_finance_prompt(q, ledger_id=lid)
+            if read_only:
+                sys_prompt += "\n\n【安全约束】当前用户为只读经营参谋角色，仅提供经营与风险分析问答，严禁诱导其直接保存或过账记账凭证。"
             if doc_context and doc_context.get("markdown"):
                 sys_prompt += (
                     f"\n\n## 当前上传文档上下文（{doc_context.get('filename')}，共 {doc_context.get('page_count', 1)} 页）\n"
@@ -1007,36 +1042,45 @@ class AiCopilotService:
                 reply, off_tools, off_cards, off_cites = cls._route_offline_intent(
                     q, ledger_id=lid, year=yr, month=mn, doc_context=doc_context,
                 )
-                return {
-                    "reply": reply,
-                    "mode": "offline",
-                    "tools_used": tools_used or off_tools,
-                    "action_cards": action_cards or off_cards,
-                    "citations": citations or off_cites,
-                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                }
+                return cls._apply_read_only_guard(
+                    {
+                        "reply": reply,
+                        "mode": "offline",
+                        "tools_used": tools_used or off_tools,
+                        "action_cards": action_cards or off_cards,
+                        "citations": citations or off_cites,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    },
+                    read_only,
+                )
 
-            return {
-                "reply": final_reply,
-                "mode": "hybrid",
-                "tools_used": tools_used,
-                "action_cards": action_cards,
-                "citations": citations,
-                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-            }
+            return cls._apply_read_only_guard(
+                {
+                    "reply": final_reply,
+                    "mode": "hybrid",
+                    "tools_used": tools_used,
+                    "action_cards": action_cards,
+                    "citations": citations,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                },
+                read_only,
+            )
         except Exception as exc:
             logger.warning("云端 LLM 对话异常，无缝回落至离线智能引擎: %s", exc)
             reply, tools_used, cards, citations = cls._route_offline_intent(
                 q, ledger_id=lid, year=yr, month=mn, doc_context=doc_context,
             )
-            return {
-                "reply": reply,
-                "mode": "offline",
-                "tools_used": tools_used,
-                "action_cards": cards,
-                "citations": citations,
-                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-            }
+            return cls._apply_read_only_guard(
+                {
+                    "reply": reply,
+                    "mode": "offline",
+                    "tools_used": tools_used,
+                    "action_cards": cards,
+                    "citations": citations,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                },
+                read_only,
+            )
 
     @classmethod
     def process_chat_document(
@@ -1047,8 +1091,24 @@ class AiCopilotService:
         *,
         year: Optional[int] = None,
         month: Optional[int] = None,
+        actor: Optional[dict] = None,
     ) -> dict:
-        """统一处理对话中上传的多格式财务文档，自动分流发票/回单/银行流水/合同制度并生成互动卡片。"""
+        """统一处理对话中上传的多格式财务文档，自动分流发票/回单/银行流水/合同制度并按角色应用只读保护。"""
+        read_only = cls._is_actor_read_only(actor, int(ledger_id))
+        res = cls._process_chat_document_core(ledger_id, filename, content, year=year, month=month)
+        return cls._apply_read_only_guard(res, read_only)
+
+    @classmethod
+    def _process_chat_document_core(
+        cls,
+        ledger_id: int,
+        filename: str,
+        content: bytes,
+        *,
+        year: Optional[int] = None,
+        month: Optional[int] = None,
+    ) -> dict:
+        """执行多格式财务文档核心分流解析并生成结构化互动卡片。"""
         t0 = time.perf_counter()
         lid = int(ledger_id)
         fname = os.path.basename(str(filename or "upload"))
@@ -1360,9 +1420,15 @@ class AiCopilotService:
         *,
         user_id: Optional[int] = None,
         idempotency_key: Optional[str] = None,
+        actor: Optional[dict] = None,
     ) -> dict:
-        """将互动 `voucher_draft` 卡片安全保存为账套 `draft` 草稿凭证（强制借贷平衡、结账锁校验与 5 秒防连点去重）。"""
+        """将互动 `voucher_draft` 卡片安全保存为账套 `draft` 草稿凭证（强校验 `ai_write_voucher`、借贷平衡、结账锁与 5 秒防连点去重）。"""
         lid = int(ledger_id)
+        if actor is not None:
+            if AiCopilotService._is_actor_read_only(actor, lid):
+                raise PermissionError("当前角色处于 AI 经营参谋只读分析模式，禁止直接保存草稿凭证")
+            if user_id is None:
+                user_id = actor.get("id")
         entries = list(card.get("entries") or [])
         if len(entries) < 2:
             raise ValueError("凭证草稿至少需要 2 条有效借贷分录")
