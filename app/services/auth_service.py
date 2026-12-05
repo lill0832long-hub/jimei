@@ -432,6 +432,8 @@ class AuthService:
         req_lids = _normalize_ledger_ids(ledger_ids or ([] if ledger_id is None else [ledger_id]))
         first_lid = req_lids[0] if req_lids else ledger_id
         safe_role, safe_primary_lid = AuthService.authorize_user_creation(actor, role, first_lid)
+        from app.services.entitlement_service import EntitlementService
+        EntitlementService.assert_can_create_member(actor, ledger_id=safe_primary_lid)
 
         actor_role = str(actor.get("role") or ROLE_VIEWER).strip()
         if req_lids:
@@ -574,6 +576,8 @@ class AuthService:
         )
         if actor_role != ROLE_ADMIN and effective_mode != "multi":
             raise PermissionError("当前账号为单一账套模式，无权新增账套；请使用多账套模式账号操作")
+        from app.services.entitlement_service import EntitlementService
+        EntitlementService.assert_can_create_ledger(actor)
 
         clean_name = str(name or "").strip()
         clean_company = str(company or clean_name).strip()

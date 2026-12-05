@@ -164,6 +164,7 @@ def api_v1_saas_register(body: SaasRegisterRequest, request: Request):
             "user": user,
             "ledger": res["ledger"],
             "ledgers": res["ledgers"],
+            "entitlement": res.get("entitlement"),
         })
         resp.set_cookie(
             key=SESSION_COOKIE_NAME,

@@ -1055,3 +1055,182 @@
     .kpi-beam { animation: none !important; }
     .kpi-card { transition: box-shadow 0.15s ease, border-color 0.15s ease !important; }
 }
+
+/* ============================================================
+   多公司集团总览驾驶舱 & 套餐卡密配额卡片（0 !important · 0 backdrop-filter）
+   ============================================================ */
+.gc-toolbar-card {
+    border-radius: 12px;
+    border: 1px solid #DFE5EE;
+    background: linear-gradient(135deg, #FFFFFF 0%, #F8FAFD 100%);
+    box-shadow: var(--shadow-sm);
+}
+
+.gc-kpi-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    width: 100%;
+    box-sizing: border-box;
+}
+.gc-kpi-card {
+    flex: 1 1 220px;
+    min-width: 0;
+    border-radius: 12px;
+    border: 1px solid #DFE5EE;
+    background: #FFFFFF;
+    padding: 14px 16px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+@supports (display: grid) {
+    .gc-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .gc-kpi-card {
+        flex: none;
+    }
+    @media (max-width: 1100px) {
+        .gc-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+    @media (max-width: 600px) {
+        .gc-kpi-grid {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+}
+.gc-kpi-card__accent-blue { border-top: 3px solid #1E40AF; }
+.gc-kpi-card__accent-green { border-top: 3px solid #0F766E; }
+.gc-kpi-card__accent-crimson { border-top: 3px solid #C8102E; }
+.gc-kpi-card__accent-amber { border-top: 3px solid #B45309; }
+.gc-kpi-card__label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #525E70;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+.gc-kpi-card__val {
+    font-family: var(--font-mono);
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: #121721;
+    line-height: 1.2;
+    word-break: break-word;
+}
+.gc-kpi-card__sub {
+    font-size: 11.5px;
+    color: #6B778C;
+    line-height: 1.35;
+}
+
+.gc-charts-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    width: 100%;
+    box-sizing: border-box;
+}
+.gc-chart-col {
+    flex: 1 1 380px;
+    min-width: 0;
+    box-sizing: border-box;
+}
+@supports (display: grid) {
+    .gc-charts-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .gc-chart-col {
+        flex: none;
+    }
+    @media (max-width: 960px) {
+        .gc-charts-grid {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+}
+.gc-echart-box {
+    width: 100%;
+    height: 270px;
+    min-height: 240px;
+}
+@media (max-width: 640px) {
+    .gc-echart-box {
+        height: 230px;
+        min-height: 210px;
+    }
+}
+
+.gc-table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.gc-alert-item {
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: #FFFFFF;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+.gc-alert-item:hover {
+    border-color: #CBD5E1;
+    background: #F8FAFC;
+}
+.gc-alert-item--high {
+    border-left: 3px solid #C8102E;
+}
+.gc-alert-item--medium {
+    border-left: 3px solid #D97706;
+}
+
+/* 套餐与卡密配额卡 */
+.billing-quota-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    width: 100%;
+}
+.billing-quota-box {
+    flex: 1 1 190px;
+    min-width: 0;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    padding: 10px 12px;
+    background: #F8FAFC;
+    box-sizing: border-box;
+}
+.billing-expired-banner {
+    width: 100%;
+    border-radius: 10px;
+    border: 1px solid #F59E0B;
+    background: #FFFBEB;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    box-sizing: border-box;
+}
+.billing-key-output {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.7;
+    background: #0F172A;
+    color: #E2E8F0;
+    border-radius: 8px;
+    padding: 10px 14px;
+    word-break: break-all;
+    white-space: pre-wrap;
+}

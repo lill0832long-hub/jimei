@@ -509,12 +509,21 @@ def run_ocr_on_pil_image(pil_img, *, auto_rotate: bool = True) -> dict:
     }
 
 
-def run_ocr_on_image_bytes(content: bytes, *, auto_rotate: bool = True) -> dict:
-    """对原始图片字节流（JPG/PNG/WEBP/BMP）执行离线 PaddleOCR 推理并及时释放图像缓冲。"""
+def run_ocr_on_image_bytes(
+    content: bytes,
+    *,
+    auto_rotate: bool = True,
+    actor: Optional[dict] = None,
+    ledger_id: Optional[int] = None,
+) -> dict:
+    """对原始图片字节流（JPG/PNG/WEBP/BMP）执行离线 PaddleOCR 推理并及时释放图像缓冲（传入 `actor` 时扣减月度 OCR 额度）。"""
     if not content:
         raise ValueError("待识别图片内容为空")
     if len(content) > _MAX_IMAGE_BYTES:
         raise ValueError("待识别图片大小超过 20 MB 安全上限")
+    if actor is not None:
+        from app.services.entitlement_service import EntitlementService
+        EntitlementService.consume_ocr_quota(actor, ledger_id=ledger_id)
 
     from PIL import Image
 
@@ -528,8 +537,15 @@ def run_ocr_on_image_bytes(content: bytes, *, auto_rotate: bool = True) -> dict:
     return result
 
 
-def run_ocr_on_pdf_bytes(content: bytes, *, max_pages: int = _MAX_PDF_OCR_PAGES, dpi: int = _PDF_RENDER_DPI) -> dict:
-    """对无文字层扫描版 PDF 自动光栅化渲染或提图并送入离线 PaddleOCR 推理。
+def run_ocr_on_pdf_bytes(
+    content: bytes,
+    *,
+    max_pages: int = _MAX_PDF_OCR_PAGES,
+    dpi: int = _PDF_RENDER_DPI,
+    actor: Optional[dict] = None,
+    ledger_id: Optional[int] = None,
+) -> dict:
+    """对无文字层扫描版 PDF 自动光栅化渲染或提图并送入离线 PaddleOCR 推理（传入 `actor` 时扣减月度 OCR 额度）。
 
     渲染优先级：
     1. `pymupdf`（fitz）高精度 200 DPI 页面光栅化（同时覆盖纯扫描图与矢量转曲 PDF）；
@@ -539,6 +555,9 @@ def run_ocr_on_pdf_bytes(content: bytes, *, max_pages: int = _MAX_PDF_OCR_PAGES,
     t0 = time.perf_counter()
     if not content or not content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"%PDF-"):
         raise ValueError("上传文件不是有效的 PDF 格式")
+    if actor is not None:
+        from app.services.entitlement_service import EntitlementService
+        EntitlementService.consume_ocr_quota(actor, ledger_id=ledger_id)
 
     from PIL import Image
 
@@ -1808,8 +1827,10 @@ def extract_bank_statement_table(
     content: bytes,
     *,
     max_pages: int = 10,
+    actor: Optional[dict] = None,
+    ledger_id: Optional[int] = None,
 ) -> dict:
-    """借鉴 PP-StructureV3 思路，对多页扫描版银行流水 PDF 或图片执行 2D 行列坐标聚类表格抽取。
+    """借鉴 PP-StructureV3 思路，对多页扫描版银行流水 PDF 或图片执行 2D 行列坐标聚类表格抽取（传入 `actor` 时扣减月度 OCR 额度）。
 
     返回标准化对账单结构：`{filename, format, bank_name, account_no, columns_detected,
     rows: [{date, summary, counterparty, income, expense, balance, reference_no, confidence}],
@@ -1821,6 +1842,9 @@ def extract_bank_statement_table(
     raw_bytes = bytes(content)
     if len(raw_bytes) > _MAX_IMAGE_BYTES:
         raise ValueError("银行流水文件大小超过 20 MB 安全上限")
+    if actor is not None:
+        from app.services.entitlement_service import EntitlementService
+        EntitlementService.consume_ocr_quota(actor, ledger_id=ledger_id)
 
     fname = os.path.basename(str(filename or "bank_statement.pdf"))
     ext = os.path.splitext(fname)[1].lower()

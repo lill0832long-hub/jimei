@@ -441,6 +441,15 @@ def _show_unified_register_dialog(init_invite: str = ""):
                     "busy": False,
                 }
 
+                # 新企业免费 14 天多公司体验版权益说明横幅
+                with ui.row().classes("w-full items-start gap-2 px-3 py-2 rounded-lg").style(
+                    "background:#EFF6FF;border:1px solid #BFDBFE;"
+                ):
+                    ui.icon("workspace_premium", size="18px", color="primary").classes("mt-0.5 shrink-0")
+                    ui.label(
+                        "新企业注册免费赠送 14 天多公司体验版（5 套账套 / 10 成员 / 200 次月 OCR / 全功能开放），到期自动转只读可导出、绝不丢账。"
+                    ).classes("text-xs font-medium flex-1").style("color:#1E3A8A;")
+
                 # ① 账套模式切换：单一账套 vs 多账套
                 with ui.column().classes("w-full gap-1"):
                     ui.label("第一步：选择账套模式").classes("text-xs font-bold text-grey-8")

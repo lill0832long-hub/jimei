@@ -154,13 +154,15 @@ class VoucherService:
 
     @staticmethod
     def _enforce_actor_permission(actor, ledger_id, permission: str, deny_msg: str) -> None:
-        """当调用方传入 `actor` 时，强校验其账套访问权限与细粒度业务权限。"""
+        """当调用方传入 `actor` 时，强校验账套归属、套餐可写保护及细粒度业务权限。"""
         if actor is None:
             return
         from app.services.auth_service import AuthService
+        from app.services.entitlement_service import EntitlementService
 
         if ledger_id is not None and not AuthService.can_access_ledger(actor, ledger_id):
             raise PermissionError("无权操作未授权的企业账套凭证")
+        EntitlementService.assert_write_allowed(actor, ledger_id=ledger_id, action_label="记账凭证写入或审批操作")
         if not AuthService.check_permission(actor, permission, ledger_id=ledger_id):
             raise PermissionError(deny_msg)
 

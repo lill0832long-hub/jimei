@@ -183,7 +183,14 @@ def _inject_mobile_head_meta():
     )
 
 # ── 注册页面路由表（主入口使用合并后的一体化多 Tab 工作台，兼容全部旧路由） ──
+def _render_group_cockpit_entry(*args, **kwargs):
+    """延迟加载并渲染「多公司集团总览驾驶舱」页面，确保与页面模块热同步且零启动循环依赖。"""
+    from app.pages.group_cockpit import render_group_cockpit
+    return render_group_cockpit(*args, **kwargs)
+
+
 register_page("dashboard", render_dashboard)
+register_page("group_cockpit", _render_group_cockpit_entry)
 register_page("journal", render_voucher_hub)
 register_page("voucher_detail", render_voucher_detail_page)
 register_page("accounts", render_accounts)
@@ -513,6 +520,13 @@ def invoices_redirect():
     return RedirectResponse(url="/?page=invoices", status_code=302)
 
 
+@ui.page("/group")
+def group_cockpit_redirect():
+    """直达路径 `/group` 302 重定向至统一入口多公司集团总览驾驶舱 `/?page=group_cockpit`。"""
+    from starlette.responses import RedirectResponse
+    return RedirectResponse(url="/?page=group_cockpit", status_code=302)
+
+
 @ui.page("/bank-reconciliation")
 def bank_reconciliation_redirect():
     """直达路径 `/bank-reconciliation` 302 重定向至统一入口银行对账页 `/?page=bank_reconciliation`。"""
@@ -526,8 +540,8 @@ if __name__ == "__main__":
         title=APP_TITLE,
         viewport=_MOBILE_VIEWPORT,
         favicon=_os.path.join(_STATIC_DIR, "icons", "finance-logo.svg"),
-        port=8090,
-        host="0.0.0.0",
+        port=int(_os.getenv("NIVO_PORT", "8090")),
+        host=(_os.getenv("NIVO_HOST") or "0.0.0.0").strip(),
         reload=False,
         show=False,
         language="zh-CN",

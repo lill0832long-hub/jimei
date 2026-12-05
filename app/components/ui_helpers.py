@@ -13,10 +13,11 @@ def get_ledgers():
     return LedgerService.get_all()
 
 
-# ── 全站 36 页面 + 合并别名权限映射（单值表示必须具备，元组表示满足任一权限即放行） ──
+# ── 全站 37 页面 + 合并别名权限映射（单值表示必须具备，元组表示满足任一权限即放行） ──
 _PAGE_PERMISSIONS = {
     # 工作台与 AI
     "dashboard": "view_reports",
+    "group_cockpit": "view_reports",
     "ai_assistant": "ai_chat",
     # 凭证业务
     "journal": "view_reports",
@@ -102,6 +103,7 @@ _SUBTAB_PERMISSIONS = {
     ("settings", "account"): "manage_accounts",
     ("settings", "system"): "manage_users",
     ("settings", "ai_rules"): "manage_ai_rules",
+    ("settings", "billing"): "manage_settings",
     ("settings", "audit"): "view_audit_log",
     ("settings", "about"): "view_reports",
 }
@@ -115,7 +117,7 @@ _HUB_SUBTAB_ORDER = {
     "cashier": ("reconcile", "report"),
     "import_export": ("import", "export"),
     "reports_center": ("balance_sheet", "income_statement", "cash_flow", "trial_balance"),
-    "settings": ("ledger", "account", "system", "ai_rules", "audit", "about"),
+    "settings": ("ledger", "account", "system", "ai_rules", "billing", "audit", "about"),
     "counterparties": ("master", "bills", "aging", "statement", "portal"),
 }
 
@@ -719,6 +721,7 @@ def render_kpi_cards(kpis):
 # ── 全局快捷搜索直达功能索引（严格受 can_access_page 角色与子页权限过滤） ──
 _QUICK_SEARCH_TARGETS = (
     ("dashboard", None, "仪表盘 · 经营总览", "工作台", "仪表盘 首页 经营 驾驶舱 dashboard", "dashboard"),
+    ("group_cockpit", None, "多公司集团总览驾驶舱", "工作台", "集团 多公司 总览 驾驶舱 汇总 对比 group cockpit", "corporate_fare"),
     ("ai_assistant", None, "AI 财务副驾驶", "工作台", "ai 助手 体检 参谋 识票 问答", "smart_toy"),
     ("journal", "list", "凭证列表（查阅与套打）", "凭证业务", "凭证 列表 查询 套打 审核 journal", "receipt_long"),
     ("journal", "entry", "凭证录入（新建凭证）", "凭证业务", "录凭证 录入 新增 制单 记账 journal entry", "post_add"),
@@ -753,6 +756,7 @@ _QUICK_SEARCH_TARGETS = (
     ("settings", "account", "会计科目管理", "系统设置", "科目 设置 编码 account", "account_tree"),
     ("settings", "system", "成员与权限管理", "系统设置", "成员 用户 权限 角色 账号 密码 users", "group"),
     ("settings", "ai_rules", "AI 规则与知识库", "系统设置", "ai 规则 知识库 配置 rules", "tune"),
+    ("settings", "billing", "套餐与卡密激活", "系统设置", "套餐 卡密 续费 升级 激活 权益 配额 billing license", "workspace_premium"),
     ("settings", "audit", "审计日志", "系统设置", "审计 日志 操作 记录 追溯 audit", "history"),
     ("settings", "about", "关于系统", "帮助与关于", "关于 版本 许可 about", "info"),
 )
@@ -764,9 +768,12 @@ def get_permitted_search_targets(user, keyword: str = "", ledger_id=None) -> lis
         return []
     eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
     kw_low = str(keyword or "").strip().lower()
+    show_gc_nav = _can_show_group_cockpit_nav(user, ledger_id=eff_lid)
     matched = []
     for pg, st, label, group_lbl, kws, ic in _QUICK_SEARCH_TARGETS:
         if not can_access_page(user, pg, subtab=st, ledger_id=eff_lid):
+            continue
+        if pg == "group_cockpit" and not kw_low and not show_gc_nav:
             continue
         if kw_low:
             haystack = f"{label} {group_lbl} {kws} {pg} {st or ''}".lower()
@@ -1241,6 +1248,12 @@ _ROLE_BADGE_VARIANTS = {
 }
 
 _ALL_ROLE_BADGE_CLASSES = tuple(f"header-role-badge--{v}" for v in sorted(set(_ROLE_BADGE_VARIANTS.values())))
+_ALL_PLAN_TONE_CLASSES = (
+    "header-plan-pill--info",
+    "header-plan-pill--success",
+    "header-plan-pill--warning",
+    "header-plan-pill--danger",
+)
 
 _PERIOD_MIN_YEAR = 2020
 _PERIOD_MAX_YEAR = 2030
@@ -1280,12 +1293,111 @@ def _get_shell_sync():
             "role_badges": [],
             "mode_badges": [],
             "ledger_count_badges": [],
+            "plan_badges": [],
+            "expired_banners": [],
         }
         state._shell_sync = sync
     else:
-        for k in ("notif_badges", "role_badges", "mode_badges", "ledger_count_badges"):
+        for k in ("notif_badges", "role_badges", "mode_badges", "ledger_count_badges", "plan_badges", "expired_banners"):
             sync.setdefault(k, [])
     return sync
+
+
+def _get_plan_badge_state(user, ledger_id=None, summary=None) -> dict:
+    """计算当前用户在活动账套下顶栏套餐状态微标与到期只读提示条的展示状态。"""
+    default_hidden = {
+        "visible": False,
+        "label": "",
+        "tone": "info",
+        "is_readonly": False,
+        "banner_message": "",
+        "can_billing": False,
+    }
+    if not user or not isinstance(user, dict):
+        return default_hidden
+    if str(user.get("role") or "").strip() in ("admin", "client_portal"):
+        return default_hidden
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    data = summary
+    if data is None:
+        try:
+            from app.services.entitlement_service import EntitlementService
+            data = EntitlementService.get_entitlement_summary(user, ledger_id=eff_lid)
+        except Exception:
+            return default_hidden
+    if not isinstance(data, dict):
+        return default_hidden
+    if data.get("is_admin_exempt") or data.get("is_legacy_fallback"):
+        return default_hidden
+    tone = str(data.get("badge_tone") or "info").strip().lower()
+    if tone not in ("info", "success", "warning", "danger"):
+        tone = "info"
+    is_ro = bool(data.get("is_readonly"))
+    label = str(data.get("badge_label") or data.get("plan_name") or "").strip()
+    if not label:
+        return default_hidden
+    banner_msg = str(data.get("banner_message") or "").strip()
+    if is_ro and not banner_msg:
+        banner_msg = "当前企业套餐已到期，已平滑转为只读可导出保护模式（历史账务数据安全保留），请输入激活卡密续费恢复写入。"
+    return {
+        "visible": True,
+        "label": label,
+        "tone": "danger" if is_ro else tone,
+        "is_readonly": is_ro,
+        "banner_message": banner_msg,
+        "can_billing": can_access_page(user, "settings", subtab="billing", ledger_id=eff_lid),
+    }
+
+
+def _open_billing_from_shell() -> None:
+    """响应顶栏/手机条套餐微标或到期提示条点击，按权限跳转至套餐与卡密激活页签。"""
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    lid = resolve_active_ledger_id() if user else state.selected_ledger_id
+    if can_access_page(user, "settings", subtab="billing", ledger_id=lid):
+        navigate("settings", subtab="billing", push_history=True)
+    else:
+        show_toast("请联系企业负责人前往「系统设置 → 套餐与卡密」激活卡密或续费升级", "info")
+
+
+def refresh_plan_badge(summary=None) -> dict:
+    """实时刷新顶栏、手机上下文条的套餐微标及全站到期只读保护条（兑换卡密或切账套后调用）。"""
+    sync = _get_shell_sync()
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    info = _get_plan_badge_state(user, ledger_id=state.selected_ledger_id, summary=summary)
+    tone_cls = f"header-plan-pill--{info['tone']}"
+    remove_cls = " ".join(c for c in _ALL_PLAN_TONE_CLASSES if c != tone_cls)
+
+    alive_pills = []
+    for item in sync.get("plan_badges", []):
+        try:
+            pill_el, icon_el, lbl_el = item
+            _ = pill_el.client
+            pill_el.set_visibility(bool(info["visible"]))
+            if info["visible"]:
+                lbl_el.set_text(info["label"])
+                icon_el.props(f"name={'lock_clock' if info['is_readonly'] else 'workspace_premium'}")
+                pill_el.classes(add=tone_cls, remove=remove_cls)
+            alive_pills.append(item)
+        except Exception:
+            continue
+    sync["plan_badges"][:] = alive_pills
+
+    alive_banners = []
+    for item in sync.get("expired_banners", []):
+        try:
+            wrap_el, msg_el, btn_el = item
+            _ = wrap_el.client
+            show_banner = bool(info["visible"] and info["is_readonly"])
+            wrap_el.set_visibility(show_banner)
+            if show_banner:
+                msg_el.set_text(info["banner_message"])
+                if btn_el is not None:
+                    btn_el.set_visibility(bool(info["can_billing"]))
+            alive_banners.append(item)
+        except Exception:
+            continue
+    sync["expired_banners"][:] = alive_banners
+    return info
 
 
 def _get_user_role_display(user, ledger_id=None, ledgers_count=None) -> tuple[str, str, str, str]:
@@ -1366,6 +1478,7 @@ def refresh_role_badges(ledgers_count=None) -> None:
         lid_cur = state.selected_ledger_id
         vis_map = {
             "settings": can_access_page(user, "settings", ledger_id=lid_cur),
+            "billing": can_access_page(user, "settings", subtab="billing", ledger_id=lid_cur),
             "audit_log": can_access_page(user, "audit_log", ledger_id=lid_cur),
             "notif": _user_has_any_notif_access(user, ledger_id=lid_cur),
         }
@@ -1555,10 +1668,11 @@ def refresh_notif_badge(count=None) -> int:
 
 
 def refresh_ledger_selector(select_ledger_id=None):
-    """重新加载授权账套列表并同步刷新顶栏与手机上下文条的账套下拉选项、角色徽章及待办角标。"""
+    """重新加载授权账套列表并同步刷新顶栏与手机上下文条的账套下拉选项、角色/套餐徽章、集团入口及待办角标。"""
     sync = _get_shell_sync()
-    sync.pop("ledgers_cache", None)
     user = state.current_user if isinstance(state.current_user, dict) else None
+    prev_show_gc = _can_show_group_cockpit_nav(user, ledger_id=state.selected_ledger_id) if user else False
+    sync.pop("ledgers_cache", None)
     if user and user.get("id"):
         try:
             from app.services.auth_service import AuthService
@@ -1598,7 +1712,14 @@ def refresh_ledger_selector(select_ledger_id=None):
     finally:
         state._syncing_shell = False
     refresh_role_badges(ledgers_count=len(ledgers))
+    refresh_plan_badge()
     refresh_notif_badge()
+    new_show_gc = _can_show_group_cockpit_nav(user, ledger_id=state.selected_ledger_id) if user else False
+    if new_show_gc != prev_show_gc:
+        if state._sidebar_container is not None:
+            render_sidebar()
+        _refresh_mobile_bottom_nav()
+        _run_js_safe("window.sidebarCtrl&&window.sidebarCtrl.init(true)")
 
 
 def _prune_unauthorized_tabs(user, ledger_id) -> bool:
@@ -1657,6 +1778,7 @@ def _apply_ledger_change(new_ledger_id):
 
     new_role = AuthService.get_effective_role(_cur, ledger_id=target_lid)
     refresh_role_badges()
+    refresh_plan_badge()
     refresh_notif_badge()
 
     tabs_pruned = False
@@ -1678,6 +1800,62 @@ def _apply_ledger_change(new_ledger_id):
             _rebuild_tab_bar()
         _sync_nav_element_classes(state.current_page)
         refresh_main()
+
+
+def switch_to_ledger_and_navigate(
+    ledger_id: int,
+    target_page: str = "dashboard",
+    subtab: str = None,
+    *,
+    keep_period: bool = True,
+) -> bool:
+    """安全切换至指定授权账套并跳转目标页面（供集团总览一键下钻子公司；严检授权、清脏态并同步顶栏与 URL）。"""
+    _cur = state.current_user if isinstance(state.current_user, dict) else None
+    from app.services.auth_service import AuthService
+    if not _cur or ledger_id in (None, "") or not AuthService.can_access_ledger(_cur, ledger_id):
+        show_toast("无权切换至未授权的企业账套", "warning")
+        return False
+
+    target_lid = int(ledger_id)
+    prev_lid = state.selected_ledger_id
+    prev_role = AuthService.get_effective_role(_cur, ledger_id=prev_lid)
+    switching = prev_lid is None or int(prev_lid) != target_lid
+
+    if switching:
+        _close_shell_dialogs()
+        sync = _get_shell_sync()
+        state._syncing_shell = True
+        try:
+            state.clear_ledger_scoped()
+            state.selected_ledger_id = target_lid
+            if not keep_period:
+                _auto_set_period(target_lid)
+            _sync_select_list(sync["ledger_selects"], state.selected_ledger_id)
+            _sync_select_list(sync["year_selects"], state.selected_year)
+            _sync_select_list(sync["month_selects"], state.selected_month)
+        finally:
+            state._syncing_shell = False
+
+        new_role = AuthService.get_effective_role(_cur, ledger_id=target_lid)
+        refresh_role_badges()
+        refresh_plan_badge()
+        refresh_notif_badge()
+        if new_role != prev_role:
+            if state._sidebar_container is not None:
+                render_sidebar()
+            _refresh_mobile_bottom_nav()
+            _prune_unauthorized_tabs(_cur, target_lid)
+            _run_js_safe("window.sidebarCtrl&&window.sidebarCtrl.init(true)")
+
+    req_page = str(target_page or "dashboard").strip() or "dashboard"
+    req_sub = str(subtab).strip() if subtab not in (None, "") else None
+    if not can_access_page(_cur, req_page, subtab=req_sub, ledger_id=target_lid):
+        show_toast("当前角色在目标公司账套下无权访问该页面，已跳转仪表盘", "info")
+        req_page = "dashboard"
+        req_sub = None
+
+    navigate(req_page, subtab=req_sub, push_history=True)
+    return True
 
 
 def _apply_period_shift(delta):
@@ -1962,6 +2140,19 @@ def render_header():
                 ui.button(icon="search", color=None, on_click=open_global_search) \
                     .props('flat dense round aria-label="全局搜索"').classes("header-mobile-search-btn").tooltip("全局搜索")
                 if user:
+                    plan_info = _get_plan_badge_state(user, ledger_id=lid)
+                    plan_tone_cls = f"header-plan-pill--{plan_info['tone']}"
+                    with ui.element("button").props(
+                        'type="button" id="headerPlanPill" aria-label="企业套餐状态与续费"'
+                    ).classes(f"header-plan-pill {plan_tone_cls}").on("click", lambda _e=None: _open_billing_from_shell()) as h_plan_pill:
+                        h_plan_icon = ui.icon(
+                            "lock_clock" if plan_info["is_readonly"] else "workspace_premium",
+                            size="14px",
+                        ).classes("header-plan-pill-icon")
+                        h_plan_lbl = ui.label(plan_info["label"]).classes("header-plan-pill-label")
+                    h_plan_pill.set_visibility(bool(plan_info["visible"]))
+                    sync["plan_badges"].append((h_plan_pill, h_plan_icon, h_plan_lbl))
+
                     _notif_cnt = 0
                     try:
                         if lid and _user_has_any_notif_access(user, ledger_id=lid):
@@ -2005,12 +2196,15 @@ def render_header():
                                     sync["mode_badges"].append(m_mode_el)
                             menu_set_item = ui.menu_item("系统设置", on_click=lambda: navigate("settings"))
                             menu_set_item.set_visibility(can_access_page(user, "settings", ledger_id=lid))
+                            menu_bill_item = ui.menu_item("套餐与卡密", on_click=lambda: navigate("settings", subtab="billing"))
+                            menu_bill_item.set_visibility(can_access_page(user, "settings", subtab="billing", ledger_id=lid))
                             menu_aud_item = ui.menu_item("审计日志", on_click=lambda: navigate("settings", subtab="audit"))
                             menu_aud_item.set_visibility(can_access_page(user, "audit_log", ledger_id=lid))
                             menu_notif_item = ui.menu_item("待办提醒", on_click=_open_notification_center)
                             menu_notif_item.set_visibility(_user_has_any_notif_access(user, ledger_id=lid))
                             sync["user_menu_items"] = {
                                 "settings": menu_set_item,
+                                "billing": menu_bill_item,
                                 "audit_log": menu_aud_item,
                                 "notif": menu_notif_item,
                             }
@@ -2021,10 +2215,15 @@ def render_header():
 
 
 def render_mobile_context_bar():
-    """渲染手机端（≤767px）授权账套与会计期间快捷切换上下文条，复用顶栏已解析账套并双向实时同步。"""
+    """渲染手机端（≤767px）授权账套/期间/套餐快捷条，以及全端自适应到期只读保护提示条。"""
     sync = _get_shell_sync()
     ledgers = _resolve_authorized_ledgers(use_session_cache=True)
     ledger_options = {l["id"]: l["name"] for l in ledgers}
+    user = state.current_user if isinstance(state.current_user, dict) else None
+    lid = state.selected_ledger_id or (ledgers[0]["id"] if ledgers else None)
+    plan_info = _get_plan_badge_state(user, ledger_id=lid)
+    plan_tone_cls = f"header-plan-pill--{plan_info['tone']}"
+
     with ui.element("div").props('id="mobileContextBar" aria-label="账套与会计期间切换"').classes("mobile-context-bar"):
         if ledger_options:
             with ui.row(wrap=False).classes("mobile-context-pill mobile-ledger-pill items-center"):
@@ -2032,7 +2231,7 @@ def render_mobile_context_bar():
                     pass
                 mobile_ledger_sel = ui.select(
                     options=ledger_options,
-                    value=state.selected_ledger_id or (ledgers[0]["id"] if ledgers else None),
+                    value=lid,
                     on_change=lambda e: _apply_ledger_change(e.value),
                 ).props("dense borderless").classes("header-select mobile-ledger-select")
                 sync["ledger_selects"].append(mobile_ledger_sel)
@@ -2058,6 +2257,33 @@ def render_mobile_context_bar():
             ui.label("月").classes("mobile-period-label")
             ui.button(icon="chevron_right", color=None, on_click=lambda: _apply_period_shift(1)) \
                 .props('flat dense round aria-label="下一月"').classes("mobile-period-step")
+        if user:
+            with ui.element("button").props(
+                'type="button" id="mobilePlanPill" aria-label="查看套餐与卡密激活"'
+            ).classes(f"header-plan-pill mobile-plan-pill {plan_tone_cls}").on("click", lambda _e=None: _open_billing_from_shell()) as m_plan_pill:
+                m_plan_icon = ui.icon(
+                    "lock_clock" if plan_info["is_readonly"] else "workspace_premium",
+                    size="14px",
+                ).classes("header-plan-pill-icon")
+                m_plan_lbl = ui.label(plan_info["label"]).classes("header-plan-pill-label")
+            m_plan_pill.set_visibility(bool(plan_info["visible"]))
+            sync["plan_badges"].append((m_plan_pill, m_plan_icon, m_plan_lbl))
+
+    # 全端通用（桌面/平板/手机）：套餐到期平滑转只读保护提示条（默认隐藏，仅 expired_readonly 显示，激活后即刻消失）
+    if user:
+        with ui.element("div").props('id="planExpiredBanner" role="status"').classes("plan-expired-banner") as exp_banner:
+            with ui.row(wrap=False).classes("items-center gap-2 flex-1 min-w-0"):
+                ui.icon("lock_clock", size="18px").classes("plan-expired-icon shrink-0")
+                exp_msg = ui.label(plan_info["banner_message"]).classes("plan-expired-text")
+            exp_btn = ui.button(
+                "输入卡密续费",
+                icon="vpn_key",
+                color="negative",
+                on_click=lambda: _open_billing_from_shell(),
+            ).props("unelevated dense no-caps size=sm").classes("plan-expired-btn shrink-0")
+            exp_btn.set_visibility(bool(plan_info["can_billing"]))
+        exp_banner.set_visibility(bool(plan_info["visible"] and plan_info["is_readonly"]))
+        sync["expired_banners"].append((exp_banner, exp_msg, exp_btn))
 
 
 # ===== Sidebar v3 — 瑞士私行交互旗舰侧边栏 =====
@@ -2170,6 +2396,7 @@ _GROUP_SVGS = {
 
 _ITEM_SVGS = {
     "dashboard": _svg('<circle cx="12" cy="13" r="7.5"/><path d="M12 13l3.2-3.2"/><path d="M12 5.5V7"/>', 14, 1.85),
+    "group_cockpit": _svg('<path d="M3 20h18"/><path d="M4.5 20V5a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 13.5 5v15"/><path d="M13.5 9.5H18A1.5 1.5 0 0 1 19.5 11v9"/><line x1="7.5" y1="8" x2="10.5" y2="8"/><line x1="7.5" y1="12" x2="10.5" y2="12"/><line x1="7.5" y1="16" x2="10.5" y2="16"/><line x1="16" y1="13.5" x2="17" y2="13.5"/><line x1="16" y1="16.5" x2="17" y2="16.5"/>', 14, 1.75),
     "ai_assistant": _svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>', 14, 1.75),
     "journal": _svg('<path d="M6 3h12a1.5 1.5 0 0 1 1.5 1.5v16l-2.5-1.5-2.5 1.5-2.5-1.5-2.5 1.5L7 19l-2.5 1.5v-16A1.5 1.5 0 0 1 6 3z"/><line x1="8.5" y1="9" x2="15.5" y2="9"/><line x1="8.5" y1="13" x2="13.5" y2="13"/>', 14, 1.75),
     "invoices": _svg('<rect x="4" y="3.5" width="16" height="17" rx="2"/><line x1="8" y1="8.5" x2="16" y2="8.5"/><line x1="8" y1="12.5" x2="16" y2="12.5"/><line x1="8" y1="16.5" x2="12" y2="16.5"/>', 14, 1.75),
@@ -2202,6 +2429,7 @@ _CLOSE_SVG = _svg('<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2=
 
 _BOTTOM_NAV_SVGS = {
     "dashboard": _svg('<rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/>', 19, 1.8),
+    "group_cockpit": _svg('<path d="M3 20h18"/><path d="M4.5 20V5a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 13.5 5v15"/><path d="M13.5 9.5H18A1.5 1.5 0 0 1 19.5 11v9"/><line x1="7.5" y1="8" x2="10.5" y2="8"/><line x1="7.5" y1="12" x2="10.5" y2="12"/><line x1="7.5" y1="16" x2="10.5" y2="16"/><line x1="16" y1="13.5" x2="17" y2="13.5"/>', 19, 1.8),
     "journal": _svg('<path d="M14 2.5H6.5A2 2 0 0 0 4.5 4.5v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><polyline points="14 2.5 14 8 19.5 8"/><line x1="8.5" y1="13" x2="15.5" y2="13"/><line x1="8.5" y1="17" x2="13" y2="17"/>', 19, 1.8),
     "reports_center": _svg('<line x1="4" y1="20" x2="20" y2="20"/><rect x="5.5" y="11" width="3" height="6.5" rx="0.8"/><rect x="10.5" y="7" width="3" height="10.5" rx="0.8"/><rect x="15.5" y="4" width="3" height="13.5" rx="0.8"/>', 19, 1.8),
     "charts": _svg('<polyline points="4 17 9 11.5 13.5 14.5 20 7"/><polyline points="15 7 20 7 20 12"/>', 19, 1.8),
@@ -2211,17 +2439,41 @@ _BOTTOM_NAV_SVGS = {
 }
 
 
+def _can_show_group_cockpit_nav(user, ledger_id=None) -> bool:
+    """判定侧栏与手机底栏是否应展示「集团总览」入口（仅 admin 或授权账套 >=2 套的内部用户可见）。"""
+    if not user or not isinstance(user, dict):
+        return False
+    role = str(user.get("role") or "").strip()
+    if role == "client_portal":
+        return False
+    eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    if not can_access_page(user, "group_cockpit", ledger_id=eff_lid):
+        return False
+    if role == "admin":
+        return True
+    try:
+        from app.services.auth_service import AuthService
+        return len(AuthService.get_authorized_ledger_ids(user)) >= 2
+    except Exception:
+        return len(user.get("authorized_ledger_ids") or []) >= 2
+
+
 def get_visible_sidebar_groups(user, ledger_id=None) -> tuple[list[dict], list[tuple]]:
-    """按当前角色与活动账套权限动态裁剪侧边栏分组、菜单项与底部工具项（自动隐藏无权项与空分组）。"""
+    """按当前角色与多账套数量动态裁剪侧边栏分组、菜单项与底部工具项（多公司与 admin 在工作台第 2 位自动注入「集团总览」）。"""
     if not user or not isinstance(user, dict):
         return [dict(g, items=list(g["items"])) for g in _nav_groups], list(_bottom_items)
     eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
+    show_gc = _can_show_group_cockpit_nav(user, ledger_id=eff_lid)
     visible_groups = []
     for group in _nav_groups:
         allowed_items = [
             item for item in group["items"]
             if can_access_page(user, item[0], ledger_id=eff_lid)
         ]
+        if group["key"] == "work" and show_gc:
+            gc_entry = ("group_cockpit", "集团总览", "corporate_fare")
+            insert_pos = 1 if (allowed_items and allowed_items[0][0] == "dashboard") else 0
+            allowed_items.insert(insert_pos, gc_entry)
         if allowed_items:
             visible_groups.append(dict(group, items=allowed_items))
     visible_bottom = [
@@ -2232,7 +2484,7 @@ def get_visible_sidebar_groups(user, ledger_id=None) -> tuple[list[dict], list[t
 
 
 def get_visible_bottom_nav_items(user, ledger_id=None) -> list[tuple[str, str]]:
-    """按当前角色与活动账套权限动态生成手机端底部 5 项核心快捷导航。"""
+    """按当前角色与多账套授权状态动态生成手机端底部 5 项核心快捷导航（多公司用户第 2 位直达「集团」）。"""
     eff_lid = ledger_id if ledger_id is not None else getattr(state, "selected_ledger_id", None)
     if not user or not isinstance(user, dict):
         return [
@@ -2245,35 +2497,57 @@ def get_visible_bottom_nav_items(user, ledger_id=None) -> list[tuple[str, str]]:
     from app.services.auth_service import AuthService
     can_bookkeep = AuthService.check_permission(user, "create_voucher", ledger_id=eff_lid)
     can_settings = can_access_page(user, "settings", ledger_id=eff_lid)
+    show_gc = _can_show_group_cockpit_nav(user, ledger_id=eff_lid)
     if can_bookkeep:
-        candidates = [
-            ("dashboard", "首页"),
-            ("journal", "凭证"),
-            ("reports_center", "报表"),
-            ("ai_assistant", "AI"),
-            ("settings", "设置"),
-            ("general_ledger", "账簿"),
-        ]
+        if show_gc:
+            candidates = [
+                ("dashboard", "首页"),
+                ("group_cockpit", "集团"),
+                ("journal", "凭证"),
+                ("reports_center", "报表"),
+                ("ai_assistant", "AI"),
+                ("settings", "设置"),
+            ]
+        else:
+            candidates = [
+                ("dashboard", "首页"),
+                ("journal", "凭证"),
+                ("reports_center", "报表"),
+                ("ai_assistant", "AI"),
+                ("settings", "设置"),
+                ("general_ledger", "账簿"),
+            ]
     elif can_settings:
-        # 老板端高管驾驶舱：聚焦经营分析、报表、AI 参谋与企业成员设置，无录凭证干扰
+        # 老板端高管驾驶舱：多公司直达「集团总览」，单公司聚焦经营分析/报表/AI/设置
         candidates = [
             ("dashboard", "首页"),
-            ("charts", "分析"),
+            ("group_cockpit", "集团") if show_gc else ("charts", "分析"),
             ("reports_center", "报表"),
             ("ai_assistant", "AI"),
             ("settings", "设置"),
         ]
     else:
-        # 只读顾问等纯只读角色：聚焦报表、账簿、分析与 AI 只读参谋
-        candidates = [
-            ("dashboard", "首页"),
-            ("general_ledger", "账簿"),
-            ("reports_center", "报表"),
-            ("charts", "分析"),
-            ("ai_assistant", "AI"),
-        ]
+        # 只读顾问等纯只读角色：多公司第 2 位直达「集团」，单公司聚焦报表与账簿
+        if show_gc:
+            candidates = [
+                ("dashboard", "首页"),
+                ("group_cockpit", "集团"),
+                ("general_ledger", "账簿"),
+                ("reports_center", "报表"),
+                ("ai_assistant", "AI"),
+            ]
+        else:
+            candidates = [
+                ("dashboard", "首页"),
+                ("general_ledger", "账簿"),
+                ("reports_center", "报表"),
+                ("charts", "分析"),
+                ("ai_assistant", "AI"),
+            ]
     out = []
     for key, label in candidates:
+        if key == "group_cockpit" and not show_gc:
+            continue
         if can_access_page(user, key, ledger_id=eff_lid):
             out.append((key, label))
         if len(out) >= 5:
@@ -2294,8 +2568,10 @@ def _canonical_sidebar_page(page_key: str) -> str:
 
 
 def _find_owner_group(page_key: str) -> str:
-    """查找页面（含合并别名与子页映射）所属的一级侧边栏分组键，默认返回 work。"""
+    """查找页面（含集团总览、合并别名与子页映射）所属的一级侧边栏分组键，默认返回 work。"""
     canonical = _canonical_sidebar_page(page_key)
+    if canonical == "group_cockpit":
+        return "work"
     for group in _nav_groups:
         for k, _label, _icon in group["items"]:
             if k == canonical:

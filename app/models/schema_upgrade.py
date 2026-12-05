@@ -63,6 +63,9 @@ _INDEX_MIGRATIONS = [
     ("counterparties", "idx_cp_ledger_active_code_id", ("ledger_id", "is_active", "code", "id"), "CREATE INDEX IF NOT EXISTS idx_cp_ledger_active_code_id ON counterparties(ledger_id, is_active, code, id)"),
     ("user_ledgers", "idx_user_ledgers_user", ("user_id",), "CREATE INDEX IF NOT EXISTS idx_user_ledgers_user ON user_ledgers(user_id)"),
     ("user_ledgers", "idx_user_ledgers_ledger", ("ledger_id",), "CREATE INDEX IF NOT EXISTS idx_user_ledgers_ledger ON user_ledgers(ledger_id)"),
+    ("tenant_entitlements", "idx_tenant_entitlements_owner", ("owner_user_id",), "CREATE INDEX IF NOT EXISTS idx_tenant_entitlements_owner ON tenant_entitlements(owner_user_id)"),
+    ("license_keys", "idx_license_keys_hash", ("code_hash",), "CREATE INDEX IF NOT EXISTS idx_license_keys_hash ON license_keys(code_hash)"),
+    ("license_keys", "idx_license_keys_status", ("status",), "CREATE INDEX IF NOT EXISTS idx_license_keys_status ON license_keys(status)"),
 ]
 
 

@@ -23,6 +23,7 @@ from app.services.auth_service import (
     SELF_REGISTER_ROLES,
 )
 from app.services.counterparty_service import CounterpartyService
+from app.services.entitlement_service import EntitlementService, grant_trial_in_session
 from app.services.ledger_service import LedgerService
 from app.services.sms_service import (
     SmsService,
@@ -199,6 +200,12 @@ class RegistrationService:
                             is_default=1 if idx == 0 else 0,
                         )
                     )
+                await grant_trial_in_session(
+                    session,
+                    int(user.id),
+                    days=14,
+                    min_ledgers=len(created_ledgers),
+                )
                 await session.flush()
                 await session.refresh(user)
                 auth_lids = [lg["id"] for lg in created_ledgers]
@@ -252,6 +259,7 @@ class RegistrationService:
             "user": user_dict,
             "ledger": created_ledgers[0],
             "ledgers": created_ledgers,
+            "entitlement": EntitlementService.get_entitlement_summary(user_dict, ledger_id=created_ledgers[0]["id"]),
         }
 
     # ── 2. 客户门户限时邀请码管理与注册 ──

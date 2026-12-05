@@ -31,6 +31,7 @@ class State:
     # 页面 key -> 中文标签映射（与 sidebar 菜单一致）
     _tab_labels = {
         "dashboard": "仪表盘",
+        "group_cockpit": "集团总览",
         "journal": "凭证中心",
         "voucher_detail": "凭证详情",
         "accounts": "科目余额表",

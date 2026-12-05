@@ -17,6 +17,8 @@ from .storage_service import StorageService
 from .idempotency_service import IdempotencyService
 from .sms_service import SmsService
 from .registration_service import RegistrationService
+from .entitlement_service import EntitlementService
+from .group_cockpit_service import GroupCockpitService
 from .backup import start_auto_backup
 
 __all__ = [
@@ -38,5 +40,7 @@ __all__ = [
     "IdempotencyService",
     "SmsService",
     "RegistrationService",
+    "EntitlementService",
+    "GroupCockpitService",
     "start_auto_backup",
 ]

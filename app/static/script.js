@@ -30,6 +30,7 @@
 
     // 非侧边栏直属页面与合并别名到主菜单 data-page 的映射表（保证高亮与分组展开 100% 同步）
     var _SIDEBAR_PAGE_ALIAS = {
+        group: 'group_cockpit',
         voucher_detail: 'journal',
         journal_list: 'journal',
         journal_form: 'journal',

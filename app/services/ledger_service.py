@@ -181,11 +181,13 @@ class LedgerService:
 
     @staticmethod
     def close_period(ledger_id, year, month, user_id=None, actor=None):
-        """执行期末结账锁定指定会计期间（传 actor 时强校验结账权限与账套归属），完成后精准失效该账套缓存。"""
+        """执行期末结账锁定指定会计期间（传 actor 时强校验结账权限、套餐可写与账套归属），完成后精准失效该账套缓存。"""
         if actor is not None:
             from app.services.auth_service import AuthService
+            from app.services.entitlement_service import EntitlementService
             if not AuthService.can_access_ledger(actor, ledger_id):
                 raise PermissionError("无权操作未授权的企业账套")
+            EntitlementService.assert_write_allowed(actor, ledger_id=ledger_id, action_label="执行期末结账")
             if not AuthService.check_permission(actor, "manage_period", ledger_id=ledger_id):
                 raise PermissionError("当前角色无权执行期末结账，请联系财务主管或企业管理员")
         return run_async_write(
@@ -195,11 +197,13 @@ class LedgerService:
 
     @staticmethod
     def reverse_close_period(ledger_id, year, month, actor=None):
-        """执行反结账以重新开放指定会计期间（传 actor 时强校验结账权限与账套归属），完成后精准失效该账套缓存。"""
+        """执行反结账以重新开放指定会计期间（传 actor 时强校验结账权限、套餐可写与账套归属），完成后精准失效该账套缓存。"""
         if actor is not None:
             from app.services.auth_service import AuthService
+            from app.services.entitlement_service import EntitlementService
             if not AuthService.can_access_ledger(actor, ledger_id):
                 raise PermissionError("无权操作未授权的企业账套")
+            EntitlementService.assert_write_allowed(actor, ledger_id=ledger_id, action_label="执行反结账")
             if not AuthService.check_permission(actor, "manage_period", ledger_id=ledger_id):
                 raise PermissionError("当前角色无权执行反结账，请联系财务主管或企业管理员")
         return run_async_write(

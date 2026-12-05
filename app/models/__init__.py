@@ -33,6 +33,7 @@ from .portal import PortalTicket, PortalMessage, StatementConfirmation
 from .idempotency import ApiIdempotencyRecord
 from .revoked_token import RevokedToken
 from .registration import SmsVerificationCode, PortalInvite, PortalRegistrationRequest
+from .entitlement import TenantEntitlement, LicenseKey
 
 __all__ = [
     "Base", "engine", "get_db", "init_db", "close_db",
@@ -49,4 +50,5 @@ __all__ = [
     "PortalTicket", "PortalMessage", "StatementConfirmation",
     "ApiIdempotencyRecord", "RevokedToken",
     "SmsVerificationCode", "PortalInvite", "PortalRegistrationRequest",
+    "TenantEntitlement", "LicenseKey",
 ]

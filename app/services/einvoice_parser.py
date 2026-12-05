@@ -853,13 +853,20 @@ def _detect_invoice_direction(parsed: dict, ledger_id: Optional[int]) -> str:
     return "input"
 
 
-def parse_einvoice_bytes(filename: str, content: bytes, *, ledger_id: Optional[int] = None) -> dict:
-    """解析数电票（XML / PDF / OFD / 图片）并返回结构化字段、查重结果与智能凭证分录预览。
+def parse_einvoice_bytes(
+    filename: str,
+    content: bytes,
+    *,
+    ledger_id: Optional[int] = None,
+    actor: Optional[dict] = None,
+) -> dict:
+    """解析数电票（XML / PDF / OFD / 图片）并返回结构化字段、查重结果与智能凭证分录预览（传入 `actor` 时自动扣减月度 OCR 额度）。
 
     Args:
         filename: 原始上传文件名（用于格式路由与展示）。
         content: 上传文件完整字节流。
         ledger_id: 可选当前账套 ID，传入后自动判定进/销项、执行账套内发票查重并按本账套科目推荐分录。
+        actor: 可选当前操作者会话字典，传入后对图片/PDF 识别自动校验并扣减月度 OCR 配额。
 
     Returns:
         结构化解析字典，包含 `filename`、`format`、`parse_source`、`guide_message`、
@@ -877,6 +884,9 @@ def parse_einvoice_bytes(filename: str, content: bytes, *, ledger_id: Optional[i
 
     fname = os.path.basename(str(filename or "invoice"))
     ext = os.path.splitext(fname)[1].lower()
+    if actor is not None and ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".pdf"):
+        from app.services.entitlement_service import EntitlementService
+        EntitlementService.consume_ocr_quota(actor, ledger_id=ledger_id)
     parse_source = ""
     guide_message = ""
 

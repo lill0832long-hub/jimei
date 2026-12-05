@@ -257,6 +257,35 @@ body.ios-keyboard-open .bottom-nav {
     }
 }
 
+/* 紧凑桌面（1200px–1380px，含 1280×800）：适度收紧搜索框与间隙，保障顶栏左/中/右三区零碰撞 */
+@media (max-width: 1380px) and (min-width: 1200px) {
+    body .header-bar .header-grid {
+        gap: 8px;
+    }
+    body .header-bar .header-left {
+        gap: 8px;
+    }
+    body .header-bar .header-right {
+        gap: 6px;
+    }
+    body .header-bar .header-select {
+        max-width: 144px;
+    }
+    body .header-bar .header-search-input {
+        width: 122px;
+    }
+    body .header-bar .header-search-box:focus-within .header-search-input {
+        width: 142px;
+    }
+    body .header-bar .header-kbd-hint {
+        display: none;
+    }
+    body .header-bar .header-plan-pill {
+        max-width: 132px;
+        padding: 0 8px;
+    }
+}
+
 /* ===== 3. 中屏与平板全局触控增强（≤1200px / ≤1199px） ===== */
 @media (max-width: 1200px) {
     .kpi-grid-5 {
@@ -327,16 +356,25 @@ body.ios-keyboard-open .bottom-nav {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
+        gap: 6px;
     }
     body .header-left {
-        gap: 8px;
-        flex: 1 1 auto;
+        gap: 6px;
+        flex: 1 1 0;
         min-width: 0;
+        overflow: hidden;
     }
     body .header-right {
         gap: 4px;
-        flex-shrink: 0;
+        flex: 0 0 auto;
+    }
+    body .header-bar .header-search-box {
+        display: none;
+    }
+    body .header-bar .header-mobile-search-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
     }
     body .header-version,
     body .header-divider {
@@ -345,9 +383,18 @@ body.ios-keyboard-open .bottom-nav {
     body .header-bar .header-title {
         font-size: 16.5px;
     }
+    body .header-bar .header-ledger-pill {
+        flex: 0 1 auto;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        padding: 0 7px;
+        gap: 4px;
+    }
     body .header-select {
-        min-width: 84px;
-        max-width: 148px;
+        flex: 0 1 auto;
+        min-width: 0;
+        max-width: 138px;
     }
     body .header-pill-group {
         height: var(--touch-target-min);
@@ -357,16 +404,25 @@ body.ios-keyboard-open .bottom-nav {
         padding: 0 2px;
     }
     body .header-bar .header-period-step {
-        width: var(--touch-target-min);
+        width: 36px;
         height: var(--touch-target-min);
+        min-width: 36px;
+        min-height: var(--touch-target-min);
+    }
+    body .header-bar .hamburger-btn {
         min-width: var(--touch-target-min);
         min-height: var(--touch-target-min);
     }
     body .header-bar .header-icon-btn,
-    body .header-bar .hamburger-btn,
     body .header-bar .header-mobile-search-btn {
-        min-width: var(--touch-target-min);
+        min-width: 40px;
         min-height: var(--touch-target-min);
+    }
+    body .header-bar .header-plan-pill {
+        max-width: 112px;
+        min-height: 34px;
+        padding: 0 7px;
+        font-size: 10.5px;
     }
     body .header-notif-wrapper .q-badge--floating {
         top: 2px;
@@ -509,18 +565,6 @@ body.ios-keyboard-open .bottom-nav {
     }
 }
 
-/* 窄平板横屏（≤1080px）：搜索框切换为 44px 快捷搜索图标按钮，避免顶栏挤压 */
-@media (max-width: 1080px) {
-    body .header-bar .header-search-box {
-        display: none;
-    }
-    body .header-bar .header-mobile-search-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-    }
-}
-
 /* ===== 4. 平板横屏（901px–1199px，含 910×683dp / 1024×768） ===== */
 @media (max-width: 1199px) and (min-width: 901px) {
     body .main-row .sidebar-nav:not(.sidebar-collapsed) {
@@ -564,10 +608,35 @@ body.ios-keyboard-open .bottom-nav {
     }
 }
 
+/* 平板竖屏（768px–900px，含 iPad 768×1024）：隐藏品牌图形标留出账套胶囊宽度，零压盖 */
+@media (min-width: 768px) and (max-width: 900px) {
+    body .header-bar .header-brand-svg {
+        display: none;
+    }
+}
+
 /* ===== 5. 平板竖屏（768px–900px）与手机端共享抽屉侧栏（≤900px） ===== */
 @media (max-width: 900px) {
+    body .header-bar {
+        padding: 0 6px;
+        padding-left: calc(6px + env(safe-area-inset-left));
+        padding-right: calc(6px + env(safe-area-inset-right));
+    }
+    body .header-grid {
+        gap: 4px;
+    }
+    body .header-left {
+        gap: 4px;
+    }
+    body .header-right {
+        gap: 2px;
+    }
     body .header-user-meta {
         display: none;
+    }
+    body .header-user-box {
+        min-width: 40px;
+        padding: 2px;
     }
     body .header-bar .hamburger-btn {
         display: inline-flex;
@@ -575,14 +644,17 @@ body.ios-keyboard-open .bottom-nav {
         justify-content: center;
     }
     body .header-select {
-        min-width: 74px;
-        max-width: 126px;
+        min-width: 0;
+        max-width: 108px;
     }
-    body .header-year-select {
-        width: 56px;
+    body .header-bar .header-year-select {
+        width: 64px;
     }
-    body .header-month-select {
-        width: 38px;
+    body .header-bar .header-month-select {
+        width: 42px;
+    }
+    body .header-bar .header-plan-pill {
+        max-width: 104px;
     }
     /* 侧边栏切换为固定滑出式抽屉（保留全部真实 NiceGUI 路由事件，零内容挤压；收起态不可聚焦） */
     body .main-row .sidebar-nav.drawer-sidebar {
@@ -679,6 +751,16 @@ body.ios-keyboard-open .bottom-nav {
     body .header-bar .header-ledger-pill,
     body .header-bar .header-period-pill {
         display: none !important;
+    }
+    body .header-bar .header-plan-pill {
+        display: none;
+    }
+    body .plan-expired-banner {
+        padding: 8px 10px;
+        gap: 8px;
+    }
+    body .plan-expired-banner .plan-expired-btn {
+        min-height: var(--touch-target-min);
     }
     body .mobile-context-bar {
         display: flex;

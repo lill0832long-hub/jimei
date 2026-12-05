@@ -33,6 +33,8 @@ from app.security import (
 from app.services.arap_service import ArApService
 from app.services.auth_service import AuthService
 from app.services.counterparty_service import CounterpartyService
+from app.services.entitlement_service import EntitlementService
+from app.services.group_cockpit_service import GroupCockpitService
 from app.services.idempotency_service import IdempotencyService
 from app.services.invoice_service import InvoiceService
 
@@ -163,7 +165,43 @@ class BillVoidRequest(BaseModel):
     ledger_id: Optional[int] = Field(default=None, gt=0)
 
 
+class LicenseRedeemRequest(BaseModel):
+    """自助兑换套餐激活卡密请求载荷模型。"""
+    code: str = Field(..., min_length=8, max_length=64)
+
+
+class AdminLicenseGenerateRequest(BaseModel):
+    """超级管理员批量生成激活卡密请求载荷模型。"""
+    plan_code: str = Field(..., pattern="^(trial|free|pro|business|agency)$")
+    duration_days: int = Field(default=365, ge=0, le=3650)
+    count: int = Field(default=1, ge=1, le=50)
+    max_ledgers: Optional[int] = Field(default=None)
+    max_members: Optional[int] = Field(default=None)
+    valid_days: Optional[int] = Field(default=None, ge=1, le=3650)
+    batch_note: str = Field(default="", max_length=300)
+
+
+class AdminEntitlementAssignRequest(BaseModel):
+    """超级管理员手动调整租户套餐权益请求载荷模型。"""
+    owner_user_id: int = Field(..., gt=0)
+    plan_code: str = Field(..., pattern="^(trial|free|pro|business|agency)$")
+    duration_days: Optional[int] = Field(default=None, ge=-3650, le=3650)
+    status: str = Field(default="active", pattern="^(active|expired_readonly|suspended)$")
+    max_ledgers: Optional[int] = Field(default=None)
+    max_members: Optional[int] = Field(default=None)
+    max_ocr_per_month: Optional[int] = Field(default=None)
+    note: str = Field(default="", max_length=500)
+
+
 # ── 工具函数 ──
+
+def _enforce_write_entitlement(user: dict, ledger_id: int, action_label: str = "执行写入操作") -> None:
+    """在 REST API 写路由中统一校验企业套餐到期只读保护（到期转只读时返回 HTTP 403）。"""
+    try:
+        EntitlementService.assert_write_allowed(user, ledger_id=ledger_id, action_label=action_label)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
 
 def _resolve_ledger_id(user: dict, query_ledger_id: Optional[int], body_ledger_id: Optional[int] = None) -> int:
     """解析并校验当前请求的目标账套 ID，支持多账套 `user_ledgers` 授权并强制执行跨未授权账套守卫。"""
@@ -400,6 +438,7 @@ def api_v1_create_counterparty(
     """新建往来单位主档并同步维护对应辅助核算档案。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
     enforce_permission(user, "manage_counterparty", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "新建往来单位")
     try:
         payload = body.model_dump(exclude={"ledger_id"})
         created = CounterpartyService.create(lid, **payload)
@@ -433,6 +472,7 @@ def api_v1_update_counterparty(
     """更新指定往来单位主档字段并同步刷新辅助核算名称。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
     enforce_permission(user, "manage_counterparty", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "修改往来单位")
     try:
         updates = body.model_dump(exclude_none=True, exclude={"ledger_id"})
         updated = CounterpartyService.update(lid, cp_id, **updates)
@@ -450,6 +490,7 @@ def api_v1_delete_counterparty(
     """软删除无未清账单的往来单位主档记录。"""
     lid = _resolve_ledger_id(user, ledger_id)
     enforce_permission(user, "manage_counterparty", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "删除往来单位")
     try:
         ok = CounterpartyService.delete(lid, cp_id)
         return {"success": True, "deleted": bool(ok)}
@@ -488,6 +529,7 @@ def api_v1_create_bill(
     """创建应收/应付单据，支持 Idempotency-Key 幂等防重复提交。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
     enforce_permission(user, "manage_arap", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "新建应收应付单据")
     scope = f"POST:/api/v1/arap/bills:L{lid}"
     req_dict = body.model_dump()
     try:
@@ -536,6 +578,7 @@ def api_v1_confirm_bill(
     req = body or BillConfirmRequest()
     lid = _resolve_ledger_id(user, ledger_id, req.ledger_id)
     enforce_permission(user, "manage_arap", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "确认应收应付单据")
     if req.direct_post:
         enforce_permission(user, "post_voucher", ledger_id=lid)
     scope = f"POST:/api/v1/arap/bills/{bill_id}/confirm:L{lid}"
@@ -572,6 +615,7 @@ def api_v1_settle_bill(
     """登记应收收款或应付付款核销并自动过账资金凭证（支持幂等键）。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
     enforce_permission(user, "manage_arap", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "登记收付款核销")
     if body.direct_post:
         enforce_permission(user, "post_voucher", ledger_id=lid)
     idem_key = (idempotency_key_header or body.idempotency_key or "").strip() or None
@@ -605,6 +649,7 @@ def api_v1_void_bill(
     req = body or BillVoidRequest()
     lid = _resolve_ledger_id(user, ledger_id, req.ledger_id)
     enforce_permission(user, "manage_arap", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "作废应收应付单据")
     try:
         bill = ArApService.void_bill(lid, bill_id)
         return {"success": True, "data": bill}
@@ -622,6 +667,7 @@ def api_v1_bill_visibility(
     """设置单笔应收/应付单据是否对外部客户自助门户展示。"""
     lid = _resolve_ledger_id(user, ledger_id, body.ledger_id)
     enforce_permission(user, "manage_arap", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "调整单据门户可见性")
     try:
         bill = ArApService.set_portal_visibility(lid, bill_id, body.portal_visible)
         return {"success": True, "data": bill}
@@ -638,6 +684,7 @@ def api_v1_create_invoice(
     """通过标准 REST API 登记发票，支持 Idempotency-Key 幂等防重。"""
     lid = _resolve_ledger_id(user, None, body.ledger_id)
     enforce_permission(user, "manage_invoice", ledger_id=lid)
+    _enforce_write_entitlement(user, lid, "登记发票台账")
     scope = f"POST:/api/v1/invoices:L{lid}"
     req_dict = body.model_dump()
     try:
@@ -705,6 +752,138 @@ def api_v1_statement(
             lid, cp_id, bill_type=bill_type, start_date=start_date, end_date=end_date,
         )
         return {"success": True, "data": stmt}
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+# 4) 商业套餐权益、激活卡密与多公司集团总览接口
+@router.get("/entitlement/me")
+def api_v1_entitlement_me(
+    ledger_id: Optional[int] = Query(default=None, gt=0),
+    user: dict = Depends(require_api_user),
+):
+    """查询当前已登录用户或指定账套的企业套餐权益、三项配额用量与功能开关清单。"""
+    if ledger_id is not None:
+        enforce_ledger_access(user, int(ledger_id), allow_portal=True)
+    try:
+        summary = EntitlementService.get_entitlement_summary(user, ledger_id=ledger_id)
+        return {
+            "success": True,
+            "data": summary,
+            "plans": EntitlementService.get_plan_catalog(),
+        }
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+@router.post("/entitlement/redeem")
+def api_v1_entitlement_redeem(
+    body: LicenseRedeemRequest,
+    user: dict = Depends(require_api_user),
+):
+    """企业老板/企业主/财务主管自助输入激活卡密升级或续费套餐（原子单次核销防并发双兑）。"""
+    try:
+        result = EntitlementService.redeem_license_key(user, body.code)
+        return {"success": True, "data": result}
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+@router.get("/admin/entitlements")
+def api_v1_admin_list_entitlements(
+    limit: int = Query(default=200, ge=1, le=500),
+    user: dict = Depends(require_api_user),
+):
+    """平台超级管理员查询全平台企业租户套餐权益与实时配额总览（非 admin 必返 403）。"""
+    try:
+        items = EntitlementService.list_tenant_entitlements(user, limit=limit)
+        return {"success": True, "data": items, "count": len(items)}
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+@router.post("/admin/entitlements")
+def api_v1_admin_assign_entitlement(
+    body: AdminEntitlementAssignRequest,
+    user: dict = Depends(require_api_user),
+):
+    """平台超级管理员手动调整指定企业主的套餐档位、到期天数或启停状态（非 admin 必返 403）。"""
+    try:
+        summary = EntitlementService.admin_assign_plan(
+            user,
+            body.owner_user_id,
+            body.plan_code,
+            duration_days=body.duration_days,
+            status=body.status,
+            max_ledgers=body.max_ledgers,
+            max_members=body.max_members,
+            max_ocr_per_month=body.max_ocr_per_month,
+            note=body.note,
+        )
+        return {"success": True, "data": summary}
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+@router.get("/admin/license-keys")
+def api_v1_admin_list_license_keys(
+    status: Optional[str] = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    user: dict = Depends(require_api_user),
+):
+    """平台超级管理员查询激活卡密脱敏台账（仅返脱敏前缀与状态，非 admin 必返 403）。"""
+    try:
+        items = EntitlementService.list_license_keys(user, status=status, limit=limit)
+        return {"success": True, "data": items, "count": len(items)}
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+@router.post("/admin/license-keys")
+def api_v1_admin_generate_license_keys(
+    body: AdminLicenseGenerateRequest,
+    user: dict = Depends(require_api_user),
+):
+    """平台超级管理员批量签发 HMAC-SHA256 激活卡密（明文仅生成瞬间返回一次，非 admin 必返 403）。"""
+    try:
+        keys = EntitlementService.generate_license_keys(
+            user,
+            body.plan_code,
+            duration_days=body.duration_days,
+            count=body.count,
+            max_ledgers=body.max_ledgers,
+            max_members=body.max_members,
+            batch_note=body.batch_note,
+            valid_days=body.valid_days,
+        )
+        return {"success": True, "data": keys, "count": len(keys)}
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+@router.post("/admin/license-keys/{key_id}/revoke")
+def api_v1_admin_revoke_license_key(
+    key_id: int,
+    user: dict = Depends(require_api_user),
+):
+    """平台超级管理员作废指定未使用激活卡密（非 admin 必返 403）。"""
+    try:
+        res = EntitlementService.revoke_license_key(user, key_id)
+        return {"success": True, "data": res}
+    except Exception as exc:
+        raise _map_domain_error(exc)
+
+
+@router.get("/group/overview")
+def api_v1_group_overview(
+    year: Optional[int] = Query(default=None, ge=2000, le=2100),
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    user: dict = Depends(require_api_user),
+):
+    """多公司集团总览驾驶舱只读聚合接口（严格隔离仅聚合当前操作者已授权公司，严禁跨租户泄露）。"""
+    try:
+        overview = GroupCockpitService.get_group_overview(user, year=year, month=month)
+        return {"success": True, "data": overview}
     except Exception as exc:
         raise _map_domain_error(exc)
 

@@ -6,6 +6,7 @@ from app.components import ui_helpers as _ui_helpers
 from app.components.ui_helpers import show_toast, refresh_main, resolve_active_ledger_id, navigate
 from app.services.ledger_service import LedgerService
 from app.services.account_service import AccountService
+from app.services.entitlement_service import EntitlementService
 from app.services.auth_service import (
     AuthService,
     ROLE_ADMIN,
@@ -145,6 +146,7 @@ def render_settings():
         tabs_spec.append(("ai_rules", "AI 规则", "psychology"))
     if can_view_audit:
         tabs_spec.append(("audit", "审计日志", "fact_check"))
+    tabs_spec.append(("billing", "套餐与卡密", "workspace_premium"))
     tabs_spec.append(("about", "关于系统", "info"))
 
     valid_keys = [k for k, _, _ in tabs_spec]
@@ -515,6 +517,10 @@ def render_settings():
         from app.pages.audit_log import render_audit_log
         render_audit_log()
 
+    def _render_billing_panel():
+        """按需渲染企业套餐配额、卡密自助激活与管理员发卡密/租户管理面板。"""
+        _render_billing_tab_content(actor, lid, is_admin)
+
     from app.pages.hubs import bind_lazy_tab_panels
 
     with ui.card().classes("w-full"):
@@ -544,6 +550,7 @@ def render_settings():
             "system": _render_system_panel,
             "ai_rules": _render_ai_rules_panel,
             "audit": _render_audit_panel,
+            "billing": _render_billing_panel,
             "about": render_about,
         }
         panel_map = {k: full_render_map[k] for k in valid_keys}
@@ -979,3 +986,507 @@ def render_about():
             with ui.column().classes("gap-1"):
                 ui.label("🔧 技术栈").classes("text-sm font-semibold")
                 ui.label("Python / NiceGUI / FastAPI / SQLAlchemy / SQLite").classes("text-xs").style("color:var(--c-text-muted)")
+
+
+_BILLING_TONE_COLORS = {
+    "danger": "negative",
+    "warning": "amber-9",
+    "success": "positive",
+    "info": "primary",
+}
+
+_KEY_STATUS_META = {
+    "unused": ("未使用", "positive"),
+    "redeemed": ("已兑换", "blue-8"),
+    "revoked": ("已作废", "grey-7"),
+    "expired": ("已过期", "amber-9"),
+}
+
+
+def _sync_plan_badges():
+    """在卡密激活或管理员调整套餐后同步刷新顶栏与侧栏套餐状态徽章。"""
+    for fn_name in ("refresh_plan_badge", "refresh_role_badges", "sync_shell_selectors"):
+        fn = getattr(_ui_helpers, fn_name, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+
+
+def _quota_ratio(used: int, limit: int) -> tuple[str, float, str]:
+    """计算配额文案、进度条比例及配色（-1 表示不限）。"""
+    u = int(used or 0)
+    m = int(limit if limit is not None else -1)
+    if m < 0:
+        return f"{u} / 不限", 0.0, "positive"
+    if m == 0:
+        return f"{u} / 0", 1.0 if u > 0 else 0.0, "negative"
+    ratio = min(1.0, max(0.0, float(u) / float(m)))
+    color = "negative" if ratio >= 0.95 else ("amber-9" if ratio >= 0.75 else "primary")
+    return f"{u} / {m}", ratio, color
+
+
+def _event_single_arg(ev):
+    """提取 Quasar 表格自定义事件传递的单值参数。"""
+    args = getattr(ev, "args", None)
+    if isinstance(args, (list, tuple)) and len(args) == 1:
+        return args[0]
+    return args
+
+
+def _render_billing_tab_content(actor: dict, ledger_id: int, is_admin: bool):
+    """渲染「套餐与卡密」完整内容：企业套餐与配额卡、卡密自助激活框、以及管理员专属发卡密与租户套餐后台。"""
+    try:
+        summary = EntitlementService.get_entitlement_summary(actor, ledger_id=ledger_id) or {}
+    except Exception as exc:
+        show_toast(friendly_error(exc, "加载套餐与配额信息"), "error")
+        summary = {}
+
+    plan_name = str(summary.get("plan_name") or "企业基础版")
+    badge_label = str(summary.get("badge_label") or "正常")
+    badge_color = _BILLING_TONE_COLORS.get(str(summary.get("badge_tone") or "info"), "primary")
+    is_readonly = bool(summary.get("is_readonly"))
+    expires_at = summary.get("expires_at")
+    days_rem = summary.get("days_remaining")
+
+    if summary.get("is_admin_exempt"):
+        expire_txt = "平台超级管理免限"
+    elif not expires_at:
+        expire_txt = "永久有效"
+    elif is_readonly:
+        expire_txt = f"已于 {str(expires_at)[:10]} 到期（当前只读可导出模式）"
+    else:
+        rem_part = f" · 剩余 {int(days_rem)} 天" if days_rem is not None else ""
+        expire_txt = f"有效期至 {str(expires_at)[:10]}{rem_part}"
+
+    # ── 1. 当前企业套餐与配额卡片 ──
+    with ui.card().classes("w-full mb-3"):
+        with ui.card_section().classes("py-2.5 px-4 border-b border-grey-1"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    ui.icon("workspace_premium", size="22px", color="primary")
+                    ui.label(f"当前套餐：{plan_name}").classes("text-base font-bold")
+                    ui.badge(badge_label, color=badge_color)
+                ui.label(expire_txt).classes("text-xs font-medium").style("color:var(--c-text-secondary)")
+
+        with ui.card_section().classes("py-3 px-4 gap-3"):
+            # 3 条核心配额进度条（到期状态已在卡片头部微标与全局壳层横幅呈现，避免双横幅重复堆叠）
+            l_txt, l_ratio, l_col = _quota_ratio(summary.get("used_ledgers", 0), summary.get("max_ledgers", -1))
+            m_txt, m_ratio, m_col = _quota_ratio(summary.get("used_members", 0), summary.get("max_members", -1))
+            o_txt, o_ratio, o_col = _quota_ratio(summary.get("ocr_used_count", 0), summary.get("max_ocr_per_month", -1))
+            ocr_mo = str(summary.get("ocr_used_month") or "本月")
+
+            with ui.element("div").classes("billing-quota-grid"):
+                for q_title, q_unit, q_txt, q_ratio, q_col, q_icon in [
+                    ("授权账套额度", "套", l_txt, l_ratio, l_col, "folder"),
+                    ("企业成员额度", "人", m_txt, m_ratio, m_col, "groups"),
+                    (f"OCR 识别额度 ({ocr_mo})", "次", o_txt, o_ratio, o_col, "document_scanner"),
+                ]:
+                    with ui.element("div").classes("billing-quota-box"):
+                        with ui.row().classes("w-full items-center justify-between mb-1"):
+                            with ui.row().classes("items-center gap-1"):
+                                ui.icon(q_icon, size="16px", color="primary")
+                                ui.label(q_title).classes("text-xs font-semibold")
+                            ui.label(f"{q_txt} {q_unit}").classes("text-xs font-mono font-bold tabular-nums")
+                        ui.linear_progress(value=q_ratio, show_value=False, color=q_col).props("rounded size=7px")
+
+            # 功能权益清单
+            feat_items = [
+                ("客户自助门户", bool(summary.get("allow_portal")), "support_agent"),
+                ("多公司集团总览", bool(summary.get("allow_group_cockpit")), "corporate_fare"),
+                ("AI 智能生凭证", bool(summary.get("allow_ai_write")), "smart_toy"),
+                ("MCP 外部协议", bool(summary.get("allow_mcp")), "hub"),
+            ]
+            with ui.row().classes("w-full items-center gap-2 flex-wrap pt-1"):
+                ui.label("功能权益：").classes("text-xs font-semibold").style("color:var(--c-text-secondary)")
+                for flbl, f_on, _ficon in feat_items:
+                    with ui.badge(color="positive" if f_on else "grey-5").props("outline"):
+                        ui.icon("check_circle" if f_on else "lock", size="13px").classes("mr-1")
+                        ui.label(flbl).classes("text-xs")
+
+    # ── 2. 卡密自助激活与续费卡片 ──
+    with ui.card().classes("w-full mb-3"):
+        with ui.card_section().classes("py-2.5 px-4 border-b border-grey-1"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("vpn_key", size="20px", color="primary")
+                ui.label("卡密自助激活 / 续费升级").classes("text-sm font-bold")
+        with ui.card_section().classes("py-3 px-4 gap-2"):
+            ui.label(
+                "输入平台发放的激活卡密（例如 NIVO-BUS-XXXX-XXXX-XXXX），一键升级或顺延套餐有效期并即时解除只读限制。"
+            ).classes("text-xs").style("color:var(--c-text-secondary)")
+            redeem_busy = {"active": False}
+            with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                key_inp = ui.input(
+                    label="激活卡密",
+                    placeholder="NIVO-PRO-XXXX-XXXX-XXXX",
+                ).props("outlined dense clearable").classes("flex-1 min-w-[220px]")
+
+                def _do_redeem():
+                    """以单飞防连点锁调用 EntitlementService.redeem_license_key 完成卡密激活并刷新页面与顶栏徽章。"""
+                    if redeem_busy["active"]:
+                        return
+                    raw_code = (key_inp.value or "").strip()
+                    if not raw_code:
+                        show_toast("请先输入激活卡密", "warning")
+                        return
+                    redeem_busy["active"] = True
+                    redeem_btn.disable()
+                    redeem_btn.props("loading")
+                    try:
+                        res = EntitlementService.redeem_license_key(actor, raw_code)
+                        state._dashboard_cache = None
+                        state._dashboard_cache_key = None
+                        key_inp.value = ""
+                        show_toast(str(res.get("message") or "卡密激活成功"), "success", duration=5000)
+                        _sync_plan_badges()
+                        refresh_main()
+                    except Exception as exc:
+                        show_toast(friendly_error(exc, "激活卡密"), "error")
+                    finally:
+                        redeem_busy["active"] = False
+                        if not getattr(redeem_btn, "is_deleted", False):
+                            redeem_btn.props(remove="loading")
+                            redeem_btn.enable()
+
+                redeem_btn = ui.button(
+                    "立即激活",
+                    icon="verified",
+                    color="primary",
+                    on_click=_do_redeem,
+                ).props("unelevated no-caps")
+
+    # ── 3. 平台超级管理员专属：批量发卡密 + 卡密台账 + 租户套餐总览后台 ──
+    if is_admin:
+        _render_admin_billing_console(actor)
+
+
+def _render_admin_billing_console(actor: dict):
+    """渲染平台超级管理员专属发卡密、卡密台账作废与租户套餐手工调整后台。"""
+    plan_opts = {
+        "pro": "专业单公司版（1套 / 3人 / 300次OCR）",
+        "business": "多公司集团版（5套 / 10人 / 不限OCR / 含集团总览）",
+        "agency": "财税代账机构版（50套 / 不限人 / 不限OCR）",
+        "trial": "多公司体验版（5套 / 10人 / 200次OCR）",
+    }
+    dur_opts = {30: "30 天", 90: "90 天", 180: "180 天", 365: "365 天（1年）"}
+
+    # ── 3A. 批量生成激活卡密 ──
+    with ui.card().classes("w-full mb-3"):
+        with ui.card_section().classes("py-2.5 px-4 border-b border-grey-1"):
+            with ui.row().classes("items-center justify-between flex-wrap gap-2"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("confirmation_number", size="20px", color="primary")
+                    ui.label("管理员发卡台 · 批量生成激活卡密").classes("text-sm font-bold")
+                ui.badge("仅平台超级管理员可见", color="deep-orange").props("outline")
+
+        with ui.card_section().classes("py-3 px-4 gap-2.5"):
+            with ui.row().classes("w-full gap-2 flex-wrap"):
+                gen_plan = ui.select(options=plan_opts, value="business", label="目标套餐 *").props("outlined dense").classes("flex-1 min-w-[220px]")
+                gen_dur = ui.select(options=dur_opts, value=365, label="有效天数 *").props("outlined dense").classes("w-40 min-w-[140px]")
+                gen_cnt = ui.number("生成张数 (1–20)", value=1, min=1, max=20, precision=0).props("outlined dense").classes("w-36 min-w-[130px]")
+            with ui.row().classes("w-full gap-2 flex-wrap"):
+                gen_max_l = ui.number("自定义账套上限（0=默认）", value=0, min=0, max=500, precision=0).props("outlined dense").classes("w-48 min-w-[160px]")
+                gen_max_m = ui.number("自定义成员上限（0=默认）", value=0, min=0, max=500, precision=0).props("outlined dense").classes("w-48 min-w-[160px]")
+                gen_note = ui.input("批次备注（选填）", placeholder="例如：种子内测首批 / 张总续费").props("outlined dense").classes("flex-1 min-w-[180px]")
+
+            gen_out_box = ui.column().classes("w-full gap-2")
+            gen_busy = {"active": False}
+
+            def _do_generate_keys():
+                """以防连点锁批量生成激活卡密并在页面展示一次性明文复制区。"""
+                if gen_busy["active"]:
+                    return
+                cnt_val = int(gen_cnt.value or 1)
+                if cnt_val < 1 or cnt_val > 20:
+                    show_toast("单次生成张数须在 1 到 20 张之间", "warning")
+                    return
+                c_l = int(gen_max_l.value or 0)
+                c_m = int(gen_max_m.value or 0)
+                gen_busy["active"] = True
+                gen_btn.disable()
+                gen_btn.props("loading")
+                try:
+                    created = EntitlementService.generate_license_keys(
+                        actor,
+                        plan_code=gen_plan.value or "business",
+                        duration_days=int(gen_dur.value or 365),
+                        count=cnt_val,
+                        max_ledgers=(c_l if c_l > 0 else None),
+                        max_members=(c_m if c_m > 0 else None),
+                        batch_note=(gen_note.value or "").strip(),
+                    ) or []
+                    codes_list = [str(item.get("code") or "") for item in created if item.get("code")]
+                    joined_codes = "\n".join(codes_list)
+                    gen_out_box.clear()
+                    with gen_out_box:
+                        with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                            ui.label(
+                                f"已生成 {len(codes_list)} 张卡密（明文仅展示一次，库内仅存 SHA-256 哈希，请立即复制保存）："
+                            ).classes("text-xs font-bold text-teal-8")
+
+                            def _copy_all(txt=joined_codes):
+                                """将本次生成的全部明文卡密一键复制到剪贴板。"""
+                                payload = json.dumps(txt)
+                                ui.run_javascript(
+                                    f"if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText({payload}).catch(function(){{}});}}"
+                                )
+                                show_toast(f"已复制 {len(codes_list)} 张卡密到剪贴板", "success")
+
+                            ui.button("一键复制全部卡密", icon="content_copy", color="primary", on_click=_copy_all).props("dense outline no-caps size=sm")
+                        ui.label(joined_codes).classes("w-full billing-key-output")
+                    show_toast(f"成功生成 {len(codes_list)} 张激活卡密", "success")
+                    _render_keys_list()
+                except Exception as exc:
+                    show_toast(friendly_error(exc, "生成激活卡密"), "error")
+                finally:
+                    gen_busy["active"] = False
+                    if not getattr(gen_btn, "is_deleted", False):
+                        gen_btn.props(remove="loading")
+                        gen_btn.enable()
+
+            with ui.row().classes("w-full justify-end"):
+                gen_btn = ui.button("批量生成卡密", icon="add_card", color="primary", on_click=_do_generate_keys).props("unelevated no-caps")
+
+    # ── 3B. 卡密台账列表（支持按状态筛选与作废未使用卡密）──
+    key_filter = {"status": "all"}
+    with ui.card().classes("w-full mb-3"):
+        with ui.card_section().classes("py-2.5 px-4 border-b border-grey-1"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("receipt_long", size="20px", color="primary")
+                    ui.label("卡密台账管理").classes("text-sm font-bold")
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    status_sel = ui.select(
+                        options={"all": "全部状态", "unused": "未使用", "redeemed": "已兑换", "revoked": "已作废"},
+                        value="all",
+                        label="状态筛选",
+                    ).props("outlined dense").classes("w-32")
+                    ui.button("刷新台账", icon="refresh", on_click=lambda: _render_keys_list()).props("flat dense no-caps size=sm")
+
+        keys_box = ui.column().classes("w-full")
+
+        def _render_keys_list():
+            """按状态筛选加载并重绘卡密台账表格。"""
+            keys_box.clear()
+            st_arg = None if key_filter["status"] == "all" else key_filter["status"]
+            try:
+                klist = EntitlementService.list_license_keys(actor, status=st_arg, limit=200) or []
+            except Exception as exc:
+                with keys_box:
+                    ui.label(friendly_error(exc, "查询卡密台账")).classes("text-xs text-negative p-3")
+                return
+
+            with keys_box:
+                if not klist:
+                    ui.label("暂无符合条件的卡密记录").classes("text-xs py-4 text-center w-full").style("color:var(--c-text-muted)")
+                    return
+                k_cols = [
+                    {"name": "code_prefix", "label": "脱敏前缀", "field": "code_prefix", "align": "left"},
+                    {"name": "plan_name", "label": "套餐", "field": "plan_name", "align": "center"},
+                    {"name": "duration_days", "label": "天数", "field": "duration_txt", "align": "center"},
+                    {"name": "status", "label": "状态", "field": "status_lbl", "align": "center"},
+                    {"name": "redeemed_by", "label": "兑换人", "field": "redeemed_by", "align": "center"},
+                    {"name": "batch_note", "label": "批次备注", "field": "batch_note", "align": "left"},
+                    {"name": "created_at", "label": "创建时间", "field": "created_at", "align": "center"},
+                    {"name": "actions", "label": "操作", "field": "id", "align": "center"},
+                ]
+                k_rows = []
+                for k in klist:
+                    sl, sc = _KEY_STATUS_META.get(str(k.get("status") or ""), (str(k.get("status") or ""), "grey"))
+                    k_rows.append({
+                        "id": int(k["id"]),
+                        "code_prefix": str(k.get("code_prefix") or "—"),
+                        "plan_name": str(k.get("plan_name") or k.get("plan_code") or "—"),
+                        "duration_txt": f"{int(k.get('duration_days') or 0)} 天",
+                        "status_lbl": sl,
+                        "status_color": sc,
+                        "is_unused": str(k.get("status") or "") == "unused",
+                        "redeemed_by": str(k.get("redeemed_by_name") or "—"),
+                        "batch_note": str(k.get("batch_note") or "—"),
+                        "created_at": str(k.get("created_at") or "")[:16],
+                    })
+                with ui.element("div").classes("gc-table-scroll"):
+                    ktbl = ui.table(columns=k_cols, rows=k_rows, row_key="id", pagination={"rowsPerPage": 10}).props("dense flat").classes("w-full text-xs")
+                    ktbl.add_slot("body-cell-status", r"""
+                        <q-td key="status" :props="props">
+                            <q-badge :color="props.row.status_color" :label="props.row.status_lbl" size="sm" />
+                        </q-td>
+                    """)
+                    ktbl.add_slot("body-cell-actions", r"""
+                        <q-td key="actions" :props="props">
+                            <q-btn v-if="props.row.is_unused" flat dense no-caps size="sm" color="negative" icon="block" label="作废"
+                                   @click="$parent.$emit('revoke_key', props.row.id)" />
+                            <span v-else class="text-grey-5">—</span>
+                        </q-td>
+                    """)
+
+                    def _on_revoke(ev):
+                        """作废指定的未使用卡密并刷新台账列表。"""
+                        kid = int(_event_single_arg(ev))
+                        try:
+                            EntitlementService.revoke_license_key(actor, kid)
+                            show_toast("卡密已作废", "warning")
+                            _render_keys_list()
+                        except Exception as exc:
+                            show_toast(friendly_error(exc, "作废卡密"), "error")
+
+                    ktbl.on("revoke_key", _on_revoke)
+
+        def _on_status_change(e):
+            """切换卡密状态筛选器并重新加载台账。"""
+            key_filter["status"] = e.value or "all"
+            _render_keys_list()
+
+        status_sel.on_value_change(_on_status_change)
+        _render_keys_list()
+
+    # ── 3C. 租户套餐总览表（支持管理员手动调整任意企业套餐/延期）──
+    with ui.card().classes("w-full"):
+        with ui.card_section().classes("py-2.5 px-4 border-b border-grey-1"):
+            with ui.row().classes("w-full items-center justify-between flex-wrap gap-2"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("domain", size="20px", color="primary")
+                    ui.label("企业租户套餐总览").classes("text-sm font-bold")
+                ui.button("刷新租户", icon="refresh", on_click=lambda: _render_tenants_list()).props("flat dense no-caps size=sm")
+
+        tenants_box = ui.column().classes("w-full")
+
+        def _render_tenants_list():
+            """加载并重绘全部企业租户套餐与配额使用情况表。"""
+            tenants_box.clear()
+            try:
+                tlist = EntitlementService.list_tenant_entitlements(actor, limit=200) or []
+            except Exception as exc:
+                with tenants_box:
+                    ui.label(friendly_error(exc, "查询租户套餐总览")).classes("text-xs text-negative p-3")
+                return
+
+            with tenants_box:
+                if not tlist:
+                    ui.label("暂无租户套餐记录").classes("text-xs py-4 text-center w-full").style("color:var(--c-text-muted)")
+                    return
+                t_by_uid = {int(t["owner_user_id"]): t for t in tlist if t.get("owner_user_id") is not None}
+                t_cols = [
+                    {"name": "username", "label": "负责人账号", "field": "username_disp", "align": "left"},
+                    {"name": "role_label", "label": "角色", "field": "role_label", "align": "center"},
+                    {"name": "plan_name", "label": "当前套餐", "field": "plan_name", "align": "center"},
+                    {"name": "badge", "label": "状态", "field": "badge_label", "align": "center"},
+                    {"name": "expires", "label": "到期日", "field": "expires_txt", "align": "center"},
+                    {"name": "ledgers_q", "label": "账套配额", "field": "ledgers_q", "align": "center"},
+                    {"name": "members_q", "label": "成员配额", "field": "members_q", "align": "center"},
+                    {"name": "ocr_q", "label": "本月OCR", "field": "ocr_q", "align": "center"},
+                    {"name": "actions", "label": "操作", "field": "owner_user_id", "align": "center"},
+                ]
+                t_rows = []
+                for t in tlist:
+                    ouid = int(t.get("owner_user_id") or 0)
+                    uname = str(t.get("username") or f"u#{ouid}")
+                    dname = str(t.get("display_name") or "").strip()
+                    l_q, _, _ = _quota_ratio(t.get("used_ledgers", 0), t.get("max_ledgers", -1))
+                    m_q, _, _ = _quota_ratio(t.get("used_members", 0), t.get("max_members", -1))
+                    o_q, _, _ = _quota_ratio(t.get("ocr_used_count", 0), t.get("max_ocr_per_month", -1))
+                    t_rows.append({
+                        "owner_user_id": ouid,
+                        "username_disp": f"{uname} ({dname})" if dname and dname != uname else uname,
+                        "role_label": str(t.get("role_label") or t.get("role") or "—"),
+                        "plan_name": str(t.get("plan_name") or t.get("plan_code") or "—"),
+                        "badge_label": str(t.get("badge_label") or t.get("status") or "正常"),
+                        "badge_color": _BILLING_TONE_COLORS.get(str(t.get("badge_tone") or "info"), "primary"),
+                        "expires_txt": str(t.get("expires_at") or "永久")[:10],
+                        "ledgers_q": l_q,
+                        "members_q": m_q,
+                        "ocr_q": o_q,
+                    })
+                with ui.element("div").classes("gc-table-scroll"):
+                    ttbl = ui.table(columns=t_cols, rows=t_rows, row_key="owner_user_id", pagination={"rowsPerPage": 12}).props("dense flat").classes("w-full text-xs")
+                    ttbl.add_slot("body-cell-badge", r"""
+                        <q-td key="badge" :props="props">
+                            <q-badge :color="props.row.badge_color" :label="props.row.badge_label" size="sm" />
+                        </q-td>
+                    """)
+                    ttbl.add_slot("body-cell-actions", r"""
+                        <q-td key="actions" :props="props">
+                            <q-btn flat dense no-caps size="sm" color="primary" icon="tune" label="调整套餐"
+                                   @click="$parent.$emit('assign_plan', props.row.owner_user_id)" />
+                        </q-td>
+                    """)
+                    ttbl.on("assign_plan", lambda ev: _show_admin_assign_plan_dialog(
+                        actor, t_by_uid.get(int(_event_single_arg(ev))), on_done=_render_tenants_list
+                    ))
+
+        _render_tenants_list()
+
+
+def _show_admin_assign_plan_dialog(actor: dict, tenant_row: dict | None, on_done=None):
+    """弹出管理员手动为指定企业租户调整套餐档位、延期天数与状态对话框。"""
+    if not tenant_row:
+        return
+    owner_uid = int(tenant_row["owner_user_id"])
+    uname = str(tenant_row.get("username") or f"用户#{owner_uid}")
+    plan_opts = {
+        "free": "免费基础版（永久 1套/1人/20 OCR）",
+        "trial": "多公司体验版（5套/10人/200 OCR）",
+        "pro": "专业单公司版（1套/3人/300 OCR）",
+        "business": "多公司集团版（5套/10人/不限 OCR）",
+        "agency": "财税代账机构版（50套/不限人/不限 OCR）",
+    }
+    status_opts = {
+        "active": "正常启用",
+        "expired_readonly": "到期只读保护",
+        "suspended": "已暂停",
+    }
+
+    dlg = ui.dialog()
+    busy = {"active": False}
+    with dlg, ui.card().classes("w-[480px] max-w-[95vw] max-h-[90vh] overflow-y-auto"):
+        with ui.card_section():
+            ui.label(f"调整企业套餐 · {uname}").classes("text-base font-bold")
+            ui.label("可手工切换套餐档位、续期天数或调整状态，即时生效并写入审计日志。").classes("text-xs mt-1").style("color:var(--c-text-muted)")
+        with ui.card_section().classes("pt-0 gap-2.5"):
+            cur_plan = str(tenant_row.get("plan_code") or "business")
+            if cur_plan not in plan_opts:
+                cur_plan = "business"
+            p_sel = ui.select(options=plan_opts, value=cur_plan, label="目标套餐 *").props("outlined dense").classes("w-full")
+            d_inp = ui.number("授权有效天数（0 表示免费版永久或按默认）", value=365, min=0, max=3650, precision=0).props("outlined dense").classes("w-full")
+            st_cur = str(tenant_row.get("status") or "active")
+            if st_cur not in status_opts:
+                st_cur = "active"
+            s_sel = ui.select(options=status_opts, value=st_cur, label="权益状态").props("outlined dense").classes("w-full")
+            n_inp = ui.input("调整备注", value=str(tenant_row.get("note") or ""), placeholder="例如：线下已收年费 / 内测延期").props("outlined dense").classes("w-full")
+
+        def _do_assign():
+            """以防连点锁提交管理员手动套餐调整并刷新租户列表。"""
+            if busy["active"]:
+                return
+            busy["active"] = True
+            save_btn.disable()
+            save_btn.props("loading")
+            try:
+                pcode = p_sel.value or "business"
+                days_val = int(d_inp.value or 0)
+                EntitlementService.admin_assign_plan(
+                    actor,
+                    owner_uid,
+                    pcode,
+                    duration_days=(days_val if days_val > 0 else None),
+                    status=s_sel.value or "active",
+                    note=(n_inp.value or "").strip(),
+                )
+                show_toast(f"已更新「{uname}」的企业套餐配置", "success")
+                dlg.close()
+                _sync_plan_badges()
+                if callable(on_done):
+                    on_done()
+            except Exception as exc:
+                show_toast(friendly_error(exc, "调整租户套餐"), "error")
+            finally:
+                busy["active"] = False
+                if not getattr(save_btn, "is_deleted", False):
+                    save_btn.props(remove="loading")
+                    save_btn.enable()
+
+        with ui.card_section().classes("row justify-end gap-2 pt-0"):
+            ui.button("取消", on_click=dlg.close).props("flat no-caps")
+            save_btn = ui.button("确认调整", icon="check_circle", color="primary", on_click=_do_assign).props("unelevated no-caps")
+    dlg.open()

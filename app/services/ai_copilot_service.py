@@ -1093,8 +1093,13 @@ class AiCopilotService:
         month: Optional[int] = None,
         actor: Optional[dict] = None,
     ) -> dict:
-        """统一处理对话中上传的多格式财务文档，自动分流发票/回单/银行流水/合同制度并按角色应用只读保护。"""
+        """统一处理对话中上传的多格式财务文档，自动分流发票/回单/银行流水/合同制度并按角色应用只读保护与月度 OCR 额度扣减。"""
         read_only = cls._is_actor_read_only(actor, int(ledger_id))
+        if actor is not None:
+            ext = os.path.splitext(os.path.basename(str(filename or "")))[1].lower()
+            if ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".pdf"):
+                from app.services.entitlement_service import EntitlementService
+                EntitlementService.consume_ocr_quota(actor, ledger_id=int(ledger_id))
         res = cls._process_chat_document_core(ledger_id, filename, content, year=year, month=month)
         return cls._apply_read_only_guard(res, read_only)
 
@@ -1425,6 +1430,8 @@ class AiCopilotService:
         """将互动 `voucher_draft` 卡片安全保存为账套 `draft` 草稿凭证（强校验 `ai_write_voucher`、借贷平衡、结账锁与 5 秒防连点去重）。"""
         lid = int(ledger_id)
         if actor is not None:
+            from app.services.entitlement_service import EntitlementService
+            EntitlementService.assert_feature_allowed(actor, "ai_write", ledger_id=lid)
             if AiCopilotService._is_actor_read_only(actor, lid):
                 raise PermissionError("当前角色处于 AI 经营参谋只读分析模式，禁止直接保存草稿凭证")
             if user_id is None:

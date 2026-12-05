@@ -327,6 +327,51 @@ def init_db():
     """)
     c.execute("CREATE INDEX IF NOT EXISTS idx_user_ledgers_user ON user_ledgers(user_id)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_user_ledgers_ledger ON user_ledgers(ledger_id)")
+
+    # 商业化套餐权益表与激活卡密表（幂等无损建表，仅存卡密 SHA-256 哈希）
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS tenant_entitlements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_user_id INTEGER UNIQUE NOT NULL,
+            plan_code TEXT NOT NULL DEFAULT 'trial',
+            status TEXT NOT NULL DEFAULT 'active',
+            expires_at TEXT,
+            max_ledgers INTEGER NOT NULL DEFAULT 5,
+            max_members INTEGER NOT NULL DEFAULT 10,
+            max_ocr_per_month INTEGER NOT NULL DEFAULT 200,
+            allow_portal INTEGER NOT NULL DEFAULT 1,
+            allow_ai_write INTEGER NOT NULL DEFAULT 1,
+            allow_mcp INTEGER NOT NULL DEFAULT 1,
+            allow_group_cockpit INTEGER NOT NULL DEFAULT 1,
+            ocr_used_month TEXT,
+            ocr_used_count INTEGER NOT NULL DEFAULT 0,
+            note TEXT,
+            updated_at TEXT DEFAULT (datetime('now','localtime')),
+            created_at TEXT DEFAULT (datetime('now','localtime')),
+            FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_tenant_entitlements_owner ON tenant_entitlements(owner_user_id)")
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS license_keys (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code_hash TEXT UNIQUE NOT NULL,
+            code_prefix TEXT NOT NULL,
+            plan_code TEXT NOT NULL,
+            duration_days INTEGER NOT NULL DEFAULT 365,
+            custom_max_ledgers INTEGER,
+            custom_max_members INTEGER,
+            status TEXT NOT NULL DEFAULT 'unused',
+            created_by INTEGER,
+            redeemed_by INTEGER,
+            redeemed_at TEXT,
+            expires_at TEXT,
+            batch_note TEXT,
+            created_at TEXT DEFAULT (datetime('now','localtime'))
+        )
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_license_keys_hash ON license_keys(code_hash)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_license_keys_status ON license_keys(status)")
     try:
         c.execute("""
             INSERT INTO user_ledgers (user_id, ledger_id, role_in_ledger, is_default)

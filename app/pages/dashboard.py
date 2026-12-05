@@ -318,6 +318,11 @@ def render_dashboard():
         state.show_onboarding = not _show_guide
         refresh_main()
 
+    _can_group_cockpit = bool(
+        _is_platform_admin
+        or (_auth_ledger_cnt >= 2 and (_user or {}).get("role") != "client_portal")
+    )
+
     # ── Zone 0：34px 极简金融终端遥测条 + 角色工作台身份横幅 ──
     _workbench_titles = {
         ROLE_ADMIN: "平台运维驾驶舱",
@@ -350,6 +355,9 @@ def render_dashboard():
                     ui.element("span").classes("telemetry-sep")
                     ui.label(f"授权账套 {_auth_ledger_cnt} 套").classes("telemetry-item")
         with ui.row().classes("telemetry-actions-row"):
+            if _can_group_cockpit:
+                ui.button("集团总览", icon="corporate_fare", color=None, on_click=lambda: navigate("group_cockpit")) \
+                    .props("flat dense no-caps size=xs").classes("telemetry-btn")
             ui.button("收起引导" if _show_guide else "使用引导", color=None, on_click=_toggle_onboarding) \
                 .props("flat dense no-caps size=xs").classes("telemetry-btn")
             ui.button("刷新", icon="refresh", color=None, on_click=_refresh_dashboard) \
@@ -534,10 +542,12 @@ def render_dashboard():
             with ui.card_section().classes("py-2 px-3"):
                 with ui.column().classes("gap-1"):
                     _quick_actions = []
+                    if _can_group_cockpit:
+                        _quick_actions.append(("group_cockpit", "corporate_fare", "多公司集团总览", "var(--c-primary)", None))
                     if _can_create_v:
-                        _quick_actions.append(("journal_form", "add", "新增凭证", "var(--c-primary)", None))
+                        _quick_actions.append(("journal_form", "add", "新增凭证", "" if _can_group_cockpit else "var(--c-primary)", None))
                     else:
-                        _quick_actions.append(("charts", "show_chart", "经营趋势分析", "var(--c-primary)", None))
+                        _quick_actions.append(("charts", "show_chart", "经营趋势分析", "" if _can_group_cockpit else "var(--c-primary)", None))
                     _quick_actions.extend([
                         ("accounts",         "table_chart",     "科目余额",   "", None),
                         ("balance_sheet",    "account_balance", "资产负债表", "", None),
