@@ -1,11 +1,12 @@
 """凭证 + 凭证明细模型"""
-from sqlalchemy import Column, Integer, Text, String, Float, ForeignKey, Boolean, Index
+from sqlalchemy import Column, Integer, Text, Float, ForeignKey, Index
 from sqlalchemy.orm import relationship
 from .base import Base
-from .mixins import TimestampMixin, CreatedAtMixin
+from .mixins import TimestampMixin
 
 
 class Voucher(Base, TimestampMixin):
+    """记账凭证主表模型（表 `vouchers`，管理凭证号、日期、摘要、借贷合计与审批过账状态）。"""
     __tablename__ = "vouchers"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -38,6 +39,7 @@ class Voucher(Base, TimestampMixin):
 
 
 class JournalEntry(Base):
+    """记账凭证借贷分录明细模型（表 `journal_entries`，记录科目、借贷金额、摘要与现金流标记）。"""
     __tablename__ = "journal_entries"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

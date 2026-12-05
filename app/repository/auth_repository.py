@@ -1,5 +1,5 @@
 """认证与审计仓储 — 管理用户账号、角色状态及系统操作审计日志。"""
-from sqlalchemy import select, and_
+from sqlalchemy import select
 from app.models.user import User
 from app.models.audit_log import AuditLog
 from app.models.base import get_db as _default_get_db, get_db, get_read_db

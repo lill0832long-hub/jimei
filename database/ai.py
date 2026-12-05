@@ -1,6 +1,6 @@
 """底层数据库模块：智能做账规则与只读查询域。"""
 
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, DB_PATH, clear_query_cache
 
 def get_ai_rules_complex(active_only=True) -> list:
     """获取所有复合业务规则"""

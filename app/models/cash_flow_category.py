@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin, SoftDeleteMixin
 
 
 class CashFlowCategory(Base, CreatedAtMixin, SoftDeleteMixin):
+    """现金流量项目分类字典模型（表 `cash_flow_categories`，区分经营、投资与筹资活动方向）。"""
     __tablename__ = "cash_flow_categories"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

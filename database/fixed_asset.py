@@ -1,6 +1,6 @@
 """底层数据库模块：固定资产台账与月度折旧域。"""
 
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, clear_query_cache
 
 def create_fixed_asset(ledger_id, asset_code, asset_name, original_value,
                        useful_life_months, category_id=None, purchase_date=None,

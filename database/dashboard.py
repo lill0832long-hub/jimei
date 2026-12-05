@@ -1,6 +1,6 @@
 """底层数据库模块：仪表盘指标与趋势汇总查询域。"""
 
-from .connection import get_conn, transaction, DB_PATH
+from .connection import get_conn
 
 def get_dashboard_kpi(ledger_id, year, month):
     """获取仪表盘 KPI 数据"""

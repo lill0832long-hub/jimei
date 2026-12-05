@@ -68,14 +68,7 @@
         return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
     }
 
-    // 检测当前页面是否挂载手机吸底操作条并同步 body 底部净空标记
-    function _syncMobileStickyBarFlag() {
-        if (!document.body) return;
-        var hasBar = Boolean(document.querySelector('.mobile-sticky-action-bar, .vc-mobile-sticky-bar'));
-        document.body.classList.toggle('has-mobile-sticky-bar', hasBar);
-    }
-
-    // 移动端表单/卡片金额输入框聚焦时平滑滚入可视居中区，防止软键盘与吸底操作条遮挡
+    // 移动端表单/卡片金额输入框聚焦时平滑滚入可视居中区，防止软键盘遮挡
     function _scrollFocusedInputIntoView(targetEl) {
         if (!_isDrawerMode() || !targetEl || !targetEl.tagName) return;
         var tag = targetEl.tagName.toUpperCase();
@@ -1134,37 +1127,12 @@
             _syncBottomNavActive(pageKey);
             _syncSidebarCapsule(true);
             _scrollActiveTabIntoView();
-            setTimeout(_syncMobileStickyBarFlag, 80);
-        },
-        // 重新计算并对齐滑动选中胶囊位置
-        syncCapsule: function(animate) {
-            _syncSidebarCapsule(Boolean(animate));
-        },
-        // 切换指定一级手风琴分组展开/收起状态
-        toggleGroup: function(gkey) {
-            _toggleGroup(gkey);
-        },
-        // 强制展开指定一级手风琴分组
-        openGroup: function(gkey) {
-            _setOpenGroup(gkey, true, true);
         },
         // 切换桌面端侧边栏展开/折叠模式
         toggleCollapse: function() {
             var sidebar = _getSidebar();
             if (!sidebar || _isDrawerMode()) return;
             _setCollapsed(!sidebar.classList.contains('sidebar-collapsed'), true, true);
-        },
-        // 按像素值设置并持久化桌面端侧边栏宽度
-        setWidth: function(px) {
-            var sidebar = _getSidebar();
-            if (!sidebar) return;
-            var clamped = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(Number(px) || DEFAULT_WIDTH)));
-            _savedWidth = clamped;
-            _lsSet(LS_WIDTH, String(clamped));
-            if (!_isDrawerMode() && !sidebar.classList.contains('sidebar-collapsed')) {
-                _applyWidth(sidebar, clamped, true);
-                _scheduleCapsuleSettle(335, false);
-            }
         },
         // 一键恢复侧边栏默认分组与子项排序
         resetOrder: function() {
@@ -1174,10 +1142,6 @@
             _lsRemove(LS_ORDER);
             _updateCustomOrderFlag(sidebar);
             _syncSidebarCapsule(true);
-        },
-        // 读取当前侧边栏排序快照
-        getOrder: function() {
-            return _readCurrentOrder(_getSidebar());
         },
         // 移动端/竖屏平板打开侧边抽屉并锁定背景滚动
         openDrawer: function() {
@@ -1292,13 +1256,13 @@
         _scheduleChartResize(isOrientationChange ? 150 : 110, Boolean(isOrientationChange || modeChanged));
     }
 
+    // 对外挂载响应式壳层与图表自适应调度接口
     window.nivoResponsive = {
         getMode: _getViewportMode,
         isDrawerMode: _isDrawerMode,
         resizeAllCharts: _resizeAllCharts,
         scheduleChartResize: _scheduleChartResize,
-        syncLayout: _syncResponsiveLayout,
-        syncStickyBar: _syncMobileStickyBarFlag
+        syncLayout: _syncResponsiveLayout
     };
 
     // ── 凭证录入表格全局交互引擎（置于全局 script.js，杜绝 SPA 切页后 v5collectEntries 未定义） ──
@@ -1321,8 +1285,6 @@
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;');
     }
-
-    window.v5init = true;
 
     // 实时重算凭证分录表格的借贷方合计金额、行序号与借贷平衡提示
     window.v5calcTotals = function(scopeTable) {
@@ -1443,20 +1405,6 @@
             window.v5calcTotals(table);
         }
     });
-
-    // ── 手机端快捷导航函数（优先触发 NiceGUI 真实 SPA 路由按钮，零整页刷新） ──
-    window.navigateTo = function(page) {
-        if (!page) return;
-        _syncBottomNavActive(page);
-        _markClientNavStart();
-        window.sidebarCtrl.closeDrawer();
-        var realBtn = document.querySelector('.sidebar-nav .sidebar-menu-item[data-page="' + page + '"]');
-        if (realBtn) {
-            realBtn.click();
-            return;
-        }
-        window.location.href = '/?page=' + encodeURIComponent(page);
-    };
 
     // ── KPI 卡片克制光标光斑 + 边框提亮 + ≤2.2° 轻微 3D 倾斜（触控设备自动跳过） ──
     var _activeTiltCard = null;
@@ -1601,6 +1549,7 @@
         }
         bootSidebar();
 
+        // 幂等绑定窗口加载、屏幕旋转、尺寸变化与软键盘视口监听（防止 SPA 重复注册）
         if (!window.__nivoViewportEventsBound) {
             window.__nivoViewportEventsBound = true;
             _lastViewportWidth = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
@@ -1609,7 +1558,6 @@
                 _initSidebar(false);
                 _syncResponsiveLayout(false);
                 _syncVisualViewport();
-                _syncMobileStickyBarFlag();
             });
             window.addEventListener('orientationchange', function() {
                 _syncResponsiveLayout(true);
@@ -1621,7 +1569,6 @@
                     _lastViewportWidth = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
                     _syncResponsiveLayout(true);
                     _syncVisualViewport();
-                    _syncMobileStickyBarFlag();
                 }, 180);
             });
             window.addEventListener('resize', function() {
@@ -1637,7 +1584,6 @@
                 _resizeTimer = setTimeout(function() {
                     _resizeTimer = null;
                     _syncResponsiveLayout(false);
-                    _syncMobileStickyBarFlag();
                 }, 95);
             });
             if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {

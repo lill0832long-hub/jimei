@@ -1,7 +1,6 @@
 """账套管理仓储 — 管理多企业核算账套基础配置与生命周期。"""
 from sqlalchemy import select, text
 from app.models.ledger import Ledger
-from app.models.voucher import Voucher, JournalEntry
 from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from app.models.account import Account
 from .base import BaseRepository

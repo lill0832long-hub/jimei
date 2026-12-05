@@ -1,3 +1,4 @@
+"""新账套初始化向导 — 企业建账配置、会计准则与标准科目体系初始化及初始操作引导。"""
 from datetime import datetime
 from nicegui import ui
 from app.components.state import state

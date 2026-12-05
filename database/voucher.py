@@ -3,7 +3,7 @@
 import json
 import logging
 import sqlite3
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, transaction, clear_query_cache
 
 logger = logging.getLogger(__name__)
 from .audit import add_audit_log

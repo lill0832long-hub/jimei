@@ -107,19 +107,19 @@ a, button, input, select, textarea,
 }
 
 /* ===== 字号与标题字体层级（标题统一使用商用安全无衬线加粗） ===== */
-.text-h4, .text-h5, .text-h6, .page-title,
-.card-title, .section-title, .section-header-title,
-.chart-card__title, .report-header__title, .reports-toolbar__title,
+.text-h4, .text-h5, .text-h6,
+.section-title,
+.chart-card__title, .report-header__title,
 .tb-grid-card__title, .vc-doc-title {
     font-family: var(--font-display) !important;
     font-weight: 700 !important;
 }
-.text-h4, .text-h5, .text-h6, .page-title {
+.text-h4, .text-h5, .text-h6 {
     font-size: 18px !important;
     line-height: 1.4 !important;
     color: var(--c-text-primary);
 }
-.card-title, .section-title {
+.section-title {
     font-size: 15px !important;
     line-height: 1.4 !important;
     color: var(--c-text-primary);
@@ -334,18 +334,6 @@ body, p, .q-table td, .q-btn, .q-item__label {
     display: flex;
     flex-direction: column;
     justify-content: center;
-}
-.kpi-value {
-    font-family: var(--font-mono) !important;
-    font-size: clamp(13px, 1.10vw, 17.5px) !important;
-    font-weight: 700 !important;
-    color: var(--c-text-primary) !important;
-    line-height: 1.28 !important;
-    white-space: nowrap !important;
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-    font-variant-numeric: tabular-nums !important;
-    letter-spacing: -0.02em;
 }
 .kpi-trend {
     padding: 2px 7px;

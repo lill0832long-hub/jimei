@@ -3,7 +3,6 @@ from sqlalchemy import select, func, and_, case, text
 from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from app.models.voucher import Voucher, JournalEntry
 from app.models.account import Account
-from app.models.opening_balance import OpeningBalance
 from app.repository._dialect import not_closing_sql
 from app.repository.cash_flow_repository import not_closing_voucher_expr
 

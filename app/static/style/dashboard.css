@@ -514,9 +514,6 @@
     to   { --kpi-beam-angle: 360deg; }
 }
 
-.kpi-card .kpi-value {
-    transition: color var(--duration-normal) var(--anim-smooth);
-}
 .kpi-card[data-color]::before {
     background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.42), transparent) !important;
     height: 1px !important;
@@ -649,6 +646,8 @@
 .chart-tab-panel {
     width: 100% !important;
     min-width: 0;
+    padding: 0 !important;
+    background: transparent !important;
 }
 .chart-tab-panel > * {
     width: 100%;
@@ -748,6 +747,8 @@
     font-weight: 600 !important;
     color: var(--c-text-secondary) !important;
     min-width: 100px !important;
+    flex-shrink: 0;
+    white-space: nowrap;
     transition: color 0.12s ease, background-color 0.12s ease !important;
 }
 .chart-tabs .q-tab:not(.q-tab--active) .q-tab__label { color: #5B6678; }
@@ -762,7 +763,6 @@
     margin-bottom: -1px !important;
 }
 .chart-tab-panels { background: transparent !important; }
-.chart-tab-panel  { padding: 0 !important; background: transparent !important; }
 
 .chart-card__subtitle {
     font-size: 12px;
@@ -942,10 +942,6 @@
     overflow-x: auto;
     overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
-}
-.chart-tabs .q-tab {
-    flex-shrink: 0;
-    white-space: nowrap;
 }
 
 @media (max-width: 960px) {

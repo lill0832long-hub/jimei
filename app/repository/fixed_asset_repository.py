@@ -1,5 +1,4 @@
 """固定资产仓储 — 管理固定资产卡片、折旧计提记录与清理处置数据。"""
-import math
 from sqlalchemy import select, and_, func
 from app.models.fixed_asset import FixedAsset, FaChange
 from app.models.fa_category import FaCategory

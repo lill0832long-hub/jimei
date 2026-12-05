@@ -40,6 +40,7 @@ _PERF_INDEX_SPECS = [
 
 
 def upgrade(bind=None) -> dict:
+    """幂等创建 23 项全链路查询性能优化复合索引，返回实际新建索引清单。"""
     import app.models  # noqa: F401
     from app.models.base import Base
 
@@ -69,6 +70,7 @@ def upgrade(bind=None) -> dict:
 
 
 def downgrade(bind=None) -> dict:
+    """回滚并安全删除本版本新增的全部性能优化复合索引。"""
     if bind is None:
         from alembic import op
         bind = op.get_bind()

@@ -1,3 +1,4 @@
+"""总分类账 — 按期间汇总展示各科目期初/借方/贷方/期末余额、明细钻取与 A4 账簿规范打印。"""
 import os
 from nicegui import ui
 from app.components.state import state

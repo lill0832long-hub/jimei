@@ -1,3 +1,4 @@
+"""凭证模板管理 — 常用分录模板维护、搜索筛选与一键带入凭证录入表单。"""
 from nicegui import ui
 from app.components.state import state
 from app.components.ui_helpers import show_toast, navigate, refresh_main

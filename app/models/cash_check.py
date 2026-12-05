@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin
 
 
 class CashCheck(Base, CreatedAtMixin):
+    """出纳库存现金盘点记录模型（表 `cash_checks`，记录盘点日期、账面余额、实盘金额与盘盈亏）。"""
     __tablename__ = "cash_checks"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

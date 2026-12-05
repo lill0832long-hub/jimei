@@ -109,6 +109,7 @@
     display: flex !important;
     flex-direction: column !important;
     margin: 0 !important;
+    contain: layout style;
 }
 
 /* 多卡片纵向列：保证左右栏底部精确对齐、列内卡片 100% 等宽 */
@@ -170,19 +171,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-/* 布局隔离，减少滚动与局部更新重排波及范围 */
-.panel-grid-2 > .q-card,
-.panel-grid-3 > .q-card,
-.panel-grid-4 > .q-card,
-.panel-split-1-2 > .q-card,
-.panel-split-2-1 > .q-card,
-.kpi-grid-3 > .q-card,
-.kpi-grid-4 > .q-card,
-.kpi-grid-5 > .q-card,
-.asset-card-grid > .q-card {
-    contain: layout style;
 }
 
 /* 低算力平板与手机端关闭全站卡片/切页挂载动画，消除 GPU 图层抖动与 300ms 点击延迟 */

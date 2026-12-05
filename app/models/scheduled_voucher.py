@@ -5,6 +5,7 @@ from .mixins import TimestampMixin, SoftDeleteMixin
 
 
 class ScheduledVoucher(Base, TimestampMixin, SoftDeleteMixin):
+    """周期性自动定时凭证模板任务模型（表 `scheduled_vouchers`，支持按月自动生成重复业务凭证）。"""
     __tablename__ = "scheduled_vouchers"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

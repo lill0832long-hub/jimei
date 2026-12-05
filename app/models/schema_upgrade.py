@@ -61,6 +61,7 @@ _INDEX_MIGRATIONS = [
 
 
 async def _ensure_schema_async(db_path: Optional[str] = None) -> dict:
+    """异步幂等校验并补齐缺失的数据表、扩展列与复合性能索引，返回新增列与索引清单。"""
     # 导入全部模型确保 Base.metadata 完整注册
     import app.models  # noqa: F401
 

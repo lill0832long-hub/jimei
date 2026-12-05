@@ -1,11 +1,10 @@
 """现金流量仓储 — 提供现金流量项目维护与直接法/间接法现金流量表异步查询。"""
-from sqlalchemy import select, func, case, and_, or_, text
+from sqlalchemy import select, func, case, and_, or_
 from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from app.models.voucher import Voucher, JournalEntry
 from app.models.account import Account
 from app.models.cash_flow_category import CashFlowCategory
 from app.repository._dialect import (
-    _JZ_CLOSE_GLOB,
     build_not_closing_voucher_expr,
     is_closing_vno_sql,
     not_closing_sql,
@@ -196,25 +195,6 @@ def _infer_cash_flow_from_rows(entry_rows: list) -> list:
                 "net": round(amount, 2) if is_in else round(-amount, 2),
             })
     return result_list
-
-
-def _aggregate_explicit_cf(entry_rows: list) -> list[tuple[str, float, float]]:
-    """从单期分录元组中汇总已显式标记 cash_flow_type 的借贷发生额。"""
-    grouped: dict[str, list[float]] = {}
-    for _, _, dr, cr, cf_type in entry_rows:
-        if not cf_type:
-            continue
-        acc = grouped.get(cf_type)
-        if acc is None:
-            acc = [0.0, 0.0]
-            grouped[cf_type] = acc
-        dr_f = float(dr or 0)
-        cr_f = float(cr or 0)
-        if dr_f > 0:
-            acc[0] += dr_f
-        if cr_f > 0:
-            acc[1] += cr_f
-    return [(k, v[0], v[1]) for k, v in sorted(grouped.items())]
 
 
 def _compute_merged_cf_buckets(entry_rows: list) -> dict:

@@ -1,6 +1,5 @@
 """底层数据库模块：默认标准会计科目体系初始化域。"""
 
-from .connection import get_conn, transaction, DB_PATH
 
 def _init_chart_of_accounts(c):
     """在科目表为空时批量写入默认小企业/企业通用标准会计科目表。"""

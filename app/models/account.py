@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin, SoftDeleteMixin
 
 
 class Account(Base, CreatedAtMixin, SoftDeleteMixin):
+    """会计科目主档模型（表 `accounts`，维护科目编码、名称、类别与层级关系）。"""
     __tablename__ = "accounts"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

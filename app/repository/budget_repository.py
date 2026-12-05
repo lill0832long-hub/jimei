@@ -1,5 +1,5 @@
 """预算管理仓储 — 管理账套年度/月度预算编制与执行监控数据。"""
-from sqlalchemy import select, and_, func, case, literal_column
+from sqlalchemy import select, and_, func
 from app.models.budget import Budget, BudgetExecution
 from app.models.voucher import Voucher, JournalEntry
 from app.models.base import get_db as _default_get_db, get_db, get_read_db

@@ -1,6 +1,6 @@
 """底层数据库模块：预算编制与执行对比查询域。"""
 
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, clear_query_cache
 
 def get_budgets(ledger_id: int, year: int, month: int = None) -> list:
     """获取预算列表"""

@@ -1,8 +1,7 @@
 """银行流水与交易分类仓储 — 提供银行 CSV 解析、智能分类引擎与分类规则管理。"""
 import csv
 import io
-from sqlalchemy import select, and_, func, text
-from app.models.voucher import Voucher, JournalEntry
+from sqlalchemy import text
 from app.models.base import get_db
 from .base import BaseRepository
 

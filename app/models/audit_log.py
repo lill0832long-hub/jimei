@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin
 
 
 class AuditLog(Base, CreatedAtMixin):
+    """财务操作审计日志模型（表 `audit_logs`，留存账套内关键增删改查与审批追踪记录）。"""
     __tablename__ = "audit_logs"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

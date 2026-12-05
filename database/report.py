@@ -1,7 +1,7 @@
 """底层数据库模块：财务报表核算与 PDF/CSV 导出域。"""
 
 from datetime import datetime
-from .connection import get_conn, transaction, DB_PATH
+from .connection import get_conn
 
 def get_balance_sheet(ledger_id, year, month) -> dict:
     """资产负债表 — 与 ReportRepository 完全对齐口径（支持子科目子树汇总、往来重分类、双准则权益与未结转损益）。"""

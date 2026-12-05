@@ -6,6 +6,7 @@ from .mixins import CreatedAtMixin
 
 
 class RevokedToken(Base, CreatedAtMixin):
+    """JWT 撤销黑名单持久化模型（表 `revoked_tokens`，保障登出、改密与停用账号后令牌即时失效）。"""
     __tablename__ = "revoked_tokens"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

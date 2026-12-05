@@ -29,7 +29,7 @@ engine = create_async_engine(
 
 @event.listens_for(engine.sync_engine, "connect")
 def _configure_sqlite_pragmas(dbapi_connection, connection_record):
-    """Configure SQLite foreign keys, one-time WAL mode, busy timeout, and RAM page/temp cache."""
+    """在 SQLite 连接建立时配置外键约束、一次性 WAL 模式、忙等待超时与内存页缓存。"""
     if not _is_sqlite:
         return
     cursor = dbapi_connection.cursor()
@@ -53,7 +53,10 @@ _async_session_factory = async_sessionmaker(
 
 
 class Base(DeclarativeBase):
+    """全系统 SQLAlchemy 声明式 ORM 实体基类。"""
+
     def __repr__(self):
+        """返回包含主键及关键字段的可读模型调试字符串。"""
         cols = list(self.__table__.columns.keys())
         # Show up to 3 key fields (id + first 2 non-id columns)
         key_cols = ["id"] + [c for c in cols if c != "id"][:(3 if len(cols) > 3 else 2)]
@@ -85,6 +88,7 @@ async def get_db():
 
 
 def _get_sqlite_write_lock() -> asyncio.Lock:
+    """获取当前事件循环绑定的 SQLite 写事务串行锁，防止并发发号与锁升级死锁。"""
     loop = asyncio.get_running_loop()
     lid = id(loop)
     lock = _WRITE_LOCKS.get(lid)

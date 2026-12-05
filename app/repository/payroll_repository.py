@@ -1,5 +1,5 @@
 """工资仓库：员工、月度记录和部门统计。"""
-from sqlalchemy import case, func, select
+from sqlalchemy import func, select
 
 from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from app.models.payroll import Employee, PayrollRecord

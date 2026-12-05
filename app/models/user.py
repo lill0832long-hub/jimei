@@ -1,11 +1,12 @@
 """用户模型"""
-from sqlalchemy import Column, Integer, Text, String, ForeignKey
+from sqlalchemy import Column, Integer, Text, ForeignKey
 from sqlalchemy.orm import relationship
 from .base import Base
 from .mixins import TimestampMixin, SoftDeleteMixin
 
 
 class User(Base, TimestampMixin, SoftDeleteMixin):
+    """系统用户与外部客户门户账号模型（表 `users`，含角色权限、所属账套、往来绑定与令牌版本号）。"""
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

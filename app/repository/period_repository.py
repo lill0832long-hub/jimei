@@ -4,7 +4,6 @@ from sqlalchemy import select, and_, text
 from app.models.closing_entry import ClosingEntry
 from app.repository._dialect import not_closing_sql
 from app.models.opening_balance import OpeningBalance
-from app.models.voucher import Voucher, JournalEntry
 from app.models.base import get_db as _default_get_db, get_db, get_read_db
 from .base import BaseRepository
 

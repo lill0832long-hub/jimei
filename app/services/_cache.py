@@ -16,7 +16,6 @@ from app.repository._cache import (
     get_ledger_cached,
     invalidate_all_cache,
     invalidate_ledger_cache,
-    refresh_known_file_stat,
     set_global_cached,
     set_ledger_cached,
 )

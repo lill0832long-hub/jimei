@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin
 
 
 class Document(Base, CreatedAtMixin):
+    """财税原始附件与客户门户上传单据模型（表 `documents`，含审核状态、对象存储路径与关联凭证号）。"""
     __tablename__ = "documents"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

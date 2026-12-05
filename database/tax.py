@@ -1,6 +1,6 @@
 """底层数据库模块：税务参数配置与税额计算域。"""
 
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, clear_query_cache
 
 def get_tax_config(ledger_id: int) -> dict:
     """获取账套增值税配置"""

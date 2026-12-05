@@ -1,5 +1,5 @@
 """自动备份服务"""
-import os, threading, logging, json as _json
+import os, threading, logging
 from datetime import datetime
 from app.repository.ledger_repository import LedgerRepository
 from app.services._utils import run_async

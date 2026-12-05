@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin
 
 
 class Check(Base, CreatedAtMixin):
+    """出纳支票领用与核销管理模型（表 `checks`，追踪支票号、收款人、金额与兑付状态）。"""
     __tablename__ = "checks"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

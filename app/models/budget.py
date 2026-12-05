@@ -1,11 +1,11 @@
 """预算 + 预算执行记录模型"""
 from sqlalchemy import Column, Integer, Text, Float, ForeignKey, Index
-from sqlalchemy.orm import relationship
 from .base import Base
 from .mixins import TimestampMixin, CreatedAtMixin
 
 
 class Budget(Base, TimestampMixin):
+    """账套年度/月度科目预算模型（表 `budgets`，记录各期间预算限额与预警阈值）。"""
     __tablename__ = "budgets"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -23,6 +23,7 @@ class Budget(Base, TimestampMixin):
 
 
 class BudgetExecution(Base, CreatedAtMixin):
+    """预算执行情况明细模型（表 `budget_execution`，记录预算实际发生额与执行偏差）。"""
     __tablename__ = "budget_execution"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

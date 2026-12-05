@@ -13,6 +13,7 @@ target_metadata = Base.metadata
 
 
 def get_sync_database_url() -> str:
+    """将异步驱动数据库连接串转换为 Alembic 同步迁移可用的标准 SQLAlchemy URL。"""
     url = os.getenv("DATABASE_URL") or DATABASE_URL
     return (
         url.replace("sqlite+aiosqlite:///", "sqlite:///")
@@ -29,6 +30,7 @@ try:
         config.set_main_option("sqlalchemy.url", get_sync_database_url())
 
         def run_migrations_offline():
+            """以离线 SQL 脚本模式执行 Alembic 数据库结构迁移。"""
             _alembic_context.configure(
                 url=get_sync_database_url(),
                 target_metadata=target_metadata,
@@ -39,6 +41,7 @@ try:
                 _alembic_context.run_migrations()
 
         def run_migrations_online():
+            """建立同步数据库连接并在线执行 Alembic 数据库结构迁移。"""
             connectable = engine_from_config(
                 config.get_section(config.config_ini_section, {}),
                 prefix="sqlalchemy.",

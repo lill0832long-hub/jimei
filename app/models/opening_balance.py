@@ -4,6 +4,7 @@ from .base import Base
 
 
 class OpeningBalance(Base):
+    """会计年度科目期初余额模型（表 `opening_balances`，记录各账套科目期初借贷余额）。"""
     __tablename__ = "opening_balances"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

@@ -2,7 +2,7 @@
 
 import os
 from datetime import datetime
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, clear_query_cache
 from .audit import add_audit_log
 from .period import get_opening_balance
 

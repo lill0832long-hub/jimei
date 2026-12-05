@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin, SoftDeleteMixin
 
 
 class BankAccount(Base, CreatedAtMixin, SoftDeleteMixin):
+    """企业银行资金账户模型（表 `bank_accounts`，维护开户行、账号、币种与期初期末余额）。"""
     __tablename__ = "bank_accounts"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -24,6 +25,7 @@ class BankAccount(Base, CreatedAtMixin, SoftDeleteMixin):
 
 
 class BankStatement(Base, CreatedAtMixin):
+    """银行对账单流水明细模型（表 `bank_statements`，以分存储收支金额及凭证勾稽状态）。"""
     __tablename__ = "bank_statements"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

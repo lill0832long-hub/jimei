@@ -5,6 +5,7 @@ from .mixins import TimestampMixin, SoftDeleteMixin
 
 
 class VoucherTemplate(Base, TimestampMixin, SoftDeleteMixin):
+    """常用业务记账凭证模板模型（表 `voucher_templates`，支持系统内置与账套自定义分录模板）。"""
     __tablename__ = "voucher_templates"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

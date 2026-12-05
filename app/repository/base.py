@@ -1,8 +1,7 @@
 """异步通用仓储基类 — 提供统一的 SQLAlchemy CRUD 数据访问封装。"""
-from sqlalchemy import select, delete, update, func
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.base import get_db as _default_get_db, get_db, get_read_db
-from app.models import Base
 
 
 def _read_db():

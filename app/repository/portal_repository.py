@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from typing import Optional
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, select, text
 
 from app.models.base import get_db as _default_get_db, get_db, get_read_db, get_write_db
 
@@ -13,7 +13,6 @@ def _read_db():
 from app.models.counterparty import ArApBill, Counterparty
 from app.models.document import Document
 from app.models.portal import PortalMessage, PortalTicket, StatementConfirmation
-from app.models.registration import PortalRegistrationRequest
 from app.models.user import User
 from app.repository.base import BaseRepository
 from app.repository._dialect import not_closing_sql

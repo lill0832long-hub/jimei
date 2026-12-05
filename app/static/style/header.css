@@ -62,9 +62,6 @@
         grid-template-columns: 1fr auto 1fr;
     }
 }
-.header-left { justify-self: start; min-width: 0; }
-.header-center { justify-self: center; flex-shrink: 0; }
-.header-right { justify-self: end; min-width: 0; }
 
 /* ── 全局字体统一 ── */
 .header-bar,
@@ -80,6 +77,8 @@
 
 /* ── 左区：瑞士红徽章 Logo + 标题 + 银灰账套胶囊 ── */
 .header-left {
+    justify-self: start;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -246,6 +245,8 @@
 
 /* ── 中区：年月选择器胶囊（瑞士精密表盘比例，全元素共轴垂直居中） ── */
 .header-center {
+    justify-self: center;
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -310,6 +311,8 @@
 
 /* ── 右区：搜索 + 通知 + 用户 + 操作 ── */
 .header-right {
+    justify-self: end;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 10px;

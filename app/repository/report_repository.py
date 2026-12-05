@@ -2,7 +2,7 @@
 import sys
 from typing import NamedTuple
 
-from sqlalchemy import select, and_, or_, func, case, text
+from sqlalchemy import select, and_, func, text
 from app.models.voucher import Voucher, JournalEntry
 from app.models.account import Account
 from app.models.opening_balance import OpeningBalance

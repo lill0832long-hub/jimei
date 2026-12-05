@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin
 
 
 class ClosingEntry(Base, CreatedAtMixin):
+    """会计期间期末结转与结账锁记录模型（表 `closing_entries`，标识各账期结账凭证与锁定状态）。"""
     __tablename__ = "closing_entries"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

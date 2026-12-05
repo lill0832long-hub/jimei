@@ -6,6 +6,7 @@ from .mixins import TimestampMixin
 
 
 class Employee(Base, TimestampMixin):
+    """企业员工薪酬档案模型（表 `employees`，维护部门、基本工资、社保公积金与个税扣除基数）。"""
     __tablename__ = "employees"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -24,6 +25,7 @@ class Employee(Base, TimestampMixin):
 
 
 class PayrollRecord(Base, TimestampMixin):
+    """月度工资核算与发放明细模型（表 `payroll_records`，记录应发、代扣社保个税与实发工资）。"""
     __tablename__ = "payroll_records"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

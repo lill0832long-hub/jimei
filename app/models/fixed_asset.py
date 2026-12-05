@@ -5,6 +5,7 @@ from .mixins import TimestampMixin, CreatedAtMixin
 
 
 class FixedAsset(Base, TimestampMixin):
+    """固定资产卡片主档模型（表 `fixed_assets`，管理资产原值、累计折旧、净值与使用状态）。"""
     __tablename__ = "fixed_assets"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -34,6 +35,7 @@ class FixedAsset(Base, TimestampMixin):
 
 
 class FaChange(Base, CreatedAtMixin):
+    """固定资产折旧计提与处置变动记录模型（表 `fa_changes`，追踪历次月度折旧及资产清理流水）。"""
     __tablename__ = "fa_changes"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

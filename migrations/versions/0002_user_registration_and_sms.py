@@ -13,6 +13,7 @@ depends_on = None
 
 
 def upgrade(bind=None) -> dict:
+    """幂等创建用户注册申请、门户邀请码与短信验证码数据表。"""
     import app.models  # noqa: F401
     from app.models.base import Base
 
@@ -25,6 +26,7 @@ def upgrade(bind=None) -> dict:
 
 
 def downgrade(bind=None) -> dict:
+    """回滚并删除本版本新增的注册申请、邀请码与短信验证码数据表。"""
     if bind is None:
         from alembic import op
         bind = op.get_bind()

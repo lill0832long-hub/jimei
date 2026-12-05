@@ -381,9 +381,6 @@
 }
 
 /* ── 底部操作按钮 ── */
-.vc-action-btn {
-    font-size: 14px !important;
-}
 .vc-action-btn-sm {
     font-size: 12px !important;
 }

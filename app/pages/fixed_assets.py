@@ -19,12 +19,6 @@ def render_fixed_assets():
 
     lid = state.selected_ledger_id
 
-    def _refresh():
-        """重新查询当前账套固定资产列表并刷新卡片网格。"""
-        nonlocal assets
-        assets = FixedAssetService.get_all(lid) or []
-        _build_cards()
-
     def _build_cards():
         """清空并重新渲染固定资产卡片列表或空状态提示。"""
         cards_container.clear()

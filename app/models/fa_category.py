@@ -5,6 +5,7 @@ from .mixins import CreatedAtMixin
 
 
 class FaCategory(Base, CreatedAtMixin):
+    """固定资产类别与折旧政策配置模型（表 `fa_categories`，定义默认使用年限、残值率与折旧科目）。"""
     __tablename__ = "fa_categories"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

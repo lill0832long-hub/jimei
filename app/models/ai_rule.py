@@ -5,6 +5,7 @@ from .mixins import TimestampMixin, SoftDeleteMixin
 
 
 class AiRuleComplex(Base, TimestampMixin, SoftDeleteMixin):
+    """AI 复杂智能做账规则模型（表 `ai_rules_complex`，存储正则匹配、分录模板、优先级与命中计数）。"""
     __tablename__ = "ai_rules_complex"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

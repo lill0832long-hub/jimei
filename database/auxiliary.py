@@ -1,6 +1,6 @@
 """底层数据库模块：辅助核算分类与明细查询域。"""
 
-from .connection import get_conn, release_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, release_conn, clear_query_cache
 
 def create_auxiliary(ledger_id, aux_type, code, name, parent_id=None):
     """创建辅助核算项目"""

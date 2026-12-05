@@ -2,7 +2,7 @@
 
 彻底修复多标签页/多客户端共享单一全局容器引用导致的「菜单栏点击无回应」问题：
 每个浏览器标签页（context.client.id）拥有独立的 State 实例（含各自独立的
-_sidebar_container / _tab_bar_container / _tab_contents / tabs / current_page / _navigate_timer），
+_sidebar_container / _tab_bar_container / _tab_contents / tabs / current_page），
 在测试或启动阶段（无 NiceGUI client 上下文）自动回退到进程级默认实例，保持 100% API 兼容。
 """
 from collections import OrderedDict
@@ -76,20 +76,14 @@ class State:
         self.selected_month = base.selected_month if base else datetime.now().month
         self.selected_voucher_no = None
         self.main_content = None
-        self.sidebar_content = None
         self.current_user = None
         self.sidebar_collapsed = False
         self.sidebar_group_expanded = None
         self._sidebar_container = None
         self.compare_months = 6
         self.show_onboarding = None  # None=自动（空账套展开、有凭证时收折为34px遥测带）
-        self.onboarding_step = 0
-        self._header_css_added = False
         self._dashboard_cache = None
         self._dashboard_cache_key = None
-        self.dismissed_tips = set()
-        self.show_shortcut_help = False
-        self.recent_pages = []
         self.voucher_status_filter = "all"
         self.drill_down_account_code = None
         self.drill_down_voucher_no = None
@@ -98,8 +92,6 @@ class State:
         self._hub_tabs = {}
         self._tab_bar_container = None
         self._tab_contents = None
-        self._navigate_timer = None
-        self._loading_dialog = None
 
     def _init_period(self):
         """初始化默认账套与有已过账凭证的最新期间"""
@@ -286,19 +278,3 @@ class _ClientStateProxy:
 
 state = _ClientStateProxy()
 state._init_period()
-
-
-# ── 错误提示体系 ──
-ERROR_MESSAGES = {
-    "UNBALANCED": "借贷金额不平衡，请检查分录",
-    "ACCOUNT_NOT_FOUND": "科目编码不存在，请检查输入",
-    "ZERO_AMOUNT": "金额不能为零",
-    "DUPLICATE_VOUCHER": "凭证编号已存在",
-    "PERIOD_CLOSED": "当前会计期间已结账，无法修改",
-    "SESSION_EXPIRED": "登录已过期，请重新登录",
-    "PERMISSION_DENIED": "您没有权限执行此操作",
-    "REQUIRED_FIELD": "请填写必填项",
-    "SAVE_SUCCESS": "保存成功",
-    "DELETE_SUCCESS": "删除成功",
-    "AUDIT_SUCCESS": "审核成功",
-}

@@ -1,3 +1,4 @@
+"""科目明细账 — 按科目与期间查询期初余额、借贷发生额、累计余额、凭证钻取及 A4 三栏式账簿套打。"""
 import os
 from nicegui import ui
 from app.components.state import state

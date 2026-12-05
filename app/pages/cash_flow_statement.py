@@ -1,3 +1,4 @@
+"""现金流量表 — 直接法与间接法编制、经营/投资/筹资三类现金流明细展示与 Excel/PDF 导出。"""
 import os
 import tempfile
 from datetime import datetime

@@ -5,6 +5,7 @@ from .mixins import TimestampMixin
 
 
 class ExchangeRate(Base, TimestampMixin):
+    """基础外币汇率配置模型（表 `exchange_rates`，记录原币兑本位币折算汇率）。"""
     __tablename__ = "exchange_rates"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -21,6 +22,7 @@ class ExchangeRate(Base, TimestampMixin):
 
 
 class ExchangeRateV3(Base):
+    """V3 多期间多类型外币汇率模型（表 `exchange_rates_v3`，按生效日期维护记账与期末调汇汇率）。"""
     __tablename__ = "exchange_rates_v3"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

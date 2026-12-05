@@ -5,6 +5,7 @@ from .mixins import TimestampMixin, CreatedAtMixin
 
 
 class Invoice(Base, TimestampMixin):
+    """进项/销项增值税发票台账模型（表 `invoices`，存储票号、购销方、不含税金额、税额与认证状态）。"""
     __tablename__ = "invoices"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -36,6 +37,7 @@ class Invoice(Base, TimestampMixin):
 
 
 class InvoiceVoucher(Base, CreatedAtMixin):
+    """发票与记账凭证多对多关联映射模型（表 `invoice_voucher`）。"""
     __tablename__ = "invoice_voucher"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

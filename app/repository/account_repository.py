@@ -1,5 +1,5 @@
 """科目与资金账户仓储 — 管理会计科目、银行账户、银行对账单与辅助核算项目。"""
-from sqlalchemy import case, select, and_, or_, func, text
+from sqlalchemy import case, select, and_, func, text
 from app.models.account import Account
 from app.models.voucher import Voucher, JournalEntry
 from app.models.bank_account import BankAccount, BankStatement

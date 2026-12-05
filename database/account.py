@@ -1,6 +1,6 @@
 """底层数据库模块：会计科目与银行账户管理域。"""
 
-from .connection import get_conn, release_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, release_conn, clear_query_cache
 from .period import get_opening_balance
 
 def get_account_balances(ledger_id, year, month) -> list[dict]:

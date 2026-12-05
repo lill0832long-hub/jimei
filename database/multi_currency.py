@@ -2,7 +2,7 @@
 
 import logging
 from datetime import datetime
-from .connection import get_conn, release_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, release_conn, clear_query_cache
 
 logger = logging.getLogger(__name__)
 

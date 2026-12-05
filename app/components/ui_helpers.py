@@ -124,14 +124,6 @@ def apply_table_style(table):
         pass
     return table
 
-def get_table_classes():
-    """返回统一风格数据表格的公共 CSS 类名。"""
-    return "w-full text-sm bordered"
-
-def get_table_header_classes():
-    """返回统一风格表头单元格的公共 CSS 类名。"""
-    return "table-header-cell"
-
 def show_toast(message, msg_type="info", duration=4000, icon=None, close_button=False):
     """在页面顶部弹出统一配色的轻量级操作提示通知（自动将直接传入的异常对象翻译为友好中文提示，并兼容触发源已销毁后的通知推送）。"""
     if isinstance(message, BaseException):
@@ -168,14 +160,6 @@ def show_toast(message, msg_type="info", duration=4000, icon=None, close_button=
             except Exception:
                 pass
 
-def show_field_error(input_elem, message):
-    """为指定输入框标记校验错误状态并附带错误悬浮提示。"""
-    try:
-        input_elem.props("error")
-        input_elem.props(f'title="{message}"')
-    except Exception:
-        pass
-
 def show_page_error(container, title="出错了", message="请稍后重试", retry_fn=None):
     """在主内容容器中渲染带可选重试按钮的页面级错误占位视图（异常对象自动人话化脱敏）。"""
     if isinstance(message, BaseException):
@@ -189,27 +173,11 @@ def show_page_error(container, title="出错了", message="请稍后重试", ret
             if retry_fn:
                 ui.button("重试", color="primary", on_click=retry_fn).props("dense")
 
-def show_modal_error(title="错误", message=""):
-    """弹出模态错误提示对话框，展示错误标题与脱敏后的友好中文说明。"""
-    if isinstance(message, BaseException):
-        message = friendly_error(message, title or "操作", logger_obj=_logger)
-    with ui.dialog() as dialog, ui.card():
-        ui.label(title).classes("text-lg font-semibold mb-2")
-        ui.label(str(message)).classes("text-sm").style("color:var(--c-text-secondary)")
-        ui.button("确定", color="primary", on_click=dialog.close).classes("mt-3 w-full")
-    dialog.open()
-
 
 # ===== 导航 =====
 
 # 导航到这些页面时需要保留 selected_voucher_no
 _PAGES_KEEPING_VOUCHER = {"voucher_detail", "journal"}
-
-def drill_down_to_account(account_code):
-    """报表钻取：从报表数值点击 → 跳转到总分类账并筛选该科目"""
-    state.drill_down_account_code = account_code
-    state.drill_down_voucher_no = None
-    navigate("general_ledger")
 
 
 def drill_down_to_voucher(voucher_no):
@@ -524,31 +492,6 @@ def open_global_search():
             ui.button("搜索", icon="search", on_click=do_search).props("color=primary no-caps")
 
     dialog.open()
-
-def show_loading(text="加载中..."):
-    """弹出全局半透明加载遮罩对话框，防止重复提交。"""
-    dlg = getattr(state, "_loading_dialog", None)
-    if dlg is not None:
-        try:
-            dlg.close()
-        except Exception:
-            pass
-    dlg = ui.dialog()
-    with dlg, ui.card().classes("items-center gap-4 p-8"):
-        ui.spinner("dots", size="3x")
-        ui.label(text).style("color:var(--c-text-secondary)")
-    dlg.open()
-    state._loading_dialog = dlg
-
-def hide_loading():
-    """关闭当前打开的全局加载遮罩对话框。"""
-    dlg = getattr(state, "_loading_dialog", None)
-    if dlg is not None:
-        try:
-            dlg.close()
-        except Exception:
-            pass
-        state._loading_dialog = None
 
 
 # ===== 内容重渲染 =====
@@ -1260,33 +1203,20 @@ _ITEM_SVGS = {
     "dashboard": _svg('<circle cx="12" cy="13" r="7.5"/><path d="M12 13l3.2-3.2"/><path d="M12 5.5V7"/>', 14, 1.85),
     "ai_assistant": _svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>', 14, 1.75),
     "journal": _svg('<path d="M6 3h12a1.5 1.5 0 0 1 1.5 1.5v16l-2.5-1.5-2.5 1.5-2.5-1.5-2.5 1.5L7 19l-2.5 1.5v-16A1.5 1.5 0 0 1 6 3z"/><line x1="8.5" y1="9" x2="15.5" y2="9"/><line x1="8.5" y1="13" x2="13.5" y2="13"/>', 14, 1.75),
-    "journal_form": _svg('<path d="M12 20h8"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', 14, 1.75),
-    "voucher_template": _svg('<rect x="4" y="4" width="12" height="14" rx="1.5"/><path d="M8 20h10a1.5 1.5 0 0 0 1.5-1.5V8"/>', 14, 1.75),
-    "scheduled_vouchers": _svg('<circle cx="12" cy="12" r="8"/><polyline points="12 7.5 12 12 15 13.8"/>', 14, 1.75),
     "invoices": _svg('<rect x="4" y="3.5" width="16" height="17" rx="2"/><line x1="8" y1="8.5" x2="16" y2="8.5"/><line x1="8" y1="12.5" x2="16" y2="12.5"/><line x1="8" y1="16.5" x2="12" y2="16.5"/>', 14, 1.75),
     "payroll": _svg('<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.6"/>', 14, 1.75),
-    "import": _svg('<path d="M12 15V4"/><polyline points="7.5 8.5 12 4 16.5 8.5"/><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/>', 14, 1.75),
     "general_ledger": _svg('<path d="M3 9.5L12 4l9 5.5"/><line x1="5" y1="10" x2="5" y2="18"/><line x1="12" y1="10" x2="12" y2="18"/><line x1="19" y1="10" x2="19" y2="18"/><line x1="3" y1="19.5" x2="21" y2="19.5"/>', 14, 1.75),
-    "account_ledger": _svg('<rect x="3.5" y="4" width="17" height="16" rx="2"/><line x1="3.5" y1="9.5" x2="20.5" y2="9.5"/><line x1="9.5" y1="9.5" x2="9.5" y2="20"/>', 14, 1.75),
-    "trial_balance": _svg('<line x1="12" y1="4" x2="12" y2="20"/><line x1="6" y1="20" x2="18" y2="20"/><path d="M5 8h14"/><path d="M5 8l-2 5h4z"/><path d="M19 8l-2 5h4z"/>', 14, 1.75),
-    "cash_flow": _svg('<polyline points="16 4 20 8 16 12"/><line x1="4" y1="8" x2="20" y2="8"/><polyline points="8 20 4 16 8 12"/><line x1="20" y1="16" x2="4" y2="16"/>', 14, 1.75),
     "reports_center": _svg('<path d="M21 12A9 9 0 1 1 12 3v9z"/><path d="M14.5 3.4A9 9 0 0 1 20.6 9.5H14.5z"/>', 14, 1.75),
     "charts": _svg('<polyline points="4 17 9 11.5 13.5 14.5 20 7"/><polyline points="15 7 20 7 20 12"/>', 14, 1.75),
-    "compare": _svg('<rect x="3.5" y="5" width="7" height="14" rx="1.5"/><rect x="13.5" y="5" width="7" height="14" rx="1.5"/>', 14, 1.75),
     "budget": _svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>', 14, 1.75),
     "cashier": _svg('<rect x="3.5" y="4" width="17" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="8" y1="13.5" x2="10" y2="13.5"/><line x1="14" y1="13.5" x2="16" y2="13.5"/><line x1="8" y1="17" x2="16" y2="17"/>', 14, 1.75),
     "counterparties": _svg('<path d="M3 20h18"/><path d="M5 20V6a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 15 6v14"/><path d="M15 10h3.5A1.5 1.5 0 0 1 20 11.5V20"/><line x1="8.5" y1="9" x2="11.5" y2="9"/><line x1="8.5" y1="13" x2="11.5" y2="13"/><line x1="8.5" y1="17" x2="11.5" y2="17"/>', 14, 1.75),
-    "bank_reconciliation": _svg('<polyline points="4.5 12.5 9 17 19.5 6.5"/>', 14, 1.9),
     "fixed_assets": _svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><polyline points="4 7.5 12 12 20 7.5"/><line x1="12" y1="12" x2="12" y2="21"/>', 14, 1.75),
     "auxiliary": _svg('<circle cx="12" cy="12" r="2.5"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="18" r="2"/><line x1="6.7" y1="7.4" x2="10" y2="10.2"/><line x1="17.3" y1="7.4" x2="14" y2="10.2"/><line x1="6.7" y1="16.6" x2="10" y2="13.8"/><line x1="17.3" y1="16.6" x2="14" y2="13.8"/>', 14, 1.65),
-    "tax": _svg('<line x1="18" y1="6" x2="6" y2="18"/><circle cx="7.5" cy="7.5" r="2"/><circle cx="16.5" cy="16.5" r="2"/>', 14, 1.8),
     "multi_currency": _svg('<circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.8" ry="8.5"/><line x1="3.8" y1="12" x2="20.2" y2="12"/>', 14, 1.65),
     "close_period": _svg('<path d="M20 12a8 8 0 0 0-13.7-5.6L4 8.7"/><polyline points="4 4.5 4 8.7 8.2 8.7"/><path d="M4 12a8 8 0 0 0 13.7 5.6L20 15.3"/><polyline points="20 19.5 20 15.3 15.8 15.3"/>', 14, 1.75),
-    "audit_log": _svg('<path d="M12 3l7 3v5.5c0 4.6-3 7.8-7 9.5-4-1.7-7-4.9-7-9.5V6z"/><polyline points="9 12 11 14 15.5 9.5"/>', 16, 1.75),
-    "export": _svg('<path d="M12 4v11"/><polyline points="7.5 10.5 12 15 16.5 10.5"/><path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V16"/>', 16, 1.75),
     "import_export": _svg('<path d="M8 4v11"/><polyline points="4.5 7.5 8 4 11.5 7.5"/><path d="M16 20V9"/><polyline points="12.5 16.5 16 20 19.5 16.5"/>', 16, 1.75),
     "settings": _svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 16, 1.65),
-    "about": _svg('<circle cx="12" cy="12" r="8.5"/><line x1="12" y1="11" x2="12" y2="16"/><circle cx="12" cy="8" r="0.9" fill="currentColor" stroke="none"/>', 16, 1.75),
 }
 
 _GRIP_SVG = (

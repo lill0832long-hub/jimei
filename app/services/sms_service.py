@@ -22,7 +22,7 @@ from typing import Optional
 
 from sqlalchemy import and_, delete, select, update
 
-from app.models.base import get_db, get_write_db
+from app.models.base import get_write_db
 from app.models.registration import SmsVerificationCode
 from app.services._utils import run_async
 

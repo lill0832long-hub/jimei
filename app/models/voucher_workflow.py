@@ -6,6 +6,7 @@ from .mixins import CreatedAtMixin
 
 
 class VoucherWorkflow(Base, CreatedAtMixin):
+    """记账凭证提交、审核、驳回与过账流转记录模型（表 `voucher_workflow`）。"""
     __tablename__ = "voucher_workflow"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

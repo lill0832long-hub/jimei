@@ -1,6 +1,6 @@
 """底层数据库模块：银行流水解析与交易智能分类域。"""
 
-from .connection import get_conn, transaction, DB_PATH
+from .connection import get_conn
 
 def classify_transaction(ledger_id, summary, amount, direction, counterparty=""):
     """智能分类单笔交易"""

@@ -5,6 +5,7 @@ from .mixins import TimestampMixin, CreatedAtMixin, SoftDeleteMixin
 
 
 class TaxConfig(Base, TimestampMixin, SoftDeleteMixin):
+    """账套增值税纳税人身份与计税配置模型（表 `tax_config`）。"""
     __tablename__ = "tax_config"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -18,6 +19,7 @@ class TaxConfig(Base, TimestampMixin, SoftDeleteMixin):
 
 
 class TaxRate(Base, CreatedAtMixin, SoftDeleteMixin):
+    """账套适用税种与税率明细配置模型（表 `tax_rates`）。"""
     __tablename__ = "tax_rates"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

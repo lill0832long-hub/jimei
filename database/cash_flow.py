@@ -1,6 +1,6 @@
 """底层数据库模块：现金流量分类与现金流量表计算域。"""
 
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, clear_query_cache
 
 def get_cash_flow_categories(ledger_id: int) -> list:
     """获取现金流分类列表"""

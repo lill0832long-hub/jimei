@@ -1,6 +1,6 @@
 """底层数据库模块：操作审计日志记录与检索域。"""
 
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, clear_query_cache
 
 def add_audit_log(ledger_id, action, detail, voucher_id=None, user_id=None,
                   operator_name=None, module=None, target_table=None, target_id=None,

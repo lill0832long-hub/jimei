@@ -1,7 +1,7 @@
 """底层数据库模块：用户认证、密码哈希与角色权限域。"""
 
 import sqlite3
-from .connection import get_conn, transaction, DB_PATH, clear_query_cache
+from .connection import get_conn, clear_query_cache
 
 # ── 角色常量 ──
 ROLE_ADMIN = "admin"

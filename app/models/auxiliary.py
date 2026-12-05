@@ -6,6 +6,7 @@ from .mixins import CreatedAtMixin, SoftDeleteMixin
 
 
 class AuxiliaryCategory(Base, CreatedAtMixin, SoftDeleteMixin):
+    """辅助核算项目档案模型（表 `auxiliary_categories`，管理部门、客户、供应商、项目与员工核算维度）。"""
     __tablename__ = "auxiliary_categories"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -22,6 +23,7 @@ class AuxiliaryCategory(Base, CreatedAtMixin, SoftDeleteMixin):
 
 
 class VoucherEntryAuxiliary(Base, CreatedAtMixin):
+    """凭证分录与辅助核算项关联模型（表 `voucher_entry_auxiliaries`）。"""
     __tablename__ = "voucher_entry_auxiliaries"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

@@ -188,7 +188,6 @@ def _inject_chart_css():
         line-height: 1.3; font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
         white-space: nowrap;
     }
-    .chart-kpi-sub { font-size: 12px; color: var(--c-text-secondary); }
 
     /* Tab 样式（窄屏横向平滑滚动，不折行错位，隔离 iOS 侧滑返回） */
     .chart-tabs .q-tabs__content { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
@@ -278,32 +277,7 @@ def _inject_chart_css():
             max-width: 100%;
         }
     }
-    .chart-grid-3 {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        width: 100%;
-    }
-    .chart-grid-3 > * {
-        flex: 0 0 calc(33.3333% - 11px);
-        width: calc(33.3333% - 11px);
-        max-width: calc(33.3333% - 11px);
-        margin-bottom: 16px;
-        min-width: 0;
-    }
-    @media (max-width: 1200px) {
-        .chart-grid-3 > * {
-            flex: 0 0 calc(50% - 8px);
-            width: calc(50% - 8px);
-            max-width: calc(50% - 8px);
-        }
-    }
     @media (max-width: 768px) {
-        .chart-grid-3 > * {
-            flex: 0 0 100%;
-            width: 100%;
-            max-width: 100%;
-        }
         .chart-card__header { padding: 12px 14px; }
         .chart-card__body { padding: 10px 12px; min-height: 240px; }
     }
@@ -316,18 +290,6 @@ def _inject_chart_css():
         .chart-grid-2 > * { flex: none; width: auto; max-width: 100%; margin-bottom: 0; }
         @media (max-width: 1024px) {
             .chart-grid-2 { grid-template-columns: 1fr; }
-        }
-        .chart-grid-3 {
-            display: grid;
-            grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 16px;
-        }
-        .chart-grid-3 > * { flex: none; width: auto; max-width: 100%; margin-bottom: 0; }
-        @media (max-width: 1200px) {
-            .chart-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        }
-        @media (max-width: 768px) {
-            .chart-grid-3 { grid-template-columns: 1fr; }
         }
     }
 

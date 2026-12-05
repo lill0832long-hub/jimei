@@ -5,6 +5,7 @@ from .mixins import TimestampMixin, SoftDeleteMixin
 
 
 class Currency(Base, TimestampMixin, SoftDeleteMixin):
+    """多币种基础档案模型（表 `currencies`，维护币种代码、名称、符号与本位币标识）。"""
     __tablename__ = "currencies"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

@@ -1,4 +1,4 @@
-﻿"""
+"""
 AI 财务系统 — 数据库模块 v2
 拆分后: database/connection.py — 核心连接与初始化
 """
@@ -7,10 +7,8 @@ import sqlite3
 import os
 import logging
 import threading
-import functools
 from contextlib import contextmanager
-from datetime import datetime, date
-from enum import Enum
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
